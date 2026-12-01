@@ -13,9 +13,9 @@ def trim_process_memory(
     Aggressively attempt to return freed memory to the OS.
 
     - Always runs gc.collect() first
-    - On Linux/glibc systems, calls malloc_trim(0) if available
+    - On Linux, purges jemalloc if loaded, otherwise calls glibc's malloc_trim(0)
 
-    Returns True if malloc_trim was successfully invoked; False otherwise.
+    Returns True if the allocator accepted the trim request; False otherwise.
     """
     # Always collect Python garbage first
     gc.collect()
@@ -31,6 +31,11 @@ def trim_process_memory(
 
     try:
         import ctypes  # noqa: WPS433
+
+        mallctl = getattr(ctypes.CDLL(None), "mallctl", None)
+        if mallctl is not None:
+            purge = b"arena.4096.purge"  # 4096 is jemalloc's MALLCTL_ARENAS_ALL.
+            return mallctl(purge, None, None, None, ctypes.c_size_t(0)) == 0
 
         libc = ctypes.CDLL("libc.so.6")
         if hasattr(libc, "malloc_trim"):
