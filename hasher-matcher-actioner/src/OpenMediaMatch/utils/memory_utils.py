@@ -35,7 +35,15 @@ def trim_process_memory(
         mallctl = getattr(ctypes.CDLL(None), "mallctl", None)
         if mallctl is not None:
             purge = b"arena.4096.purge"  # 4096 is jemalloc's MALLCTL_ARENAS_ALL.
-            return mallctl(purge, None, None, None, ctypes.c_size_t(0)) == 0
+            result = mallctl(purge, None, None, None, ctypes.c_size_t(0))
+            if logger:
+                if result == 0:
+                    logger.info(
+                        "%s Called jemalloc purge to release freed memory", label
+                    )
+                else:
+                    logger.debug("%s jemalloc purge returned error %d", label, result)
+            return result == 0
 
         libc = ctypes.CDLL("libc.so.6")
         if hasattr(libc, "malloc_trim"):
