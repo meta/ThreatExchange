@@ -5,6 +5,7 @@ Core abstractions for signal types.
 """
 
 import abc
+import enum
 import pathlib
 import typing as t
 
@@ -296,4 +297,55 @@ class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
 
         This is meant to help with loadtesting, though it's okay if this
         implementation may return duplicates.
+        """
+
+
+class SimilarityLevel(enum.Enum):
+    """
+    How similar a generated signal should be to the signal it was derived from.
+
+    Each SignalType decides what concrete distance each level maps to, but the
+    levels are ordered from most similar to least similar, and the two
+    *_DEFAULT_* levels are defined relative to that SignalType's default match
+    threshold (e.g. the default for compare_hash()).
+    """
+
+    # Almost identical, e.g. a re-encode or tiny edit of the same content
+    NEAR_DUPLICATE = "near_duplicate"
+    # Clearly the same content, comfortably inside the default match threshold
+    CLOSE = "close"
+    # The furthest signal that still matches at the default threshold
+    MAX_DEFAULT_MATCH_DIST = "max_default_match_dist"
+    # The closest signal that does not match at the default threshold
+    MIN_DEFAULT_NONMATCHING_DIST = "min_default_nonmatching_dist"
+    # Well outside the default threshold, unlikely to be considered related
+    FAR = "far"
+
+
+class CanGenerateSimilarSignal(metaclass=abc.ABCMeta):
+    """
+    A mixin for SignalTypes that can generate a fake signal at a controlled
+    similarity to an existing signal.
+
+    The sibling of CanGenerateRandomSignal: where that produces unrelated
+    signals, this produces ones near a given signal, which is useful for
+    testing and benchmarking matching and indices around their thresholds.
+    """
+
+    @classmethod
+    @abc.abstractmethod
+    def get_similar_signal(
+        cls,
+        signal_str: str,
+        *,
+        similarity: SimilarityLevel = SimilarityLevel.CLOSE,
+    ) -> str:
+        """
+        Generate a valid signal at the given similarity to signal_str.
+
+        signal_str must already be a valid signal for this SignalType
+        (i.e. it would pass validate_signal_str()).
+
+        Output is random, so repeated calls with the same arguments will
+        usually return different signals at the same similarity.
         """
