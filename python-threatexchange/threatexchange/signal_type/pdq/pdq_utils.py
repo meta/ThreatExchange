@@ -69,3 +69,26 @@ def convert_pdq_strings_to_ndarray(pdq_strings: t.Iterable[str]) -> np.ndarray:
         binary_arrays.append(binary_array)
 
     return np.array(binary_arrays, dtype=np.uint8)
+
+
+def pdq_with_hamming_distance(
+    pdq_hex: str, distance: int, rng: np.random.Generator | None = None
+) -> str:
+    """
+    Returns a random PDQ hex string exactly `distance` bits away from pdq_hex.
+
+    Flips `distance` distinct, randomly chosen bits of the input hash. Based on
+    the generators in benchmarks/benchmark_pdq_faiss_matchers.py.
+    """
+    if len(pdq_hex) != PDQ_HEX_STR_LEN:
+        raise ValueError("PDQ hash string must be 64 hex characters long")
+    if not 0 <= distance <= BITS_IN_PDQ:
+        raise ValueError(f"distance must be between 0 and {BITS_IN_PDQ}")
+    if rng is None:
+        rng = np.random.default_rng()
+    # A bitmask with exactly `distance` ones in random positions
+    bitmask = np.zeros(BITS_IN_PDQ, dtype=np.uint8)
+    bitmask[:distance] = 1
+    mask = np.packbits(rng.permutation(bitmask))
+    original = np.frombuffer(bytes.fromhex(pdq_hex), dtype=np.uint8)
+    return np.bitwise_xor(original, mask).tobytes().hex()
