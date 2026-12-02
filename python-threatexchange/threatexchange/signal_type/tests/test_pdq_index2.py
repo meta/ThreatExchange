@@ -32,22 +32,6 @@ def _brute_force_match(
     return matches
 
 
-def _generate_random_hash_with_distance(hash: str, distance: int) -> str:
-    if not (0 <= distance <= 256):
-        raise ValueError("Distance must be between 0 and 256")
-
-    hash_bits = bin(int(hash, 16))[2:].zfill(256)  # Convert hash to binary
-    bits = list(hash_bits)
-    positions = random.sample(
-        range(256), distance
-    )  # Randomly select unique positions to flip
-    for pos in positions:
-        bits[pos] = "0" if bits[pos] == "1" else "1"  # Flip selected bit positions
-    modified_hash = hex(int("".join(bits), 2))[2:].zfill(64)  # Convert back to hex
-
-    return modified_hash
-
-
 def test_pdq_index():
     get_random_hashes = _get_hash_generator()
     base_hashes = get_random_hashes(100)
@@ -97,7 +81,7 @@ def test_pdq_index_with_exact_distance():
         index = indexes[i]
 
         for dist in distances:
-            query_hash_w_dist = _generate_random_hash_with_distance(query_hash, dist)
+            query_hash_w_dist = PdqSignal.get_similar_signal(query_hash, distance=dist)
             results = index.query(query_hash_w_dist)
             result_indices = {result.similarity_info.distance for result in results}
             if dist <= thresholds[i]:
