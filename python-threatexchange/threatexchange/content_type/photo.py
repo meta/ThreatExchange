@@ -109,6 +109,9 @@ class PhotoContent(ContentType):
                 right = unletterboxing.detect_right_border(img, black_threshold)
 
                 width, height = image.size
+                if left + right >= width or top + bottom >= height:
+                    file.seek(0)
+                    return file.read()
                 cropped_img = image.crop((left, top, width - right, height - bottom))
 
                 with io.BytesIO() as buffer:

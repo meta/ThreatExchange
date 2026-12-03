@@ -1,9 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from threatexchange.content_type.content_base import RotationType
 from threatexchange.content_type.photo import PhotoContent
@@ -46,3 +48,39 @@ def test_reflections_preserve_pixels_and_format(image_format, reflection, size, 
     rotations = PhotoContent.all_simple_rotations(image_data)
     assert list(rotations) == list(RotationType)
     assert rotations[RotationType.ORIGINAL] is image_data
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "BMP", "TIFF", "GIF"])
+@pytest.mark.parametrize("level, threshold", [(0, 0), (10, 15), (15, 15)])
+def test_unletterbox_preserves_all_dark_bytes(
+    tmp_path: Path, image_format: str, level: int, threshold: int
+) -> None:
+    path = tmp_path / "dark"
+    metadata = PngInfo()
+    metadata.add_text("test", "preserve original bytes")
+    Image.new("RGB", (64, 64), (level, level, level)).save(
+        path, format=image_format, pnginfo=metadata
+    )
+    original = path.read_bytes()
+
+    assert PhotoContent.unletterbox(path, threshold) == original
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "BMP", "TIFF", "GIF"])
+def test_unletterbox_crops_pixels_above_threshold(
+    tmp_path: Path, image_format: str
+) -> None:
+    path = tmp_path / "bordered"
+    image = Image.new("RGB", (7, 6), (15, 15, 15))
+    image.paste(Image.new("RGB", (4, 3), (16, 15, 15)), (2, 1))
+    image.save(path, format=image_format)
+    original = path.read_bytes()
+
+    result = PhotoContent.unletterbox(path, black_threshold=15)
+
+    with Image.open(io.BytesIO(result)) as cropped:
+        assert cropped.format == image_format
+        assert cropped.size == (4, 3)
+        assert cropped.convert("RGB").tobytes() == bytes([16, 15, 15]) * 12
+    assert path.read_bytes() == original
