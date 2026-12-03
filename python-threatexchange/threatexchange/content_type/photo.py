@@ -38,52 +38,40 @@ class PhotoContent(ContentType):
                 return buffer.getvalue()
 
     @classmethod
+    def _transpose_image(cls, image_data: bytes, method: Image.Transpose) -> bytes:
+        with Image.open(io.BytesIO(image_data)) as img:
+            flipped_img = img.transpose(method)
+            with io.BytesIO() as buffer:
+                flipped_img.save(buffer, format=img.format)
+                return buffer.getvalue()
+
+    @classmethod
     def flip_x(cls, image_data: bytes) -> bytes:
         """
         Flip the image horizontally along the X-axis.
         """
-        with Image.open(io.BytesIO(image_data)) as img:
-            flipped_img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-            with io.BytesIO() as buffer:
-                flipped_img.save(buffer, format=img.format)
-                return buffer.getvalue()
+        return cls._transpose_image(image_data, Image.Transpose.FLIP_TOP_BOTTOM)
 
     @classmethod
     def flip_y(cls, image_data: bytes) -> bytes:
         """
         Flip the image vertically along the Y-axis.
         """
-        with Image.open(io.BytesIO(image_data)) as img:
-            flipped_img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-            with io.BytesIO() as buffer:
-                flipped_img.save(buffer, format=img.format)
-                return buffer.getvalue()
+        return cls._transpose_image(image_data, Image.Transpose.FLIP_LEFT_RIGHT)
 
     @classmethod
     def flip_plus1(cls, image_data: bytes) -> bytes:
         """
         Flip the image diagonally along the line y = x.
         """
-        with Image.open(io.BytesIO(image_data)) as img:
-            flipped_img = img.transpose(Image.Transpose.ROTATE_270).transpose(
-                Image.Transpose.FLIP_LEFT_RIGHT
-            )
-            with io.BytesIO() as buffer:
-                flipped_img.save(buffer, format=img.format)
-                return buffer.getvalue()
+        return cls._transpose_image(image_data, Image.Transpose.TRANSPOSE)
 
     @classmethod
     def flip_minus1(cls, image_data: bytes) -> bytes:
         """
         Flip the image diagonally along the line y = -x.
         """
-        with Image.open(io.BytesIO(image_data)) as img:
-            flipped_img = img.transpose(Image.Transpose.ROTATE_90).transpose(
-                Image.Transpose.FLIP_LEFT_RIGHT
-            )
-            with io.BytesIO() as buffer:
-                flipped_img.save(buffer, format=img.format)
-                return buffer.getvalue()
+        return cls._transpose_image(image_data, Image.Transpose.TRANSVERSE)
 
     @classmethod
     def all_simple_rotations(cls, image_data: bytes) -> t.Dict[RotationType, bytes]:
