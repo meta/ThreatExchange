@@ -74,9 +74,7 @@ class Command:
         if line and line[0].isupper():
             first_word, sp, rem = line.partition(" ")
             line = f"{first_word.lower()}{sp}{rem}"
-        if line and line[-1] == ".":
-            line = line[:-1]
-        return line
+        return line.removesuffix(".")
 
     @staticmethod
     def stderr(*args, **kwargs) -> None:
