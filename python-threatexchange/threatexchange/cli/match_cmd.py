@@ -119,7 +119,11 @@ class MatchCommand(command_base.Command):
             "--hashes",
             "-H",
             action="store_true",
-            help=("force input to be interpreted as signals for the given signal type"),
+            help=(
+                "force input to be interpreted as signals for the given signal type."
+                " When --only-signal is also given, a leading '<signal_type> ' prefix"
+                " (as printed by the hash command) is accepted and removed"
+            ),
         )
 
         ap.add_argument(
@@ -230,7 +234,10 @@ class MatchCommand(command_base.Command):
                 seen = set()  # TODO - maybe take the highest certainty?
                 if self.as_hashes:
                     results: t.Sequence[_IndexMatchWithRotation] = _match_hashes(
-                        path, s_type, index
+                        path,
+                        s_type,
+                        index,
+                        strip_prefix=self.only_signal is not None,
                     )
                 else:
                     results = _match_file(path, s_type, index, rotations=self.rotations)
@@ -306,14 +313,36 @@ def _match_file(
     return all_matches
 
 
+def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType]) -> str:
+    """
+    Remove a leading "<signal_type name> " from a line, if present.
+
+    This is the format the hash command prints, e.g. "pdq <hash>".
+
+    This is ambiguous for a signal type whose values can start with its own
+    name, since "<name> foo" would be read as "foo". None of the signal types
+    that --hashes supports (hash-based ones, such as pdq or the md5 types) can
+    look like that today.
+    """
+    parts = line.split(None, 1)
+    if len(parts) == 2 and parts[0] == s_type.get_name():
+        return parts[1]
+    return line
+
+
 def _match_hashes(
-    path: pathlib.Path, s_type: t.Type[SignalType], index: SignalTypeIndex
+    path: pathlib.Path,
+    s_type: t.Type[SignalType],
+    index: SignalTypeIndex,
+    strip_prefix: bool = False,
 ) -> t.Sequence[_IndexMatchWithRotation]:
     ret: t.List[_IndexMatchWithRotation] = []
     for hash in path.read_text().splitlines():
         hash = hash.strip()
         if not hash:
             continue
+        if strip_prefix:
+            hash = _strip_signal_type_prefix(hash, s_type)
         try:
             hash = s_type.validate_signal_str(hash)
         except Exception:
