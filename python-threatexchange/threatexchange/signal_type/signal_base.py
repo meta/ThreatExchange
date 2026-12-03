@@ -230,7 +230,26 @@ class TrivialSignalTypeIndex(index.SignalTypeIndex[index.T]):
         l.append(entry)
 
 
-class TrivialLinearSearchHashIndex(index.SignalTypeIndex[index.T]):
+class _LinearSearchIndex(index.SignalTypeIndex[index.T]):
+    def __init__(self) -> None:
+        self.state: t.List[t.Tuple[str, index.T]] = []
+
+    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
+        ret = []
+        for signal, payload in self.state:
+            res = self._compare_signal(signal, query_hash)
+            if res.match:
+                ret.append(index.IndexMatch(res.distance, payload))
+        return ret
+
+    def add(self, signal_str: str, entry: index.T) -> None:
+        self.state.append((signal_str, entry))
+
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        raise NotImplementedError
+
+
+class TrivialLinearSearchHashIndex(_LinearSearchIndex[index.T]):
     """
     Index that does a linear search and serializes with pickle
 
@@ -241,22 +260,11 @@ class TrivialLinearSearchHashIndex(index.SignalTypeIndex[index.T]):
     # If pickle would behave expectedly here
     _SIGNAL_TYPE: t.Type[FileHasher]
 
-    def __init__(self) -> None:
-        self.state: t.List[t.Tuple[str, index.T]] = []
-
-    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
-        ret = []
-        for hash, payload in self.state:
-            res = self._SIGNAL_TYPE.compare_hash(hash, query_hash)
-            if res.match:
-                ret.append(index.IndexMatch(res.distance, payload))
-        return ret
-
-    def add(self, signal_str: str, entry: index.T) -> None:
-        self.state.append((signal_str, entry))
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        return self._SIGNAL_TYPE.compare_hash(signal, query_hash)
 
 
-class TrivialLinearSearchMatchIndex(index.SignalTypeIndex[index.T]):
+class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
     """
     Index that does a linear search and serializes with pickle
 
@@ -267,19 +275,11 @@ class TrivialLinearSearchMatchIndex(index.SignalTypeIndex[index.T]):
     _SIGNAL_TYPE: t.Type[MatchesStr]
 
     def __init__(self) -> None:
-        self.state: t.List[t.Tuple[str, index.T]] = []
+        super().__init__()
         assert issubclass(self._SIGNAL_TYPE, MatchesStr)
 
-    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
-        ret = []
-        for signal, payload in self.state:
-            res = self._SIGNAL_TYPE.matches_str(signal, query_hash)
-            if res.match:
-                ret.append(index.IndexMatch(res.distance, payload))
-        return ret
-
-    def add(self, signal_str: str, entry: index.T) -> None:
-        self.state.append((signal_str, entry))
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        return self._SIGNAL_TYPE.matches_str(signal, query_hash)
 
 
 class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
