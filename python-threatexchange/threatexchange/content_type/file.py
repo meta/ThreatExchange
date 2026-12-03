@@ -7,13 +7,14 @@ Wrapper around the file content type.
 
 import logging
 from pathlib import Path
-from .photo import PhotoContent
-from .video import VideoContent
-from .content_base import ContentType
-from PIL import Image
 import typing as t
 
-# Initialize the logger for this module
+from PIL import Image
+
+from .content_base import ContentType
+from .photo import PhotoContent
+from .video import VideoContent
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,13 +27,14 @@ class FileContent(ContentType):
     @classmethod
     def map_to_content_type(cls, file_path: Path) -> t.Type[ContentType]:
         """
-        Map the file to a specific content type based on its extension by taking in file path.
+        Return the content type for a supported file extension.
 
-        Returns the ContentType subclass or raises error if the file type is unsupported.
+        Only GIF files are opened to distinguish static from animated images.
+        Raises ValueError for an unsupported extension or a GIF read failure.
         """
         extension = file_path.suffix.lower()
-        logger.info(f"Processing file: {file_path}")
-        logger.info(f"Detected file extension: {extension}")
+        logger.info("Processing file: %s", file_path)
+        logger.info("Detected file extension: %s", extension)
         content_type: t.Type[ContentType]
 
         if extension in {".jpg", ".jpeg", ".png"}:
@@ -42,18 +44,15 @@ class FileContent(ContentType):
         elif extension == ".gif":
             try:
                 with Image.open(file_path) as img:
-                    # Check if the GIF is animated
                     is_animated = getattr(img, "is_animated", False)
-                    if is_animated:
-                        logger.info("File is an animated GIF.")
-                        content_type = VideoContent
-                    else:
-                        logger.info("File is a static GIF.")
-                        content_type = PhotoContent
+                    content_type = VideoContent if is_animated else PhotoContent
+                    logger.info(
+                        "File is %s GIF.", "an animated" if is_animated else "a static"
+                    )
             except Exception as e:
-                raise ValueError(f"Error processing GIF: {e}")
+                raise ValueError(f"Error processing GIF: {e}") from e
         else:
             raise ValueError(f"Unsupported file type: {extension}")
 
-        logger.info(f"Content type set to: {content_type.__name__}")
+        logger.info("Content type set to: %s", content_type.__name__)
         return content_type
