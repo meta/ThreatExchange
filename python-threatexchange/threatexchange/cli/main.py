@@ -16,7 +16,10 @@ The flow the CLI is generally:
      $ threatexchange label photo my_photo.jpg --false-positive
 
 Additionally, there are a number of utility commands:
-  * threatexchange dataset
+  * threatexchange dataset stats
+  * threatexchange dataset print
+  * threatexchange dataset csv
+  * threatexchange dataset rebuild-indices
   * threatexchange hash
   * threatexchange api
 
@@ -145,7 +148,10 @@ def get_argparse(settings: CLISettings) -> argparse.ArgumentParser:
         help="display logging output (repeat for more)",
     )
     subparsers = ap.add_subparsers(
-        dest="toplevel_command_name", title="verbs", help="which action to do"
+        dest="toplevel_command_name",
+        title="verbs",
+        help="which action to do",
+        parser_class=dataset_cmd.DatasetArgumentParser,
     )
     for command in get_subcommands():
         command.add_command_to_subparser(settings, subparsers)

@@ -1,262 +1,142 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 from argparse import ArgumentParser
-import collections
 import csv
 import sys
 import typing as t
-import logging
-from threatexchange.cli.exceptions import CommandError
 
-
-from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.cli.cli_config import CLISettings
-from threatexchange.content_type.content_base import ContentType
-from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
-
-from threatexchange.cli import command_base
 from threatexchange import common
+from threatexchange.cli import command_base
+from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.dataset.selection import DatasetSelection
+from threatexchange.cli.exceptions import CommandError
+from threatexchange.content_type.content_base import ContentType
+from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
+from threatexchange.signal_type.signal_base import SignalType
 
 
-class DatasetCommand(command_base.Command):
+def _init_selectors(
+    settings: CLISettings, ap: ArgumentParser, *, legacy: bool = False
+) -> None:
+    """Selectors belong to the leaf, never both parent and leaf defaults."""
+    # New verbs reject legacy flags, including prefixes of canonical options.
+    # Existing flag-only calls retain argparse's abbreviation behavior.
+    ap.allow_abbrev = legacy
+    types = ap.add_mutually_exclusive_group()
+    types.add_argument(
+        "--only-signals",
+        "-s",
+        nargs="+",
+        default=[],
+        type=common.argparse_choices_pre_type(
+            choices=[s.get_name() for s in settings.get_all_signal_types()],
+            type=settings.get_signal_type,
+        ),
+        metavar="SIGNAL_TYPE",
+        help="only use signals of these types",
+    )
+    types.add_argument(
+        "--only-content",
+        "-C",
+        nargs="+",
+        default=[],
+        type=common.argparse_choices_pre_type(
+            choices=sorted(settings.get_content_type_configs().keys()),
+            type=settings.get_content_type,
+        ),
+        metavar="CONTENT_TYPE",
+        help="only use signals for these content types",
+    )
+    ap.add_argument(
+        "--only-collabs",
+        "-c",
+        nargs="+",
+        default=[],
+        metavar="NAME",
+        help="only use these enabled collaborations",
+    )
+    ap.add_argument(
+        "--only-tags",
+        "-t",
+        nargs="+",
+        default=[],
+        metavar="STR",
+        help="only use items with any of these tags in their opinions",
+    )
+
+
+class DatasetArgumentParser(ArgumentParser):
+    """Route verb-less dataset calls to a separate legacy parser.
+
+    Keeping its nargs='+' options off the group parser prevents them swallowing
+    canonical verbs or overwriting leaf selectors. Other command parsers use
+    ordinary argparse behavior. Legacy values may themselves be verb names.
     """
-    Introspect fetched data.
 
-    Can print out contents in simple formats
-    (ideal for sending to another system), or regenerate
-    index files (ideal if distributing indices for some reason)
+    legacy_parser: t.Optional[ArgumentParser] = None
 
-    Example commands:
+    def parse_known_args(self, args=None, namespace=None):
+        args = list(sys.argv[1:] if args is None else args)
+        if self.legacy_parser is not None and not (args and args[0] in _DATASET_VERBS):
+            if any(arg in ("-h", "--h", "--he", "--hel", "--help") for arg in args):
+                # Legacy selectors must not be interpreted as subcommand names.
+                return super().parse_known_args(["--help"], namespace)
+            return self.legacy_parser.parse_known_args(args, namespace)
+        return super().parse_known_args(args, namespace)
 
-    ```
-    # Show total size of known signals
-    $ threatexchange dataset
 
-    # Show the size of one collaboration
-    $ threatexchange dataset -c 'Sample Data'
-
-    # Generate a simple CSV file for one collaboration for ease of distribution
-    $ threatexchange dataset -c 'Sample Data' -P --csv > collab.csv
-    ```
-    """
-
-    @classmethod
-    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
-        actions = ap.add_mutually_exclusive_group()
-        actions.add_argument(
-            "--rebuild-indices",
-            "-r",
-            action="store_true",
-            help="rebuild indices from fetched data",
-        )
-        actions.add_argument(
-            "--clear-indices",
-            "-X",
-            action="store_true",
-            help="clear all indices",
-        )
-        actions.add_argument(
-            "--signal-summary",
-            action="store_true",
-            help="print summary in terms of signals (default action)",
-        )
-        actions.add_argument(
-            "--print-signals",
-            "-P",
-            action="store_true",
-            help="print signals to screen",
-        )
-
-        type_selector = ap.add_mutually_exclusive_group()
-        type_selector.add_argument(
-            "--only-signals",
-            "-s",
-            nargs="+",
-            default=[],
-            type=common.argparse_choices_pre_type(
-                choices=[s.get_name() for s in settings.get_all_signal_types()],
-                type=settings.get_signal_type,
-            ),
-            metavar="SIGNAL_TYPE",
-            help="only use signals of this type",
-        )
-        type_selector.add_argument(
-            "--only-content",
-            "-C",
-            nargs="+",
-            default=[],
-            type=common.argparse_choices_pre_type(
-                choices=sorted(settings.get_content_type_configs().keys()),
-                type=settings.get_content_type,
-            ),
-            metavar="CONTENT_TYPE",
-            help="only use signals for these content types",
-        )
-        ap.add_argument(
-            "--print-zeroes",
-            "-z",
-            action="store_true",
-            help="[--signal-summary] print counts of 0",
-        )
-        ap.add_argument(
-            "--only-collabs",
-            "-c",
-            nargs="+",
-            default=[],
-            metavar="NAME",
-            help="[-S|-P] only use items with this tag",
-        )
-        ap.add_argument(
-            "--only-tags",
-            "-t",
-            nargs="+",
-            default=[],
-            metavar="STR",
-            help="[-S|-P] only use items with these tags",
-        )
-        csv_mutual_group = ap.add_mutually_exclusive_group()
-        csv_mutual_group.add_argument(
-            "--print-signals-only",
-            "-S",
-            action="store_true",
-            help="[-P] print type and signal only, no metadata",
-        )
-        csv_mutual_group.add_argument(
-            "--csv",
-            action="store_true",
-            help="[-P] print in csv format (including header)",
-        )
-
+class _DatasetOutputCommand(DatasetSelection, command_base.Command):
     def __init__(
-        # These all have defaults to make it easier to call
-        # only for rebuild
         self,
-        # Mode
-        clear_indices: bool = False,
-        rebuild_indices: bool = False,
-        signal_summary: bool = False,
-        print_signals: bool = False,
-        # Signal selectors
         only_collabs: t.Sequence[str] = (),
         only_signals: t.Sequence[t.Type[SignalType]] = (),
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
-        # Print stuff
         print_zeroes: bool = False,
         print_signals_only: bool = False,
-        csv: bool = False,
     ) -> None:
-        self.clear_indices = clear_indices
-        self.rebuild_indices = rebuild_indices
-        self.print_signals = print_signals
-        self.signal_summary = signal_summary or not (
-            print_signals or rebuild_indices or clear_indices
-        )
-
-        self.only_collabs = set(only_collabs)
-        self.only_signals = set(only_signals)
-        self.only_content = set(only_content)
-        self.only_tags = set(only_tags)
-
+        super().__init__(only_collabs, only_signals, only_content, only_tags)
         self.print_zeroes = print_zeroes
         self.print_signals_only = print_signals_only
-        self.csv = csv
 
-    def execute(self, settings: CLISettings) -> None:
+    def _ensure_data(self, settings: CLISettings) -> None:
+        """Retain demo auto-fetch for non-clear operations only."""
         if settings.fetched_state.empty():
             if not settings.in_demo_mode:
                 raise CommandError("No stored state available. Do you need to fetch?")
-            # FetchCommand currently imports dataset for index build, so inline for circular import
             from threatexchange.cli.fetch_cmd import FetchCommand
 
             self.stderr("You haven't fetched any state, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
-        # Maybe consider subcommands?
-        if self.clear_indices:
-            self.execute_clear_indices(settings)
-        elif self.rebuild_indices:
-            self.execute_generate_indices(settings)
-        else:
-            try:
-                if self.print_signals:
-                    self.execute_print_signals(settings)
-                else:
-                    assert self.signal_summary
-                    self.execute_print_summary(settings)
-            except BrokenPipeError:
-                pass  # No stack for pipe terminate, since these are read only
 
-    def get_signal_types(self, settings: CLISettings) -> t.Set[t.Type[SignalType]]:
-        signal_types = self.only_signals or settings.get_all_signal_types()
-        if self.only_content:
-            signal_types = [
-                s
-                for s in signal_types
-                if any(c in self.only_content for c in s.get_content_types())
-            ]
-        return set(signal_types)
+    def execute(self, settings: CLISettings) -> None:
+        self._ensure_data(settings)
+        try:
+            self.execute_for_data(settings)
+        except BrokenPipeError:
+            pass  # Read-only output may be terminated by a downstream consumer.
 
-    def get_collabs(self, settings: CLISettings) -> t.List[CollaborationConfigBase]:
-        collabs = [c for c in settings.get_all_collabs() if c.enabled]
-        if self.only_collabs:
-            collabs = [c for c in collabs if c.name in self.only_collabs]
-        return collabs
+    def execute_for_data(self, settings: CLISettings) -> None:
+        raise NotImplementedError
 
-    def get_signals(
-        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType]]
-    ) -> t.Dict[
-        t.Type[SignalType], t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]]
-    ]:
-        """
-        Get signals grouped by type => hash => collab name: metadata
-        """
-        collabs = self.get_collabs(settings)
-
-        collab_by_api: t.Dict[str, t.List[CollaborationConfigBase]] = {}
-        for collab_config in collabs:
-            collab_by_api.setdefault(collab_config.api, []).append(collab_config)
-        by_type = {}
-        for s_type in signal_types:
-            by_signal: t.Dict[
-                str,
-                t.List[t.Tuple[str, FetchedSignalMetadata]],
-            ] = {}
-            for collabs_for_store in collab_by_api.values():
-                store = settings.fetched_state.get_for_collab(collabs_for_store[0])
-                by_collab = store.get_for_signal_type(collabs_for_store, s_type)
-                for collab, signals in by_collab.items():
-                    for signal, record in signals.items():
-                        if self.only_tags:
-                            for opinion in record.get_as_opinions():
-                                if any(t in self.only_tags for t in opinion.tags):
-                                    break
-                            else:
-                                continue
-                        by_signal.setdefault(signal, []).append((collab, record))
-            by_type[s_type] = by_signal
-        return by_type
-
-    def execute_print_summary(self, settings: CLISettings):
+    def execute_print_summary(self, settings: CLISettings) -> None:
         signals = self.get_signals(settings, self.get_signal_types(settings))
-        by_type: t.Dict[str, int] = collections.Counter()
-        for s_type, type_signals in signals.items():
-            by_type[s_type.get_name()] += len(type_signals)
+        by_type = {s_type.get_name(): len(rows) for s_type, rows in signals.items()}
         for s_name, count in sorted(by_type.items(), key=lambda i: (-i[1], i[0])):
             if count or self.print_zeroes:
                 print(f"{s_name}: {count}")
 
-    def execute_print_signals(self, settings):
+    def execute_print_signals(
+        self, settings: CLISettings, csv_output: bool = False
+    ) -> None:
         signals = self.get_signals(settings, self.get_signal_types(settings))
-
         print_fn = self._print_stdout
-        if self.csv:
+        if csv_output:
             csv_writer = csv.DictWriter(
                 sys.stdout, ["signal_type", "signal_str", "collab", "category", "tags"]
             )
             csv_writer.writeheader()
             print_fn = lambda *args: self._print_csv(csv_writer, *args)
-
         for signal_type, per_signal in signals.items():
             for signal_str, collab_signals in per_signal.items():
                 if self.print_signals_only:
@@ -265,56 +145,27 @@ class DatasetCommand(command_base.Command):
                 for collab_name, metadata in collab_signals:
                     print_fn(collab_name, signal_type, signal_str, metadata)
 
-    def execute_clear_indices(self, settings: CLISettings) -> None:
-        only_signals = None
-        if self.only_signals or self.only_content:
-            only_signals = self.get_signal_types(settings)
-        settings.index.clear(only_signals)
-
-    def execute_generate_indices(self, settings: CLISettings) -> None:
-        signal_types = self.get_signal_types(settings)
-
-        for s_type in signal_types:
-            index_cls = s_type.get_index_cls()
-            signal_by_type = self.get_signals(settings, [s_type])
-            signals = signal_by_type.get(s_type, {})
-            if not signals:
-                logging.info("No signals for %s", s_type.__name__)
-                settings.index.clear([s_type])
-                continue
-
-            self.stderr(
-                "Building index for",
-                s_type.get_name(),
-                f"with {len(signals)} signals...",
-            )
-            index = index_cls.build(signals.items())
-            settings.index.store(s_type, index)
-            self.stderr(f"Index for {s_type.get_name()} ready")
-
     def _print_stdout(
         self,
         collab_name: str,
-        signal_type: SignalType,
+        signal_type: t.Type[SignalType],
         signal_str: str,
         metadata: t.Optional[FetchedSignalMetadata],
     ) -> None:
         if len(self.only_signals) != 1:
             print(signal_type.get_name(), end=" ")
-
         print(signal_str, end="")
-
         if not self.print_signals_only:
             if len(self.only_collabs) != 1:
                 print("", repr(collab_name), end="")
             print("", metadata, end="")
-        print()  # Complete line
+        print()
 
     def _print_csv(
         self,
         csvwriter: csv.DictWriter,
         collab_name: str,
-        signal_type: SignalType,
+        signal_type: t.Type[SignalType],
         signal_str: str,
         metadata: t.Optional[FetchedSignalMetadata],
     ) -> None:
@@ -329,3 +180,198 @@ class DatasetCommand(command_base.Command):
                 "tags": " ".join(agg.tags),
             }
         )
+
+
+class DatasetStatsCommand(_DatasetOutputCommand):
+    """Print unique signal counts, sorted by descending count then name."""
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "stats"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        _init_selectors(settings, ap)
+        ap.add_argument(
+            "--print-zeroes", "-z", action="store_true", help="include counts of 0"
+        )
+
+    def execute_for_data(self, settings: CLISettings) -> None:
+        self.execute_print_summary(settings)
+
+
+class DatasetPrintCommand(_DatasetOutputCommand):
+    """Print human-readable rows with collaboration metadata."""
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "print"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        _init_selectors(settings, ap)
+        ap.add_argument(
+            "--print-signals-only",
+            "-S",
+            action="store_true",
+            help="print each signal once, without collaboration metadata",
+        )
+
+    def execute_for_data(self, settings: CLISettings) -> None:
+        self.execute_print_signals(settings)
+
+
+class DatasetCsvCommand(_DatasetOutputCommand):
+    """Write selected signals as CSV, including a header even with no rows.
+
+    Columns: signal_type,signal_str,collab,category,tags. Each signal/collab
+    gets a row with the aggregate opinion's category and space-joined tags.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "csv"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        _init_selectors(settings, ap)
+
+    def execute_for_data(self, settings: CLISettings) -> None:
+        self.execute_print_signals(settings, csv_output=True)
+
+
+class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
+    """Rebuild selected indexes from fetched data, or clear them without rebuilding.
+
+    --clear removes only index files; fetched data and checkpoints are retained.
+    It does not fetch, even in demo mode with no stored state.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "rebuild-indices"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        _init_selectors(settings, ap)
+        ap.add_argument(
+            "--clear",
+            action="store_true",
+            help="clear indexes only; do not rebuild or fetch",
+        )
+
+    def __init__(
+        self,
+        only_collabs: t.Sequence[str] = (),
+        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_content: t.Sequence[t.Type[ContentType]] = (),
+        only_tags: t.Sequence[str] = (),
+        clear: bool = False,
+    ) -> None:
+        super().__init__(only_collabs, only_signals, only_content, only_tags)
+        self.clear_only = clear
+
+    def execute(self, settings: CLISettings) -> None:
+        if self.clear_only:
+            self.clear(settings)
+        else:
+            self._ensure_data(settings)
+            self.rebuild(settings)
+
+    def execute_for_data(self, settings: CLISettings) -> None:
+        self.rebuild(settings)
+
+
+class _LegacyDatasetCommand(_DatasetOutputCommand):
+    """Compatibility for the previous flags and bare dataset default."""
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        _init_selectors(settings, ap, legacy=True)
+        actions = ap.add_mutually_exclusive_group()
+        actions.add_argument("--rebuild-indices", "-r", action="store_true")
+        actions.add_argument("--clear-indices", "-X", action="store_true")
+        actions.add_argument("--signal-summary", action="store_true")
+        actions.add_argument("--print-signals", "-P", action="store_true")
+        ap.add_argument("--print-zeroes", "-z", action="store_true")
+        output = ap.add_mutually_exclusive_group()
+        output.add_argument("--print-signals-only", "-S", action="store_true")
+        output.add_argument("--csv", action="store_true")
+
+    def __init__(
+        self,
+        clear_indices: bool = False,
+        rebuild_indices: bool = False,
+        signal_summary: bool = False,
+        print_signals: bool = False,
+        only_collabs: t.Sequence[str] = (),
+        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_content: t.Sequence[t.Type[ContentType]] = (),
+        only_tags: t.Sequence[str] = (),
+        print_zeroes: bool = False,
+        print_signals_only: bool = False,
+        csv: bool = False,
+    ) -> None:
+        super().__init__(
+            only_collabs,
+            only_signals,
+            only_content,
+            only_tags,
+            print_zeroes,
+            print_signals_only,
+        )
+        self.clear_indices = clear_indices
+        self.rebuild_indices = rebuild_indices
+        self.print_signals = print_signals
+        self.csv = csv
+
+    def execute(self, settings: CLISettings) -> None:
+        if self.clear_indices:
+            self.clear(settings)
+        elif self.rebuild_indices:
+            self._ensure_data(settings)
+            self.rebuild(settings)
+        else:
+            super().execute(settings)
+
+    def execute_for_data(self, settings: CLISettings) -> None:
+        if self.print_signals:
+            self.execute_print_signals(settings, self.csv)
+        else:
+            self.execute_print_summary(settings)
+
+    def execute_generate_indices(self, settings: CLISettings) -> None:
+        """Compatibility for direct callers; new callers use DatasetSelection."""
+        self.rebuild(settings)
+
+
+_DATASET_VERBS = ("rebuild-indices", "csv", "stats", "print")
+
+
+class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands):
+    """Inspect fetched data and manage match indexes.
+
+    Put selectors after the verb, for example:
+      threatexchange dataset stats -c 'Sample Signals'
+      threatexchange dataset csv -s url > collab.csv
+      threatexchange dataset print -s url -S
+      threatexchange dataset rebuild-indices --clear -s url
+
+    Bare dataset still prints stats. Previous flag-only invocations remain
+    supported for existing scripts; do not mix legacy actions with new verbs.
+    """
+
+    _SUBCOMMANDS = [
+        DatasetRebuildIndicesCommand,
+        DatasetCsvCommand,
+        DatasetStatsCommand,
+        DatasetPrintCommand,
+    ]
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        assert isinstance(ap, DatasetArgumentParser)
+        legacy = ArgumentParser(prog=ap.prog, add_help=False)
+        legacy.set_defaults(command_cls=cls)
+        _LegacyDatasetCommand.init_argparse(settings, legacy)
+        ap.legacy_parser = legacy

@@ -8,7 +8,7 @@ import time
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.dataset_cmd import DatasetCommand
+from threatexchange.cli.dataset.selection import DatasetSelection
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.ncmec_api import NCMECCheckpoint
 from threatexchange.exchanges.signal_exchange_api import (
@@ -160,7 +160,7 @@ class FetchCommand(command_base.Command):
 
         if any_succeded and not self.skip_index_rebuild:
             self.stderr("Rebuilding match indices...")
-            DatasetCommand().execute_generate_indices(settings)
+            DatasetSelection().rebuild(settings)
 
         if not all_succeeded:
             raise command_base.CommandError("Some collabs had errors!", 3)
