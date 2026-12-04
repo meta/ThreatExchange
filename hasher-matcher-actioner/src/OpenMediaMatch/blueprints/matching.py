@@ -122,7 +122,7 @@ class _SignalIndexInMemoryCache:
             self.checkpoint = curr_checkpoint
 
             # Force garbage collection to reclaim memory and attempt to free pages
-            trim_process_memory()
+            trim_process_memory(current_app.logger, "Matcher")
 
         self.last_check_ts = now
 
