@@ -96,9 +96,10 @@ class PdqSignal(
         return pdq_hash
 
     @classmethod
-    def get_random_signal(cls) -> str:
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
         # Generate a random hexadecimal string of length 64
-        return f"{random.randrange(16**64):064x}"
+        source = rng if rng is not None else random
+        return f"{source.randrange(16**64):064x}"
 
     @classmethod
     def get_similar_signal(
