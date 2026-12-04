@@ -14,6 +14,7 @@ from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type import signal_base
 from threatexchange.signal_type.signal_base import SimilarityLevel
 from threatexchange.signal_type.pdq.pdq_utils import (
+    BITS_IN_PDQ,
     simple_distance,
     pdq_with_hamming_distance,
     PDQ_CONFIDENT_MATCH_THRESHOLD,
@@ -25,6 +26,7 @@ from threatexchange.signal_type.pdq.pdq_index import PDQIndex
 
 
 class PdqSignal(
+    bytes,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
@@ -43,7 +45,32 @@ class PdqSignal(
     Which distance to use can differ based on the type of content being
     searched for. While the PDQ documentation suggests certain thresholds,
     they can sometimes vary depending on what you are comparing against.
+
+    Instances are immutable 32-byte values without instance attributes or
+    weak references. Use ``fromStr`` to parse canonical hex and ``str`` to
+    get it back.
     """
+
+    # All supporting signal bases must be slotted for this value to have no dict.
+    __slots__ = ()
+
+    def __new__(cls, packed: bytes) -> t.Self:
+        """Construct from exactly 32 immutable packed bytes in hex display order."""
+        # Normalize bytes subclasses without invoking their conversion overrides.
+        packed = bytes.__bytes__(packed)
+        if len(packed) != BITS_IN_PDQ // 8:
+            raise ValueError("PDQ hash must be 32 bytes")
+        return super().__new__(cls, packed)
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Parse exactly 64 lowercase hex digits, including any leading zeros."""
+        if not re.fullmatch(r"[0-9a-f]{64}", signal_str):
+            raise ValueError("invalid PDQ hash")
+        return cls(bytes.fromhex(signal_str))
+
+    def __str__(self) -> str:
+        return self.hex()
 
     INDICATOR_TYPE = "HASH_PDQ"
 

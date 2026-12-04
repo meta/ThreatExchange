@@ -21,6 +21,7 @@ from threatexchange.signal_type.pdq.pdq_utils import (
     PDQ_CONFIDENT_MATCH_THRESHOLD,
     convert_pdq_strings_to_ndarray,
 )
+from threatexchange.signal_type.pdq.signal import PdqSignal
 
 PDQIndexMatch = IndexMatchUntyped[SignalSimilarityInfoWithIntDistance, IndexT]
 
@@ -62,10 +63,18 @@ class PDQIndex2(SignalTypeIndex[IndexT]):
         """
         Look up entries against the index, up to the threshold.
         """
+        return self._query_vectors(convert_pdq_strings_to_ndarray([hash]))
+
+    def query2(self, signal: PdqSignal) -> t.Sequence[PDQIndexMatch[IndexT]]:
+        """Look up a validated PDQ value with the same threshold and metadata as query."""
+        # Expand in the same MSB-first order as the text path for float FAISS.
+        packed = np.frombuffer(signal, dtype=np.uint8)
+        vectors = np.unpackbits(packed, bitorder="big").reshape(1, BITS_IN_PDQ)
+        return self._query_vectors(vectors)
+
+    def _query_vectors(self, vectors: np.ndarray) -> t.List[PDQIndexMatch[IndexT]]:
         results: t.List[PDQIndexMatch[IndexT]] = []
-        matches_list: t.List[t.Tuple[int, int]] = self._index.search(
-            queries=[hash], threshold=self.threshold
-        )
+        matches_list = self._index.search(vectors, threshold=self.threshold)
 
         for match, distance in matches_list:
             entries = self._idx_to_entries[match]
@@ -114,18 +123,15 @@ class _PDQFaissIndex:
         self.faiss_index.add(vectors)
 
     def search(
-        self, queries: t.Sequence[str], threshold: int
+        self, query_array: np.ndarray, threshold: int
     ) -> t.List[t.Tuple[int, int]]:
-        """
-        Search the FAISS index for matches to the given PDQ queries.
-        """
-        query_array: np.ndarray = convert_pdq_strings_to_ndarray(queries)
+        """Search FAISS with expanded PDQ vectors, one per row."""
         limits, distances, indices = self.faiss_index.range_search(
             query_array, threshold + 1
         )
 
         results: t.List[t.Tuple[int, int]] = []
-        for i in range(len(queries)):
+        for i in range(query_array.shape[0]):
             matches = [idx.item() for idx in indices[limits[i] : limits[i + 1]]]
             dists = [dist for dist in distances[limits[i] : limits[i + 1]]]
             for j in range(len(matches)):
