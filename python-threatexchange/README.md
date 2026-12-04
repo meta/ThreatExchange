@@ -164,24 +164,7 @@ $ threatexchange dataset csv -c 'Sample Signals' > out.csv
 $ threatexchange dataset csv -C text -t example
 ```
 
-Put selectors **after the verb**. `-s/--only-signals` and `-C/--only-content`
-are mutually exclusive; `-c/--only-collabs` selects enabled collaborations by
-name and `-t/--only-tags` matches any opinion with one of the supplied tags.
-Signal counts are deduplicated across collaborations; metadata rows are not.
-
-`dataset rebuild-indices` rebuilds selected indexes from fetched data. To remove
-index files without rebuilding or fetching, use:
-
-```bash
-$ threatexchange dataset rebuild-indices --clear -s url   # one type
-$ threatexchange dataset rebuild-indices --clear          # all index files
-```
-
-Clear retains fetched data and checkpoints. Type/content selectors restrict the
-index files cleared; collaboration/tag selectors affect rebuild data, not which
-files clear removes. Non-clear commands retain the sample-data auto-fetch in
-demo mode. Bare `dataset` still prints stats, and legacy flag-only invocations
-remain compatible for scripts; do not mix legacy action flags with new verbs.
+`dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
 
 ### Connecting to APIs and Getting Signals
 

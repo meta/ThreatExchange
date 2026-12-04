@@ -10,7 +10,7 @@ import pytest
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.cli_state import CliIndexStore
-from threatexchange.cli.dataset.selection import DatasetSelection
+from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
@@ -314,7 +314,7 @@ def test_rebuild_does_not_suppress_write_errors(
 def test_clear_only_retains_fetched_state(
     selected_data: CLISettings, args: tuple[str, ...]
 ) -> None:
-    selection = DatasetSelection(only_signals=[URLSignal, RawTextSignal])
+    selection = DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal])
     selection.rebuild(selected_data)
     before = {
         p: p.read_bytes()
@@ -351,7 +351,9 @@ def test_clear_empty_state_never_fetches(
 
 
 def test_clear_selected_content_and_empty_rebuild(selected_data: CLISettings) -> None:
-    DatasetSelection(only_signals=[URLSignal, RawTextSignal]).rebuild(selected_data)
+    DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal]).rebuild(
+        selected_data
+    )
     run(selected_data, "rebuild-indices", "--clear", "-C", "text")
     assert selected_data.index.load(RawTextSignal) is None
     assert selected_data.index.load(URLSignal) is not None

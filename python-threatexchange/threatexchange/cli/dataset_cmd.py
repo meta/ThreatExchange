@@ -8,7 +8,7 @@ import typing as t
 from threatexchange import common
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.dataset.selection import DatasetSelection
+from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -85,7 +85,7 @@ class DatasetArgumentParser(ArgumentParser):
         return super().parse_known_args(args, namespace)
 
 
-class _DatasetOutputCommand(DatasetSelection, command_base.Command):
+class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
     def __init__(
         self,
         only_collabs: t.Sequence[str] = (),
@@ -341,7 +341,7 @@ class _LegacyDatasetCommand(_DatasetOutputCommand):
             self.execute_print_summary(settings)
 
     def execute_generate_indices(self, settings: CLISettings) -> None:
-        """Compatibility for direct callers; new callers use DatasetSelection."""
+        """Compatibility for direct callers; new callers use DatasetSubcommandsImpl."""
         self.rebuild(settings)
 
 

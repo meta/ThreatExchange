@@ -16,10 +16,7 @@ The flow the CLI is generally:
      $ threatexchange label photo my_photo.jpg --false-positive
 
 Additionally, there are a number of utility commands:
-  * threatexchange dataset stats
-  * threatexchange dataset print
-  * threatexchange dataset csv
-  * threatexchange dataset rebuild-indices
+  * threatexchange dataset
   * threatexchange hash
   * threatexchange api
 

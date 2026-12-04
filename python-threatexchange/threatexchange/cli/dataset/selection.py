@@ -1,6 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""Shared fetched-data selection and index rebuilding, without CLI dispatch."""
+"""Implementation of the dataset subcommands with common functionality."""
 
 import logging
 import sys
@@ -13,11 +13,9 @@ from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
 
 
-class DatasetSelection:
-    """Select enabled collaborations and retain each matching metadata record.
-
-    Selection does not fetch missing data. FetchCommand can rebuild with this
-    helper without depending on the dataset command's parser or demo startup.
+class DatasetSubcommandsImpl:
+    """
+    Select enabled collaborations and retain each matching metadata record.
     """
 
     def __init__(
