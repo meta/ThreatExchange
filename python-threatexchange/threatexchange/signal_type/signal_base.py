@@ -7,6 +7,7 @@ Core abstractions for signal types.
 import abc
 import enum
 import pathlib
+import random
 import typing as t
 
 from threatexchange import common
@@ -289,14 +290,20 @@ class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
 
     @classmethod
     @abc.abstractmethod
-    def get_random_signal(cls) -> str:
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
         """
         Generate a random valid signal for this SignalType.
 
-        Optionally take a random for seeding purposes.
+        Pass a seeded Random and reuse it across calls for a reproducible
+        sequence. The supplied generator's state advances without consuming
+        module-level randomness. Omitting rng or passing None uses the
+        module-level random generator.
 
-        This is meant to help with loadtesting, though it's okay if this
-        implementation may return duplicates.
+        Older third-party overrides can still be called without arguments at
+        runtime. To match this typed interface, overrides must accept the
+        optional rng parameter.
+
+        This is meant to help with load testing; duplicates are allowed.
         """
 
 
