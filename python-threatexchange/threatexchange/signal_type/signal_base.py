@@ -296,14 +296,7 @@ class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
 
         Pass a seeded Random and reuse it across calls for a reproducible
         sequence. The supplied generator's state advances without consuming
-        module-level randomness. Omitting rng or passing None uses the
-        module-level random generator.
-
-        Older third-party overrides can still be called without arguments at
-        runtime. To match this typed interface, overrides must accept the
-        optional rng parameter.
-
-        This is meant to help with load testing; duplicates are allowed.
+        module-level randomness.
         """
 
 
