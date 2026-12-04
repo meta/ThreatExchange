@@ -7,6 +7,7 @@ Wrapper around the URL MD5 signal types.
 
 import typing as t
 import hashlib
+import random
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.url import URLContent
 
@@ -22,6 +23,7 @@ class UrlMD5Signal(
     signal_base.SimpleSignalType,
     signal_base.TextHasher,
     HasFbThreatExchangeIndicatorType,
+    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for URL MD5s.
@@ -42,6 +44,12 @@ class UrlMD5Signal(
         encoded_url = common.normalize_url(url)
         url_hash = hashlib.md5(encoded_url)
         return url_hash.hexdigest()
+
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """Generate 32 lowercase hex digits without hashing a URL."""
+        source = rng if rng is not None else random
+        return f"{source.getrandbits(128):032x}"
 
     @staticmethod
     def get_examples() -> t.List[str]:

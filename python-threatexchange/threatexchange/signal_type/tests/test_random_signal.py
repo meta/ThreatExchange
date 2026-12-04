@@ -5,9 +5,14 @@ import re
 
 import pytest
 
+from threatexchange.cli.main import _DEFAULT_SIGNAL_TYPES
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
+from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
+from threatexchange.signal_type.signal_base import CanGenerateRandomSignal
+from threatexchange.signal_type.url import URLSignal
+from threatexchange.signal_type.url_md5 import UrlMD5Signal
 
 
 @pytest.mark.parametrize(
@@ -59,3 +64,48 @@ def test_random_signal_default_rng(
         assert random.getstate() == reference.getstate()
     finally:
         random.setstate(global_state)
+
+
+@pytest.mark.parametrize(
+    "signal_type,pattern",
+    [
+        (URLSignal, r"https://example\.invalid/[0-9a-f]{16}"),
+        (UrlMD5Signal, r"[0-9a-f]{32}"),
+        (RawTextSignal, r"[a-z]{6}( [a-z]{6}){7}"),
+    ],
+)
+def test_random_signal_for_default_index(
+    signal_type: type[URLSignal | UrlMD5Signal | RawTextSignal], pattern: str
+) -> None:
+    assert signal_type in _DEFAULT_SIGNAL_TYPES
+    assert issubclass(signal_type, CanGenerateRandomSignal)
+
+    original_global_state = random.getstate()
+    try:
+        random.seed(1)
+        rng = random.Random(0)
+        initial_state = rng.getstate()
+        seeded_global_state = random.getstate()
+        signals = [signal_type.get_random_signal(rng=rng) for _ in range(8)]
+        assert rng.getstate() != initial_state
+        assert random.getstate() == seeded_global_state
+        assert len(set(signals)) > 1
+
+        replay = random.Random(0)
+        random.seed(0)
+        for first, second in zip(signals[::2], signals[1::2], strict=True):
+            assert signal_type.get_random_signal(replay) == first
+            assert signal_type.get_random_signal() == first
+            assert signal_type.get_random_signal(replay) == second
+            assert signal_type.get_random_signal(rng=None) == second
+        assert random.getstate() == replay.getstate() == rng.getstate()
+    finally:
+        random.setstate(original_global_state)
+
+    signal_index = signal_type.get_index_cls().build(
+        (signal, entry) for entry, signal in enumerate(signals)
+    )
+    for entry, signal in enumerate(signals):
+        assert re.fullmatch(pattern, signal)
+        assert signal_type.validate_signal_str(signal) == signal
+        assert entry in {match.metadata for match in signal_index.query(signal)}

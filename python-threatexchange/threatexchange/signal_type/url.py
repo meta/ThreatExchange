@@ -5,6 +5,7 @@
 Wrapper around the URL signal type.
 """
 
+import random
 import typing as t
 
 from threatexchange.content_type.content_base import ContentType
@@ -19,6 +20,7 @@ class URLSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
     HasFbThreatExchangeIndicatorType,
+    signal_base.CanGenerateRandomSignal,
 ):
     """
     Wrapper around URL links, such as https://github.com/
@@ -42,6 +44,12 @@ class URLSignal(
     ) -> signal_base.SignalComparisonResult:
         # TODO - normalization
         return signal_base.SignalComparisonResult.from_bool_only(signal == haystack)
+
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """Generate a synthetic HTTPS URL on the reserved example.invalid domain."""
+        source = rng if rng is not None else random
+        return f"https://example.invalid/{source.getrandbits(64):016x}"
 
     @staticmethod
     def get_examples() -> t.List[str]:
