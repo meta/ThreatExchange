@@ -82,4 +82,4 @@ index.add(unique_frames)
 
 
 #### Benchmark
-The benchmark tests building index and searching between brute-force, raw FAISS and vPDQ index (with FAISS). The result is presented at [python-threatexchange/benchmarks/README.md](../../../benchmarks/README.md)
+The standalone benchmark scripts and their PDQ results are described in [python-threatexchange/benchmarks/README.md](../../../benchmarks/README.md). For inspecting fetched signals or managing stored indexes, see the [dataset CLI guide](../../../README.md#viewing-signals): `dataset stats`, `dataset print`, `dataset csv`, and `dataset rebuild-indices`.

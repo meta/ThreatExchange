@@ -1,0 +1,404 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+import csv
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from threatexchange.cli import dataset_cmd
+from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
+from threatexchange.cli.cli_state import CliIndexStore
+from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
+from threatexchange.cli.fetch_cmd import FetchCommand
+from threatexchange.cli.main import _get_settings, execute_command, get_argparse
+from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
+from threatexchange.content_type.text import TextContent
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.fetch_state import FetchDelta, SignalOpinionCategory
+from threatexchange.exchanges.tests.fake_exchange import (
+    FakeCheckpoint,
+    FakeSignalMetadata,
+    FakeSimpleUpdatesAPI,
+    SignalOpinionWithOwner,
+    exchange_types,
+)
+from threatexchange.interface_validation import (
+    FunctionalityMapping,
+    SignalExchangeAPIMapping,
+)
+from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.signal_type.url import URLSignal
+
+SPECIAL_SIGNAL = 'https://example.invalid/a,"quoted"\n雪'
+SECOND_COLLAB = "Second,\n雪"
+
+
+def run(settings: CLISettings, *args: str) -> str:
+    """Use the real parser and constructor dispatch, with only private state."""
+    namespace = get_argparse(settings).parse_args(["dataset", *args])
+    with patch("sys.stdout", new=StringIO(newline=None)) as out:
+        execute_command(settings, namespace)
+        return out.getvalue()
+
+
+def metadata(*tags: str) -> FakeSignalMetadata:
+    return FakeSignalMetadata(
+        [
+            SignalOpinionWithOwner(
+                category=SignalOpinionCategory.NEGATIVE_CLASS,
+                tags={"negative"},
+                owner_id=1,
+            ),
+            SignalOpinionWithOwner(
+                category=SignalOpinionCategory.POSITIVE_CLASS,
+                tags=set(tags),
+                owner_id=2,
+            ),
+        ]
+    )
+
+
+@pytest.fixture
+def selected_data(tmp_path: Path) -> CLISettings:
+    original, _ = _get_settings(CLiConfig(), tmp_path)
+    apis = exchange_types(*original.apis, FakeSimpleUpdatesAPI)
+    state = CliState(list(apis), tmp_path)
+    settings = CLISettings(
+        FunctionalityMapping(
+            original._mapping.signal_and_content, SignalExchangeAPIMapping(apis), state
+        ),
+        state,
+        original._storage,
+    )
+    for name, enabled, updates in [
+        (
+            "First",
+            True,
+            {
+                ("url", SPECIAL_SIGNAL): metadata("alpha", "comma,tag"),
+                ("raw_text", "first text"): metadata("alpha"),
+            },
+        ),
+        (
+            SECOND_COLLAB,
+            True,
+            {
+                ("url", SPECIAL_SIGNAL): metadata("beta"),
+                ("raw_text", "second text"): metadata("beta"),
+            },
+        ),
+        ("disabled", False, {("url", "disabled signal"): metadata("alpha")}),
+    ]:
+        collab = FakeSimpleUpdatesAPI.make_collab(name, enabled)
+        state.update_collab(collab)
+        store = settings.fetched_state.get_for_collab(collab)
+        store.merge(
+            collab, FetchDelta({k: v for k, v in updates.items()}, FakeCheckpoint(123))
+        )
+        store.flush()
+    return settings
+
+
+@pytest.mark.parametrize(
+    "verb, cls",
+    [
+        ("stats", dataset_cmd.DatasetStatsCommand),
+        ("print", dataset_cmd.DatasetPrintCommand),
+        ("csv", dataset_cmd.DatasetCsvCommand),
+        ("rebuild-indices", dataset_cmd.DatasetRebuildIndicesCommand),
+    ],
+)
+def test_leaf_parser_and_help(tmp_path: Path, verb: str, cls: type) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    ap = get_argparse(settings)
+    ns = ap.parse_args(
+        [
+            "dataset",
+            verb,
+            "-s",
+            "url",
+            "raw_text",
+            "-c",
+            "First",
+            "Second",
+            "-t",
+            "a",
+            "b",
+        ]
+    )
+    assert ns.command_cls is cls
+    assert ns.only_signals == [URLSignal, RawTextSignal]
+    assert ns.only_collabs == ["First", "Second"]
+    assert ns.only_tags == ["a", "b"]
+    with patch("sys.stdout", new=StringIO()) as out, pytest.raises(SystemExit) as exc:
+        ap.parse_args(["dataset", verb, "--help"])
+    assert exc.value.code == 0
+    assert "--only-signals" in out.getvalue()
+    assert "--only-content" in out.getvalue()
+    assert "--only-collabs" in out.getvalue()
+    assert "--only-tags" in out.getvalue()
+
+
+def test_group_help_teaches_only_verbs(tmp_path: Path) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    with patch("sys.stdout", new=StringIO()) as out, pytest.raises(SystemExit) as exc:
+        get_argparse(settings).parse_args(["dataset", "--help"])
+    assert exc.value.code == 0
+    help_text = out.getvalue()
+    for verb in ("rebuild-indices", "csv", "stats", "print"):
+        assert verb in help_text
+    assert "--print-signals" not in help_text
+    assert "--signal-summary" not in help_text
+    assert "--clear-indices" not in help_text
+
+
+@pytest.mark.parametrize("help_flag", ["-h", "--h", "--he", "--hel", "--help"])
+@pytest.mark.parametrize("selectors", [(), ("-s", "url"), ("-c", "First", "-P")])
+def test_legacy_selectors_before_help(
+    tmp_path: Path, help_flag: str, selectors: tuple[str, ...]
+) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    with patch("sys.stdout", new=StringIO()) as out, pytest.raises(SystemExit) as exc:
+        get_argparse(settings).parse_args(["dataset", *selectors, help_flag])
+    assert exc.value.code == 0
+    assert "rebuild-indices" in out.getvalue()
+    assert "--signal-summary" not in out.getvalue()
+
+
+def test_legacy_abbreviations_remain_supported(selected_data: CLISettings) -> None:
+    assert run(selected_data, "--signal-summ", "--only-signal", "url") == run(
+        selected_data, "stats", "-s", "url"
+    )
+    assert run(selected_data, "--print-signals", "-s", "url") == run(
+        selected_data, "print", "-s", "url"
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("csv", "-S"),
+        ("csv", "--csv"),
+        ("stats", "-P"),
+        ("print", "-z"),
+        ("rebuild-indices", "-r"),
+        ("print", "--csv"),
+        ("print", "--print-signals", "-s", "url"),
+        ("print", "--he"),
+        ("-P", "csv"),
+        ("-r", "stats"),
+        ("-s", "url", "csv"),
+        ("stats", "-s", "url", "-C", "text"),
+        ("-P", "--csv", "-S"),
+        ("-X", "-r"),
+        ("unknown-verb",),
+    ],
+)
+def test_reject_mixed_or_invalid_invocations(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        get_argparse(settings).parse_args(["dataset", *args])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "canonical, legacy",
+    [
+        (("stats",), ()),
+        (("stats", "-z"), ("--signal-summary", "-z")),
+        (("stats", "-s", "url", "-c", "First"), ("-s", "url", "-c", "First")),
+        (("print", "-s", "url"), ("-P", "-s", "url")),
+        (("print", "-s", "url", "-S"), ("-P", "-s", "url", "-S")),
+        (
+            ("csv", "-s", "url", "-t", "beta"),
+            ("-P", "--csv", "-s", "url", "-t", "beta"),
+        ),
+        (("stats",), ("--csv",)),  # An output flag alone did not select print.
+    ],
+)
+def test_legacy_output_compatibility(
+    selected_data: CLISettings, canonical: tuple[str, ...], legacy: tuple[str, ...]
+) -> None:
+    assert run(selected_data, *canonical) == run(selected_data, *legacy)
+
+
+def test_legacy_selector_values_can_be_verb_names(selected_data: CLISettings) -> None:
+    assert run(selected_data, "-c", "print") == ""
+    assert run(selected_data, "-t", "csv") == ""
+
+
+def test_counts_and_filters(selected_data: CLISettings) -> None:
+    assert run(selected_data, "stats") == "raw_text: 2\nurl: 1\n"
+    assert run(selected_data, "stats", "-C", "text") == "raw_text: 2\n"
+    assert (
+        run(selected_data, "stats", "-c", "disabled", "-s", "url", "-z") == "url: 0\n"
+    )
+    assert run(selected_data, "stats", "-s", "url", "-t", "alpha", "beta") == "url: 1\n"
+    assert (
+        run(selected_data, "stats", "-c", "First", "-s", "raw_text", "url")
+        == "raw_text: 1\nurl: 1\n"
+    )
+    zeroes = run(selected_data, "stats", "-z").splitlines()
+    assert zeroes[:2] == ["raw_text: 2", "url: 1"]
+    assert zeroes[2:] == sorted(zeroes[2:])
+    assert len(zeroes) == len(selected_data.get_all_signal_types())
+
+
+def test_csv_schema_escaping_and_opinions(selected_data: CLISettings) -> None:
+    output = run(selected_data, "csv", "-s", "url")
+    reader = csv.DictReader(StringIO(output))
+    assert reader.fieldnames == [
+        "signal_type",
+        "signal_str",
+        "collab",
+        "category",
+        "tags",
+    ]
+    rows = list(reader)
+    assert len(rows) == 2
+    assert {r["signal_str"] for r in rows} == {SPECIAL_SIGNAL}
+    assert {r["collab"] for r in rows} == {"First", SECOND_COLLAB}
+    assert {r["category"] for r in rows} == {"DISPUTED"}
+    first = next(r for r in rows if r["collab"] == "First")
+    assert set(first["tags"].split()) == {"alpha", "negative", "comma,tag"}
+    # A non-first opinion matches; retain the whole record, not just that opinion.
+    filtered = list(
+        csv.DictReader(StringIO(run(selected_data, "csv", "-t", "beta", "-s", "url")))
+    )
+    assert len(filtered) == 1 and filtered[0]["collab"] == SECOND_COLLAB
+    assert set(filtered[0]["tags"].split()) == {"beta", "negative"}
+    assert (
+        run(selected_data, "csv", "-t", "absent")
+        == "signal_type,signal_str,collab,category,tags\n"
+    )
+
+
+def test_human_rows_and_signals_only(selected_data: CLISettings) -> None:
+    output = run(selected_data, "print", "-s", "url", "-c", "First")
+    assert output.startswith(SPECIAL_SIGNAL + " DISPUTED ")
+    assert "'First'" not in output
+    assert "alpha" in output and "comma,tag" in output
+    assert run(selected_data, "print", "-s", "url", "-S") == SPECIAL_SIGNAL + "\n"
+    # Without a single explicit signal selector, retain the type prefix.
+    assert (
+        run(selected_data, "print", "-c", "First", "-C", "text", "-S")
+        == "raw_text first text\n"
+    )
+
+
+@pytest.mark.parametrize("verb", ["stats", "print", "csv"])
+def test_output_broken_pipe(selected_data: CLISettings, verb: str) -> None:
+    class ClosedPipe(StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError
+
+    ns = get_argparse(selected_data).parse_args(["dataset", verb])
+    with patch("sys.stdout", new=ClosedPipe()):
+        execute_command(selected_data, ns)
+
+
+@pytest.mark.parametrize("args", [("rebuild-indices",), ("-r",)])
+def test_rebuild_does_not_suppress_write_errors(
+    selected_data: CLISettings, args: tuple[str, ...]
+) -> None:
+    with patch.object(selected_data.index, "store", side_effect=BrokenPipeError):
+        with pytest.raises(BrokenPipeError):
+            run(selected_data, *args, "-s", "url")
+
+
+@pytest.mark.parametrize("args", [("rebuild-indices", "--clear"), ("-X",)])
+def test_clear_only_retains_fetched_state(
+    selected_data: CLISettings, args: tuple[str, ...]
+) -> None:
+    selection = DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal])
+    selection.rebuild(selected_data)
+    before = {
+        p: p.read_bytes()
+        for p in selected_data._state.fetched_state_dir.rglob("*")
+        if p.is_file()
+    }
+    with patch.object(
+        FetchCommand, "execute", side_effect=AssertionError("must not fetch")
+    ):
+        assert run(selected_data, *args, "-s", "url") == ""
+    assert selected_data.index.load(URLSignal) is None
+    assert selected_data.index.load(RawTextSignal) is not None
+    assert before == {p: p.read_bytes() for p in before}
+
+
+@pytest.mark.parametrize("demo", [True, False])
+@pytest.mark.parametrize("args", [("rebuild-indices", "--clear"), ("-X",)])
+def test_clear_empty_state_never_fetches(
+    tmp_path: Path, demo: bool, args: tuple[str, ...]
+) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    if not demo:
+        settings._state.update_collab(
+            CollaborationConfigBase("unfetched", "sample", True)
+        )
+    path = settings.index.dir / "url.index"
+    path.write_bytes(b"old index")
+    with patch.object(
+        FetchCommand, "execute", side_effect=AssertionError("must not fetch")
+    ):
+        assert run(settings, *args) == ""
+    assert not path.exists()
+    assert not any(settings._state.fetched_state_dir.rglob("*.pickle"))
+
+
+def test_clear_selected_content_and_empty_rebuild(selected_data: CLISettings) -> None:
+    DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal]).rebuild(
+        selected_data
+    )
+    run(selected_data, "rebuild-indices", "--clear", "-C", "text")
+    assert selected_data.index.load(RawTextSignal) is None
+    assert selected_data.index.load(URLSignal) is not None
+    # Rebuilding a type with no matching data removes its stale index.
+    run(selected_data, "rebuild-indices", "-s", "url", "-t", "absent")
+    assert selected_data.index.load(URLSignal) is None
+
+
+@pytest.mark.parametrize(
+    "only_types, remaining",
+    [
+        (None, []),
+        ([], ["url.index", "raw_text.index"]),
+        ([URLSignal], ["raw_text.index"]),
+    ],
+)
+def test_index_clear_basename(tmp_path: Path, only_types, remaining: list[str]) -> None:
+    directory = tmp_path / "nested" / "indexes"
+    directory.mkdir(parents=True)
+    for name in ("url.index", "raw_text.index", "keep.txt"):
+        (directory / name).write_text("private fixture")
+    CliIndexStore(directory).clear(only_types)
+    assert sorted(p.name for p in directory.glob("*.index")) == sorted(remaining)
+    assert (directory / "keep.txt").read_text() == "private fixture"
+
+
+def test_rebuild_persists_filtered_payloads(selected_data: CLISettings) -> None:
+    assert run(selected_data, "rebuild-indices", "-s", "url", "-c", "First") == ""
+    index = selected_data.index.load(URLSignal)
+    assert index is not None
+    matches = index.query(SPECIAL_SIGNAL)
+    assert len(matches) == 1
+    assert [name for name, _ in matches[0].metadata] == ["First"]
+    assert index.query("not in selected data") == []
+
+
+def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) -> None:
+    assert "url: 1" in te_cli.cli_call("dataset", "stats")
+    te_cli.cli_call("dataset", "rebuild-indices", "--clear")
+    te_cli.cli_call("fetch")  # Uses the shared helper, not DatasetCommand startup.
+    te_cli.assert_cli_output(
+        ("match", "text", "--", RawTextSignal.get_examples()[0]),
+        "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+    )
+    assert "INVESTIGATION_SEED" in te_cli.cli_call("dataset", "print", "-s", "url")
+    assert te_cli.cli_call("dataset", "csv", "-s", "url").startswith(
+        "signal_type,signal_str,collab,category,tags\n"
+    )

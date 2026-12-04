@@ -1,6 +1,12 @@
 # pytx-PDQ
 Benchmark PDQ Faiss matchers in the threatexchange library.
 
+These standalone scripts compare synthetic workloads and index implementations;
+they are separate from the dataset CLI. For stored-data inspection use
+`threatexchange dataset stats`, `dataset print`, or `dataset csv`. To rebuild
+stored indexes use `threatexchange dataset rebuild-indices`; its `--clear` flag
+only removes indexes, without fetching or rebuilding. See the [CLI guide](../README.md#viewing-signals).
+
 
 # Observed Performance
 - Model: MacBook Air
