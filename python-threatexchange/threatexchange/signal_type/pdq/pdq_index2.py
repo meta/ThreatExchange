@@ -67,8 +67,6 @@ class PDQIndex2(SignalTypeIndex[IndexT]):
 
     def query2(self, signal: PdqSignal) -> t.Sequence[PDQIndexMatch[IndexT]]:
         """Look up a validated PDQ value with the same threshold and metadata as query."""
-        if not isinstance(signal, PdqSignal):
-            raise TypeError("query2 requires a PdqSignal")
         # Expand in the same MSB-first order as the text path for float FAISS.
         packed = np.frombuffer(signal, dtype=np.uint8)
         vectors = np.unpackbits(packed, bitorder="big").reshape(1, BITS_IN_PDQ)

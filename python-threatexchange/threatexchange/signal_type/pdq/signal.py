@@ -56,8 +56,8 @@ class PdqSignal(
 
     def __new__(cls, packed: bytes) -> t.Self:
         """Construct from exactly 32 immutable packed bytes in hex display order."""
-        if type(packed) is not bytes:
-            raise TypeError("PDQ hash must be packed bytes")
+        # Normalize bytes subclasses without invoking their conversion overrides.
+        packed = bytes.__bytes__(packed)
         if len(packed) != BITS_IN_PDQ // 8:
             raise ValueError("PDQ hash must be 32 bytes")
         return super().__new__(cls, packed)

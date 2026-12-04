@@ -66,6 +66,18 @@ def test_pdq_value_construction_and_layout() -> None:
     assert weakref.ref(other)() is other
 
 
+def test_packed_constructor_accepts_bytes_subclass() -> None:
+    class PackedBytes(bytes):
+        pass
+
+    packed = PackedBytes(b"\x00\x81\x02\xa5" * 8)
+    value = PdqSignal(packed)
+    assert type(value) is PdqSignal
+    assert str(value) == "008102a5" * 8
+    with pytest.raises(ValueError):
+        PdqSignal(PackedBytes(packed[:-1]))
+
+
 def test_legacy_pdq_validation_still_accepts_trailing_newline() -> None:
     text = "a" * 64 + "\n"
     assert PdqSignal.validate_signal_str(text) == text

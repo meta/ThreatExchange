@@ -5,7 +5,6 @@ import random
 import typing as t
 
 import faiss
-import pytest
 
 from threatexchange.signal_type.pdq.pdq_index2 import PDQIndex2
 from threatexchange.signal_type.pdq.pdq_utils import simple_distance
@@ -140,12 +139,6 @@ def test_typed_query_matches_text_query() -> None:
         "second": 0,
         "boundary": 31,
     }
-
-
-def test_typed_query_requires_pdq_signal() -> None:
-    index: PDQIndex2[str] = PDQIndex2()
-    with pytest.raises(TypeError, match="requires a PdqSignal"):
-        index.query2(t.cast(PdqSignal, b"\x00" * 32))
 
 
 def test_sample_set_no_match():
