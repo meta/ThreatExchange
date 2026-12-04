@@ -5,6 +5,7 @@ import random
 import typing as t
 
 import faiss
+import pytest
 
 from threatexchange.signal_type.pdq.pdq_index2 import PDQIndex2
 from threatexchange.signal_type.pdq.pdq_utils import simple_distance
@@ -114,6 +115,37 @@ def test_empty_index_query():
     # Query should return empty list
     results = index.query(PdqSignal.get_random_signal())
     assert len(results) == 0
+    assert index.query2(PdqSignal.fromStr("00" * 32)) == []
+
+
+def test_typed_query_matches_text_query() -> None:
+    # Uneven bits catch bit or byte reversal when compared to the text index.
+    text = "008102a5" * 8
+    packed = int(text, 16)
+    at_threshold = f"{packed ^ ((1 << 31) - 1):064x}"
+    out_of_range = f"{packed ^ ((1 << 32) - 1):064x}"
+    index = PDQIndex2(
+        entries=[
+            (text, "first"),
+            (at_threshold, "boundary"),
+            (out_of_range, "outside"),
+            (text, "second"),
+        ]
+    )
+
+    results = index.query2(PdqSignal.fromStr(text))
+    assert results == index.query(text)
+    assert {result.metadata: result.similarity_info.distance for result in results} == {
+        "first": 0,
+        "second": 0,
+        "boundary": 31,
+    }
+
+
+def test_typed_query_requires_pdq_signal() -> None:
+    index: PDQIndex2[str] = PDQIndex2()
+    with pytest.raises(TypeError, match="requires a PdqSignal"):
+        index.query2(t.cast(PdqSignal, b"\x00" * 32))
 
 
 def test_sample_set_no_match():

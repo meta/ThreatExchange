@@ -71,6 +71,8 @@ class SignalType(abc.ABC):
     uploading it to SignalAPIs is always straightforward.
     """
 
+    __slots__ = ()
+
     @classmethod
     def get_name(cls) -> str:
         """A compact name in lower_with_underscore style (used in filenames)"""
@@ -120,6 +122,8 @@ class FileHasher(abc.ABC):
     """
     This class can hash files.
     """
+
+    __slots__ = ()
 
     @classmethod
     @abc.abstractmethod
@@ -181,6 +185,8 @@ class BytesHasher(FileHasher):
     This class can hash bytes.
     """
 
+    __slots__ = ()
+
     @classmethod
     @abc.abstractmethod
     def hash_from_bytes(cls, bytes_: bytes) -> str:
@@ -202,6 +208,8 @@ class SimpleSignalType(SignalType):
 
     Assumes that the signal type can easily merge on a string.
     """
+
+    __slots__ = ()
 
     @classmethod
     def compare_hash(cls, hash1: str, hash2: str) -> SignalComparisonResult:
@@ -287,6 +295,8 @@ class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
     A mixin for SignalTypes that can generate plausible fake data on demand.
     """
 
+    __slots__ = ()
+
     @classmethod
     @abc.abstractmethod
     def get_random_signal(cls) -> str:
@@ -331,6 +341,8 @@ class CanGenerateSimilarSignal(metaclass=abc.ABCMeta):
     signals, this produces ones near a given signal, which is useful for
     testing and benchmarking matching and indices around their thresholds.
     """
+
+    __slots__ = ()
 
     @classmethod
     @abc.abstractmethod

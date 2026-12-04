@@ -45,6 +45,8 @@ class HasFbThreatExchangeIndicatorType:
     ```
     """
 
+    __slots__ = ()
+
     INDICATOR_TYPE: t.ClassVar[
         t.Union[str, t.Set[str], t.Dict[str, t.Optional[str]]]
     ] = set()
