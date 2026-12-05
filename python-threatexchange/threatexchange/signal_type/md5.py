@@ -24,7 +24,6 @@ class VideoMD5Signal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for Video MD5s.

@@ -23,7 +23,6 @@ class VideoSHA256Signal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for Video SHA256s.

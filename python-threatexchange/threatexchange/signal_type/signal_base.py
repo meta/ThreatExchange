@@ -118,6 +118,21 @@ class SignalType(abc.ABC):
         """
         return []
 
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Return a random value from get_examples().
+
+        Reuse a seeded Random for a reproducible sequence without changing the
+        module-level random state. Omitting rng or passing None uses that state.
+        The default raises ValueError if the signal type has no examples.
+        Override this method to generate synthetic signals instead of sampling.
+        """
+        examples = cls.get_examples()
+        if not examples:
+            raise ValueError(f"{cls.__name__} has no example signals to sample")
+        return random.choice(examples) if rng is None else rng.choice(examples)
+
 
 class FileHasher(abc.ABC):
     """
@@ -294,6 +309,8 @@ class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
 class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
     """
     A mixin for SignalTypes that can generate plausible fake data on demand.
+
+    This compatibility mixin will be removed in a future version.
     """
 
     __slots__ = ()
@@ -337,9 +354,8 @@ class CanGenerateSimilarSignal(metaclass=abc.ABCMeta):
     A mixin for SignalTypes that can generate a fake signal at a controlled
     similarity to an existing signal.
 
-    The sibling of CanGenerateRandomSignal: where that produces unrelated
-    signals, this produces ones near a given signal, which is useful for
-    testing and benchmarking matching and indices around their thresholds.
+    Unlike SignalType.get_random_signal(), this method uses an existing signal
+    as the point of comparison when testing or benchmarking match thresholds.
     """
 
     __slots__ = ()
