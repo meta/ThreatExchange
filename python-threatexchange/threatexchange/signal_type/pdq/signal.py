@@ -47,8 +47,8 @@ class PdqSignal(
     they can sometimes vary depending on what you are comparing against.
 
     Instances are immutable 32-byte values without instance attributes or
-    weak references. Use ``fromStr`` to parse canonical hex and ``str`` to
-    get it back.
+    weak references. Use ``fromStr`` to parse hex text and ``str`` to produce
+    canonical lowercase hex.
     """
 
     # All supporting signal bases must be slotted for this value to have no dict.
@@ -64,9 +64,11 @@ class PdqSignal(
 
     @classmethod
     def fromStr(cls, signal_str: str) -> t.Self:
-        """Parse exactly 64 lowercase hex digits, including any leading zeros."""
-        if not re.fullmatch(r"[0-9a-f]{64}", signal_str):
-            raise ValueError("invalid PDQ hash")
+        """
+        Decode hex text with ``bytes.fromhex`` and require exactly 32 bytes.
+
+        Uppercase digits and ASCII whitespace between byte pairs are allowed.
+        """
         return cls(bytes.fromhex(signal_str))
 
     def __str__(self) -> str:

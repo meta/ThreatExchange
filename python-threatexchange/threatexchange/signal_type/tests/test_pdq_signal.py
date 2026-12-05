@@ -33,16 +33,27 @@ def test_pdq_value_round_trip() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "a" * 63, "a" * 65, "A" * 64, "g" * 64, " " + "a" * 63, "a" * 64 + "\n"],
+    ["008102A5" * 8, " \t" + "00 81\t02 A5\n" * 8 + "\r"],
 )
-def test_fromstr_rejects_noncanonical_text(text: str) -> None:
+def test_fromstr_normalizes_hex_spelling(text: str) -> None:
+    canonical = "008102a5" * 8
+    value = PdqSignal.fromStr(text)
+    assert value == PdqSignal.fromStr(canonical)
+    assert str(value) == canonical
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "a" * 63, "a" * 65, "g" * 64, "0 0" + "aa" * 31, "aa" * 31, "aa" * 33],
+)
+def test_fromstr_rejects_invalid_hex_or_length(text: str) -> None:
     with pytest.raises(ValueError):
         PdqSignal.fromStr(text)
 
 
 def test_pdq_value_construction_and_layout() -> None:
     with pytest.raises(TypeError):
-        PdqSignal.fromStr(t.cast(str, b"a" * 64))
+        PdqSignal.fromStr(t.cast(str, 32))
     with pytest.raises(TypeError):
         PdqSignal(t.cast(bytes, 32))
     with pytest.raises(TypeError):
