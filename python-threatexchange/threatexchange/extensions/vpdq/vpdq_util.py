@@ -84,14 +84,7 @@ def json_to_vpdq(json_str: str) -> t.List[VpdqCompactFeature]:
 
 
 def dedupe(features: t.List[VpdqCompactFeature]) -> t.List[VpdqCompactFeature]:
-    """Filter out the VPDQ feature with exact same hash in a list of VPDQ features
-
-    Args:
-        features
-
-    Returns:
-        List of VPDQ Features with unique features
-    """
+    """Keep the first feature for each PDQ hash, preserving input order."""
     unique_features = set()
     ret = []
     for h in features:
@@ -104,15 +97,7 @@ def dedupe(features: t.List[VpdqCompactFeature]) -> t.List[VpdqCompactFeature]:
 def quality_filter(
     features: t.List[VpdqCompactFeature], quality_tolerance: int
 ) -> t.List[VpdqCompactFeature]:
-    """Filter VPDQ feature that has a quality lower than quality_tolerance
-
-    Args:
-        features
-        quality_tolerance : If frames is this quality level then it will be ignored
-
-    Returns:
-        List of VPDQFeatures with quality higher than quality_tolerance
-    """
+    """Return features whose quality is at least the cutoff."""
     return [f for f in features if f.quality >= quality_tolerance]
 
 
@@ -165,11 +150,6 @@ def OLD_dump_hash_to_file(
 def prepare_vpdq_feature(
     signal_str: str, quality_tolerance: int
 ) -> t.List[VpdqCompactFeature]:
-    """Convert signal_str to deduped and quality-filtered vdqp features
-
-    Args:
-    quality_tolerance : The quality tolerance of VPDQ Feature.
-    If VPDQ Feature is below this quality level then it will not be added
-    """
+    """Decode the signal, filter by quality, then deduplicate the features."""
     features = json_to_vpdq(signal_str)
     return dedupe(quality_filter(features, quality_tolerance))
