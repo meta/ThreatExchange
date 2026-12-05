@@ -167,6 +167,7 @@ $ threatexchange dataset csv -C text -t example
 `dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
 
 Time queries against a saved index with `tx dataset index-benchmark pdq -q 1000`.
+Add `-b 1000` to build an in-memory synthetic index from random signals and `--seed 0` to repeat the workload.
 
 ### Connecting to APIs and Getting Signals
 
