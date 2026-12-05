@@ -147,7 +147,7 @@ def test_group_help_teaches_only_verbs(tmp_path: Path) -> None:
         get_argparse(settings).parse_args(["dataset", "--help"])
     assert exc.value.code == 0
     help_text = out.getvalue()
-    for verb in ("rebuild-indices", "csv", "stats", "print"):
+    for verb in ("rebuild-indices", "csv", "stats", "print", "index-benchmark"):
         assert verb in help_text
     assert "--print-signals" not in help_text
     assert "--signal-summary" not in help_text

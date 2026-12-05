@@ -6,6 +6,8 @@ they are separate from the dataset CLI. For stored-data inspection use
 `threatexchange dataset stats`, `dataset print`, or `dataset csv`. To rebuild
 stored indexes use `threatexchange dataset rebuild-indices`; its `--clear` flag
 only removes indexes, without fetching or rebuilding. See the [CLI guide](../README.md#viewing-signals).
+To time queries against the index the CLI already uses, run
+[`tx dataset index-benchmark`](../README.md#timing-queries-against-a-saved-index).
 
 
 # Observed Performance
