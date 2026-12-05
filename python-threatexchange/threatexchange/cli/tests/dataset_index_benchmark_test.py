@@ -1,0 +1,150 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+from pathlib import Path
+import typing as t
+
+import pytest
+
+from threatexchange.cli import dataset_index_benchmark_cmd as benchmark
+from threatexchange.cli.cli_state import CliIndexStore
+from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
+from threatexchange.signal_type.index import (
+    IndexMatch,
+    SignalSimilarityInfo,
+    SignalTypeIndex,
+)
+from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.trend_query import TrendQueryIndex, TrendQuerySignal
+from threatexchange.signal_type.url import URLSignal
+
+ARGS = ("dataset", "index-benchmark")
+
+
+def test_benchmark_uses_selected_saved_index(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "index"
+    folder.mkdir()
+    store = CliIndexStore(folder)
+    url = "https://example.invalid/synthetic"
+    monkeypatch.setattr(URLSignal, "get_random_signal", classmethod(lambda cls: url))
+    store.store(URLSignal, URLSignal.get_index_cls().build([(url, 1)]))
+    store.store(VideoMD5Signal, VideoMD5Signal.get_index_cls().build([]))
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+
+    out = te_cli.cli_call(*ARGS, "url", "-q", "3")
+    assert "queries: synthetic" in out
+    assert "Queries executed: 3\n" in out
+    assert " ms/query\n" in out
+    assert "Returned entries: 3\n" in out
+    assert "Warning:" not in capsys.readouterr().err
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    te_cli.assert_cli_usage_error((*ARGS, "pdq"), "No saved index for pdq")
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+
+
+def test_benchmark_missing_index_uses_normal_startup(
+    te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path
+) -> None:
+    te_cli.assert_cli_usage_error((*ARGS, "pdq"), "No saved index for pdq")
+    assert (tmp_path / "config.json").is_file()
+    assert (tmp_path / "collab_configs").is_dir()
+    assert list(tmp_path.glob("content_type*"))
+    assert not list((tmp_path / "fetched").iterdir())
+    assert not list((tmp_path / "index").iterdir())
+
+
+def test_benchmark_cycles_examples(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = '{"and":[{"or":["first"]}],"not":[]}'
+    second = '{"and":[{"or":["second"]}],"not":[]}'
+    monkeypatch.setattr(
+        TrendQuerySignal, "get_examples", staticmethod(lambda: [first, second])
+    )
+    folder = tmp_path / "index"
+    folder.mkdir()
+    CliIndexStore(folder).store(TrendQuerySignal, TrendQueryIndex.build([(first, 1)]))
+
+    out = te_cli.cli_call(*ARGS, "trend_query", "--num-queries", "3")
+    assert "queries: repeated examples" in out
+    assert "Returned entries: 2\n" in out
+    warnings = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("Warning:")
+    ]
+    assert warnings == [
+        "Warning: trend_query does not implement a random signal generator, "
+        "querying using the 2 example signals."
+    ]
+    monkeypatch.setattr(TrendQuerySignal, "get_examples", staticmethod(list))
+    te_cli.assert_cli_usage_error((*ARGS, "trend_query"), "no example signals")
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ((), None),
+        (("unknown",), None),
+        (("url", "-q", "0"), "must be a positive integer"),
+        (("url", "-q", "-1"), "must be a positive integer"),
+        (("url", "-q", "many"), None),
+        (("url", "-b", "5"), None),
+    ],
+)
+def test_benchmark_invalid_arguments(
+    te_cli: ThreatExchangeCLIE2eHelper, args: tuple[str, ...], message: str | None
+) -> None:
+    te_cli.assert_cli_usage_error((*ARGS, *args), message)
+
+
+def test_benchmark_times_query_iteration_not_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    readings = iter([0.0, 1.5, 3.0, 3.5])
+
+    def clock() -> float:
+        events.append("clock")
+        return next(readings)
+
+    def generate() -> str:
+        events.append("generate")
+        return "example"
+
+    class LazyIndex(SignalTypeIndex[int]):
+        def query(self, query: str) -> t.Sequence[IndexMatch[int]]:
+            events.append("query")
+
+            def results() -> t.Iterator[IndexMatch[int]]:
+                events.append("consume")
+                yield IndexMatch[int](SignalSimilarityInfo(), 1)
+
+            return t.cast(t.Sequence[IndexMatch[int]], results())
+
+    monkeypatch.setattr(benchmark, "perf_counter", clock)
+    monkeypatch.setattr(benchmark, "_QUERY_BATCH_SIZE", 2)
+    command = benchmark.IndexBenchmarkCommand(URLSignal, 3)
+    assert command._benchmark(LazyIndex(), generate) == (2.0, 3)
+    assert events == [
+        "generate",
+        "generate",
+        "clock",
+        "query",
+        "consume",
+        "query",
+        "consume",
+        "clock",
+        "generate",
+        "clock",
+        "query",
+        "consume",
+        "clock",
+    ]

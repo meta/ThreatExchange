@@ -166,6 +166,8 @@ $ threatexchange dataset csv -C text -t example
 
 `dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
 
+Time queries against a saved index with `tx dataset index-benchmark pdq -q 1000`.
+
 ### Connecting to APIs and Getting Signals
 
 #### A local file
