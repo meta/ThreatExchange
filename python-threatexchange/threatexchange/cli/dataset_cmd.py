@@ -9,7 +9,7 @@ from threatexchange import common
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
-from threatexchange.cli.dataset_index_benchmark_cmd import DatasetIndexBenchmarkCommand
+from threatexchange.cli.dataset_index_benchmark_cmd import IndexBenchmarkCommand
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -42,7 +42,7 @@ def _init_selectors(
         nargs="+",
         default=[],
         type=common.argparse_choices_pre_type(
-            choices=sorted(settings.get_registered_content_names()),
+            choices=sorted(settings.get_content_type_configs().keys()),
             type=settings.get_content_type,
         ),
         metavar="CONTENT_TYPE",
@@ -75,17 +75,13 @@ class DatasetArgumentParser(ArgumentParser):
     """
 
     legacy_parser: t.Optional[ArgumentParser] = None
-    before_parse: t.Callable[[], None] | None = None
 
     def parse_known_args(self, args=None, namespace=None):
         args = list(sys.argv[1:] if args is None else args)
-        is_benchmark = self.legacy_parser is not None and args[:1] == [
-            DatasetIndexBenchmarkCommand.get_name()
-        ]
-        if self.before_parse is not None and not is_benchmark:
-            # Ordinary parsers can have side effects (e.g. downloading a file).
-            self.before_parse()
-        if self.legacy_parser is not None and not (args and args[0] in _DATASET_VERBS):
+        if self.legacy_parser is not None and (
+            not args
+            or args[0] not in {cmd.get_name() for cmd in DatasetCommand._SUBCOMMANDS}
+        ):
             if any(arg in ("-h", "--h", "--he", "--hel", "--help") for arg in args):
                 # Legacy selectors must not be interpreted as subcommand names.
                 return super().parse_known_args(["--help"], namespace)
@@ -353,15 +349,6 @@ class _LegacyDatasetCommand(_DatasetOutputCommand):
         self.rebuild(settings)
 
 
-_DATASET_VERBS = (
-    "rebuild-indices",
-    "csv",
-    "stats",
-    "print",
-    DatasetIndexBenchmarkCommand.get_name(),
-)
-
-
 class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands):
     """Inspect fetched data and manage match indexes.
 
@@ -380,7 +367,7 @@ class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands)
         DatasetCsvCommand,
         DatasetStatsCommand,
         DatasetPrintCommand,
-        DatasetIndexBenchmarkCommand,
+        IndexBenchmarkCommand,
     ]
 
     @classmethod

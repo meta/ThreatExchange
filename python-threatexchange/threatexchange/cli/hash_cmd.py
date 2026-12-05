@@ -52,7 +52,7 @@ class HashCommand(command_base.Command):
             s for s in settings.get_all_signal_types() if issubclass(s, FileHasher)
         ]
 
-        content_choices = sorted(settings.get_registered_content_names())
+        content_choices = sorted(settings.get_content_type_configs().keys())
         signal_choices = sorted(
             s.get_name() for s in signal_types if issubclass(s, FileHasher)
         )

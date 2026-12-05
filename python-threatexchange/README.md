@@ -166,22 +166,7 @@ $ threatexchange dataset csv -C text -t example
 
 `dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
 
-### Timing queries against a saved index
-
-```shell
-$ tx dataset index-benchmark pdq -q 1000
-```
-
-Choose one registered signal type. `-q` (`--num-queries`) must be positive and
-defaults to 1000. The command loads the same saved index as `match`; it does not
-fetch, build, or save anything. Only benchmark trusted local indexes.
-
-The timing includes the queries and consumption of their results, but not index
-loading or query generation. Types without a synthetic generator repeat their
-example signals and print a warning on stderr. For Trend Query, the serialized
-example rules are passed as text, not representative content. That result
-measures only the synthetic workload, not typical Trend Query latency. Do not
-use the benchmark to estimate recall or detection quality.
+Time queries against a saved index with `tx dataset index-benchmark pdq -q 1000`.
 
 ### Connecting to APIs and Getting Signals
 

@@ -60,8 +60,6 @@ class CliState(collab_config.CollaborationConfigStoreBase):
         self,
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
-        *,
-        initialize: bool = True,
     ):
         self._dir = dir.expanduser()
 
@@ -71,11 +69,9 @@ class CliState(collab_config.CollaborationConfigStoreBase):
             None
         )
 
-        if initialize:
-            self.initialize()
+        self._init_folders_if_needed()
 
-    def initialize(self) -> None:
-        """Create missing CLI state before running ordinary commands."""
+    def _init_folders_if_needed(self):
         for d in (self.collab_dir, self.index_dir, self.fetched_state_dir):
             if not d.is_dir():
                 d.mkdir(parents=True)
@@ -222,7 +218,7 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self,
         mapping: FunctionalityMapping,
         cli_state: CliState,
-        storage: DBMStore | None = None,
+        storage: DBMStore,
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
@@ -234,44 +230,18 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
 
-    def initialize_state(self) -> None:
-        """Set up writable state after parsing a command that can use it."""
-        self._state.initialize()
-        if self._storage is None:
-            self._storage = self._new_storage()
-
-    def _new_storage(self) -> DBMStore:
-        """Create the DBM facade, which validates state but does not open DBMs."""
-        signals = self._mapping.signal_and_content
-        return DBMStore(
-            self._state._dir,
-            signal_types=list(signals.signal_type_by_name.values()),
-            content_types=list(signals.content_by_name.values()),
-            exchange_types=list(self._mapping.exchange.api_by_name.values()),
-        )
-
-    def _get_storage(self) -> DBMStore:
-        assert self._storage is not None, "initialize state before using DBM"
-        return self._storage
-
     def _create_or_update_signal_type_override(
         self, signal_type: str, enabled_ratio: float
     ) -> None:
-        self._get_storage()._create_or_update_signal_type_override(
-            signal_type, enabled_ratio
-        )
+        self._storage._create_or_update_signal_type_override(signal_type, enabled_ratio)
 
     def get_signal_type_configs(self) -> t.Mapping[str, iface.SignalTypeConfig]:
         """Return all installed signal types, merged with any stored overrides."""
-        return self._get_storage().get_signal_type_configs()
+        return self._storage.get_signal_type_configs()
 
     def get_content_type_configs(self) -> t.Mapping[str, iface.ContentTypeConfig]:
         """Return all installed content types, merged with any stored overrides."""
-        return self._get_storage().get_content_type_configs()
-
-    def get_registered_content_names(self) -> t.KeysView[str]:
-        """Return parser choices without opening any DBM configuration files."""
-        return self._mapping.signal_and_content.content_by_name.keys()
+        return self._storage.get_content_type_configs()
 
     def get_content_type(self, name: str) -> t.Type[content_base.ContentType]:
         """Get a content type by name."""

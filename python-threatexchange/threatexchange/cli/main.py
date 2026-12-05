@@ -82,7 +82,7 @@ from threatexchange.signal_type import (
 )
 from threatexchange.cli.cli_config import CLiConfig, CliState
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.dataset_index_benchmark_cmd import DatasetIndexBenchmarkCommand
+from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.cli import (
     command_base as base,
     fetch_cmd,
@@ -120,9 +120,7 @@ def get_subcommands() -> t.List[t.Type[base.Command]]:
     ]
 
 
-def get_argparse(
-    settings: CLISettings, *, initialize_state: bool = False
-) -> argparse.ArgumentParser:
+def get_argparse(settings: CLISettings) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -153,10 +151,7 @@ def get_argparse(
         parser_class=dataset_cmd.DatasetArgumentParser,
     )
     for command in get_subcommands():
-        command_ap = command.add_command_to_subparser(settings, subparsers)
-        if initialize_state:
-            assert isinstance(command_ap, dataset_cmd.DatasetArgumentParser)
-            command_ap.before_parse = settings.initialize_state
+        command.add_command_to_subparser(settings, subparsers)
 
     return ap
 
@@ -256,7 +251,7 @@ def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
 
 
 def _get_settings(
-    config: CLiConfig, dir: pathlib.Path, *, initialize_state: bool = True
+    config: CLiConfig, dir: pathlib.Path
 ) -> t.Tuple[CLISettings, _ExtendedTypes]:
     """
     Configure the behavior and functionality.
@@ -286,13 +281,22 @@ def _get_settings(
     apis = interface_validation.SignalExchangeAPIMapping(
         base_apis + extensions.api_types
     )
-    state = CliState(list(apis.api_by_name.values()), dir=dir, initialize=False)
-    settings = CLISettings(
-        interface_validation.FunctionalityMapping(signals, apis, state), state
+    state = CliState(list(apis.api_by_name.values()), dir=dir)
+    storage = DBMStore(
+        state._dir,
+        signal_types=list(signals.signal_type_by_name.values()),
+        content_types=list(signals.content_by_name.values()),
+        exchange_types=list(apis.api_by_name.values()),
     )
-    if initialize_state:
-        settings.initialize_state()
-    return settings, extensions
+
+    return (
+        CLISettings(
+            interface_validation.FunctionalityMapping(signals, apis, state),
+            state,
+            storage,
+        ),
+        extensions,
+    )
 
 
 def _setup_logging(level_str: str, *, initial: bool = False) -> None:
@@ -316,23 +320,14 @@ def inner_main(
     ),
 ) -> None:
     """The main called by tests"""
-    # Parsers use the registered types, not persisted DBM configuration.
-    config = CliState([], state_dir, initialize=False).get_persistent_config()
-    settings, extensions = _get_settings(config, state_dir, initialize_state=False)
-    ap = get_argparse(settings, initialize_state=True)
+    config = CliState(
+        [], state_dir
+    ).get_persistent_config()  # TODO fix the circular dependency
+    settings, extensions = _get_settings(config, state_dir)
+    ap = get_argparse(settings)
     namespace = ap.parse_args(args)
     if namespace.verbose:
         _setup_logging(str(namespace.verbose))
-    if getattr(namespace, "command_cls", None) is DatasetIndexBenchmarkCommand:
-        if namespace.factory_reset or namespace.print_version:
-            ap.error(
-                "index-benchmark cannot be combined with --factory-reset or --version"
-            )
-        extensions.assert_no_errors()
-        execute_command(settings, namespace)
-        return
-    if not namespace.toplevel_command_name:
-        settings.initialize_state()
     if namespace.factory_reset:
         print("Resetting to factory defaults.", file=sys.stderr)
         shutil.rmtree(str(state_dir.expanduser().absolute()))
