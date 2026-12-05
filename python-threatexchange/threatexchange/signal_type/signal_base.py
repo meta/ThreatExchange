@@ -55,7 +55,34 @@ class SignalComparisonResult(t.NamedTuple):
         )
 
 
-class SignalType(abc.ABC):
+class _SampleRandomSignal:
+    # Shared by SignalType and the opt-in mixin so the sampling default never
+    # hides the mixin's abstract method or an inherited generator in the MRO.
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Return a random example unless a subclass provides its own generator.
+
+        Reuse a seeded Random for a reproducible sequence without changing the
+        module-level random state. Omitting rng or passing None uses that state.
+        The default raises ValueError if the signal type has no examples.
+        Sampling examples does not opt a type into synthetic signal generation.
+        Overrides of this typed API should accept the optional rng argument.
+        """
+        # Older extensions may inherit a generator from an independent mixin
+        # that follows this fallback in the MRO.
+        generator = getattr(super(), "get_random_signal", None)
+        if generator is not None:
+            return generator() if rng is None else generator(rng=rng)
+
+        signal_type = t.cast("type[SignalType]", cls)
+        examples = signal_type.get_examples()
+        if not examples:
+            raise ValueError(f"{signal_type.__name__} has no example signals to sample")
+        return random.choice(examples) if rng is None else rng.choice(examples)
+
+
+class SignalType(_SampleRandomSignal, abc.ABC):
     """
     Abstraction for different signal types.
 
@@ -283,9 +310,11 @@ class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
         return self._SIGNAL_TYPE.matches_str(signal, query_hash)
 
 
-class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
+class CanGenerateRandomSignal(_SampleRandomSignal, metaclass=abc.ABCMeta):
     """
-    A mixin for SignalTypes that can generate plausible fake data on demand.
+    Opt-in mixin for SignalTypes that generate plausible synthetic signals.
+
+    Implement get_random_signal() to generate new values, not to sample examples.
     """
 
     @classmethod
