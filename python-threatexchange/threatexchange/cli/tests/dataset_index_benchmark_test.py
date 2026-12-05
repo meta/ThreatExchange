@@ -1,6 +1,8 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 from pathlib import Path
+import random
+import re
 import typing as t
 
 import pytest
@@ -88,6 +90,80 @@ def test_benchmark_cycles_examples(
     te_cli.assert_cli_usage_error((*ARGS, "trend_query"), "no example signals")
 
 
+def test_benchmark_builds_and_queries_temporary_index(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "index"
+    folder.mkdir()
+    url = "https://example.invalid/synthetic"
+    store = CliIndexStore(folder)
+    index_cls = URLSignal.get_index_cls()
+    store.store(URLSignal, index_cls.build([]))
+    saved = folder / "url.index"
+    before = saved.read_bytes()
+    build = index_cls.build
+    build_inputs = []
+
+    def track_build(entries: t.Iterable[tuple[str, int]]) -> SignalTypeIndex[int]:
+        build_inputs.append(list(entries))
+        return build(build_inputs[-1])
+
+    def fail_load(*_args: object) -> t.NoReturn:
+        pytest.fail("temporary benchmark tried to load a saved index")
+
+    monkeypatch.setattr(CliIndexStore, "load", fail_load)
+    monkeypatch.setattr(index_cls, "build", track_build)
+    monkeypatch.setattr(
+        URLSignal, "get_random_signal", classmethod(lambda cls, rng=None: url)
+    )
+    out = te_cli.cli_call(*ARGS, "url", "-b", "4", "-q", "3")
+
+    assert build_inputs == [[(url, i) for i in range(4)]]
+    assert "Temporary url index" in out
+    assert "Build inputs: 4\n" in out
+    assert re.search(r"^Signal generation and build time: \d+\.\d+ s$", out, re.M)
+    assert re.search(r"^Mean query time: \d+\.\d+ ms/query$", out, re.M)
+    assert "Queries executed: 3\n" in out
+    assert "Returned entries: 12\n" in out
+    assert list(folder.iterdir()) == [saved]
+    assert saved.read_bytes() == before
+    assert not list((tmp_path / "fetched").iterdir())
+
+
+def test_seeded_build_and_queries_are_independent(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = URLSignal.get_random_signal
+    streams: dict[random.Random, list[str]] = {}
+
+    def track_signal(cls: type[URLSignal], rng: random.Random) -> str:
+        value = generate(rng)
+        streams.setdefault(rng, []).append(value)
+        return value
+
+    monkeypatch.setattr(URLSignal, "get_random_signal", classmethod(track_signal))
+
+    def run(count: str) -> list[list[str]]:
+        streams.clear()
+        out = te_cli.cli_call(
+            *ARGS, "url", "--build-with-num-signals", count, "--seed", "0", "-q", "3"
+        )
+        assert "Seed: 0\n" in out
+        return list(streams.values())
+
+    first_build, first_queries = run("3")
+    assert first_build != first_queries
+    assert run("3") == [first_build, first_queries]
+    larger_build, same_queries = run("5")
+    assert larger_build[:3] == first_build
+    assert same_queries == first_queries
+    assert not list((tmp_path / "index").iterdir())
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
@@ -96,7 +172,12 @@ def test_benchmark_cycles_examples(
         (("url", "-q", "0"), "must be a positive integer"),
         (("url", "-q", "-1"), "must be a positive integer"),
         (("url", "-q", "many"), None),
-        (("url", "-b", "5"), None),
+        (("url", "-b", "0"), "--build-with-num-signals must be a positive integer"),
+        (("url", "-b", "-1"), "--build-with-num-signals must be a positive integer"),
+        (("url", "-b", "many"), None),
+        (("url", "-b"), None),
+        (("url", "--seed", "many"), None),
+        (("trend_query", "-b", "5"), "does not implement a random signal generator"),
     ],
 )
 def test_benchmark_invalid_arguments(
