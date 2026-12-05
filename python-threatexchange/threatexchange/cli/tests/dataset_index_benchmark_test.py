@@ -121,7 +121,7 @@ def test_benchmark_builds_and_queries_temporary_index(
     out = te_cli.cli_call(*ARGS, "url", "-b", "4", "-q", "3")
 
     assert build_inputs == [[(url, i) for i in range(4)]]
-    assert "Temporary url index" in out
+    assert "Synthetic url index" in out
     assert "Build inputs: 4\n" in out
     assert re.search(r"^Signal generation and build time: \d+\.\d+ s$", out, re.M)
     assert re.search(r"^Mean query time: \d+\.\d+ ms/query$", out, re.M)

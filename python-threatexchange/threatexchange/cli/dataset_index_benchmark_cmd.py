@@ -19,7 +19,7 @@ _QUERY_BATCH_SIZE = 256
 
 
 class IndexBenchmarkCommand(Command):
-    """Time queries against a saved or temporary index for one signal type."""
+    """Time queries against a saved or synthetic index for one signal type."""
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
@@ -43,7 +43,7 @@ class IndexBenchmarkCommand(Command):
             "-b",
             "--build-with-num-signals",
             type=int,
-            help="build a temporary index from this many random signals instead of loading the saved index",
+            help="build a synthetic index in memory from this many random signals",
         )
         ap.add_argument("--seed", type=int, help="seed for reproducible random signals")
 
@@ -93,7 +93,7 @@ class IndexBenchmarkCommand(Command):
                 (generate(build_rng), i) for i in range(build_count)
             )
             build_elapsed = perf_counter() - started
-            index_source = "Temporary"
+            index_source = "Synthetic"
 
         next_query: t.Callable[[], str] = generate
         source = "synthetic"
