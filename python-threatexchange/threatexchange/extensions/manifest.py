@@ -37,7 +37,16 @@ class ThreatExchangeExtensionManifest:
         """Following the expected conventions, load an extension"""
         try:
             module = importlib.import_module(module_name)
-        except (ImportError, ValueError):
+        except ImportError as exc:
+            missing = exc.name if isinstance(exc, ModuleNotFoundError) else None
+            if missing and (
+                module_name == missing or module_name.startswith(f"{missing}.")
+            ):
+                raise ValueError(f"No such module '{module_name}'") from exc
+            raise ValueError(
+                f"Could not import extension module '{module_name}': {exc}"
+            ) from exc
+        except ValueError:
             raise ValueError(f"No such module '{module_name}'")
 
         try:
