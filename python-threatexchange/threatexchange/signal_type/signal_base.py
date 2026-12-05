@@ -298,6 +298,25 @@ class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
         return self._SIGNAL_TYPE.matches_str(signal, query_hash)
 
 
+class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
+    """
+    A mixin for SignalTypes that can generate plausible fake data on demand.
+
+    This compatibility mixin will be removed in a future version.
+    """
+
+    @classmethod
+    @abc.abstractmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Generate a random valid signal for this SignalType.
+
+        Pass a seeded Random and reuse it across calls for a reproducible
+        sequence. The supplied generator's state advances without consuming
+        module-level randomness.
+        """
+
+
 class SimilarityLevel(enum.Enum):
     """
     How similar a generated signal should be to the signal it was derived from.

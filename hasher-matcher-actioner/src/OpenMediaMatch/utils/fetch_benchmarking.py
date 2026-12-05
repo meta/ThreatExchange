@@ -20,24 +20,7 @@ from threatexchange.exchanges.fetch_state import (
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
-from threatexchange.signal_type.md5 import VideoMD5Signal
-from threatexchange.signal_type.pdq.signal import PdqSignal
-from threatexchange.signal_type.raw_text import RawTextSignal
-from threatexchange.signal_type.sha256 import VideoSHA256Signal
-from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.signal_type.url import URLSignal
-from threatexchange.signal_type.url_md5 import UrlMD5Signal
-
-# Keep this fetch benchmark on known synthetic generators; the SignalType
-# default can repeat existing examples.
-_SYNTHETIC_SIGNAL_TYPES = (
-    PdqSignal,
-    VideoMD5Signal,
-    VideoSHA256Signal,
-    RawTextSignal,
-    URLSignal,
-    UrlMD5Signal,
-)
+from threatexchange.signal_type.signal_base import SignalType, CanGenerateRandomSignal
 
 
 @dataclass
@@ -125,9 +108,7 @@ class InfiniteRandomExchangeCheckpoint(FetchCheckpointBase):
             return "", ""
         idx += int(is_update)
         st = supported[idx % len(supported)]
-        # Older supported pytx releases do not declare this method on SignalType.
-        generate: t.Callable[[], str] = getattr(st, "get_random_signal")
-        return st.get_name(), generate()
+        return st.get_name(), t.cast(CanGenerateRandomSignal, st).get_random_signal()
 
 
 class InfiniteRandomExchange(
@@ -208,8 +189,7 @@ class InfiniteRandomExchange(
         supported_signal_types = [
             st
             for st in supported_signal_types
-            if st in _SYNTHETIC_SIGNAL_TYPES
-            and callable(getattr(st, "get_random_signal", None))
+            if issubclass(st, CanGenerateRandomSignal)
         ]
 
         next_checkpoint = replace(checkpoint or InfiniteRandomExchangeCheckpoint())
