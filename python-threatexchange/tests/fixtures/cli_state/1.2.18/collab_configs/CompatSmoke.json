@@ -1,7 +1,7 @@
 {
-  "filename": "/fixture-input/signals.txt",
+  "filename": "/fixture-input/three-pdq-smoke/signals.txt",
   "name": "CompatSmoke",
   "api": "local_file",
   "enabled": true,
-  "signal_type": "raw_text"
+  "signal_type": null
 }
