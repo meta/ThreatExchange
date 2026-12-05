@@ -20,7 +20,6 @@ class URLSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Wrapper around URL links, such as https://github.com/

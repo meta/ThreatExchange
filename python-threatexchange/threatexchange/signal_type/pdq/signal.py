@@ -28,7 +28,6 @@ class PdqSignal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
     signal_base.CanGenerateSimilarSignal,
 ):
     """

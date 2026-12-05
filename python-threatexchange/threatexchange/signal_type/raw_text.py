@@ -55,7 +55,6 @@ class RawTextSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Raw text signal is the same as raw text content: the exact text content.

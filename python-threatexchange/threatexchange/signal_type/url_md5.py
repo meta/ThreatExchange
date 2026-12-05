@@ -23,7 +23,6 @@ class UrlMD5Signal(
     signal_base.SimpleSignalType,
     signal_base.TextHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for URL MD5s.

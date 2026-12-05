@@ -1,6 +1,5 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import inspect
 import random
 import re
 
@@ -11,7 +10,7 @@ from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
-from threatexchange.signal_type.signal_base import CanGenerateRandomSignal, SignalType
+from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
@@ -29,7 +28,6 @@ class _SampleOnlySignal(TrendQuerySignal):
 
 def test_sampled_signal_with_rng() -> None:
     signal_type: type[SignalType] = _SampleOnlySignal
-    assert not issubclass(signal_type, CanGenerateRandomSignal)
     global_state = random.getstate()
     rng = random.Random(0)
     reference = random.Random(0)
@@ -67,46 +65,6 @@ def test_sampled_signal_without_examples() -> None:
     with pytest.raises(ValueError, match="EmptySignal has no example signals"):
         EmptySignal.get_random_signal(rng)
     assert rng.getstate() == rng_state
-
-
-def test_sampling_does_not_implement_the_synthetic_mixin() -> None:
-    class SignalFirst(TrendQuerySignal, CanGenerateRandomSignal):
-        pass
-
-    class MixinFirst(CanGenerateRandomSignal, TrendQuerySignal):
-        pass
-
-    assert not issubclass(TrendQuerySignal, CanGenerateRandomSignal)
-    assert inspect.isabstract(SignalFirst)
-    assert inspect.isabstract(MixinFirst)
-
-
-def test_inherited_generator_keeps_legacy_no_arg_calls() -> None:
-    class Generator(CanGenerateRandomSignal):
-        # Older downstream generators can still override the no-argument API.
-        @classmethod
-        def get_random_signal(cls) -> str:  # type: ignore[override]
-            return "synthetic"
-
-    class DownstreamSignal(TrendQuerySignal, Generator):
-        pass
-
-    assert not inspect.isabstract(DownstreamSignal)
-    assert issubclass(DownstreamSignal, CanGenerateRandomSignal)
-    assert DownstreamSignal.get_random_signal() == "synthetic"
-
-
-def test_independent_generator_keeps_legacy_no_arg_calls() -> None:
-    class LegacyGenerator:
-        @classmethod
-        def get_random_signal(cls) -> str:
-            return "independent synthetic"
-
-    # Model a runtime extension whose generator predates the typed RNG API.
-    downstream = type("DownstreamSignal", (TrendQuerySignal, LegacyGenerator), {})
-    CanGenerateRandomSignal.register(downstream)
-    assert issubclass(downstream, CanGenerateRandomSignal)
-    assert downstream.get_random_signal() == "independent synthetic"
 
 
 @pytest.mark.parametrize(
@@ -172,7 +130,6 @@ def test_random_signal_for_default_index(
     signal_type: type[URLSignal | UrlMD5Signal | RawTextSignal], pattern: str
 ) -> None:
     assert signal_type in _DEFAULT_SIGNAL_TYPES
-    assert issubclass(signal_type, CanGenerateRandomSignal)
 
     original_global_state = random.getstate()
     try:

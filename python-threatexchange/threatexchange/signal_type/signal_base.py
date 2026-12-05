@@ -55,34 +55,7 @@ class SignalComparisonResult(t.NamedTuple):
         )
 
 
-class _SampleRandomSignal:
-    # Shared by SignalType and the opt-in mixin so the sampling default never
-    # hides the mixin's abstract method or an inherited generator in the MRO.
-    @classmethod
-    def get_random_signal(cls, rng: random.Random | None = None) -> str:
-        """
-        Return a random example unless a subclass provides its own generator.
-
-        Reuse a seeded Random for a reproducible sequence without changing the
-        module-level random state. Omitting rng or passing None uses that state.
-        The default raises ValueError if the signal type has no examples.
-        Sampling examples does not opt a type into synthetic signal generation.
-        Overrides of this typed API should accept the optional rng argument.
-        """
-        # Older extensions may inherit a generator from an independent mixin
-        # that follows this fallback in the MRO.
-        generator = getattr(super(), "get_random_signal", None)
-        if generator is not None:
-            return generator() if rng is None else generator(rng=rng)
-
-        signal_type = t.cast("type[SignalType]", cls)
-        examples = signal_type.get_examples()
-        if not examples:
-            raise ValueError(f"{signal_type.__name__} has no example signals to sample")
-        return random.choice(examples) if rng is None else rng.choice(examples)
-
-
-class SignalType(_SampleRandomSignal, abc.ABC):
+class SignalType(abc.ABC):
     """
     Abstraction for different signal types.
 
@@ -142,6 +115,21 @@ class SignalType(_SampleRandomSignal, abc.ABC):
         indices for if the Signal is enabled.
         """
         return []
+
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Return a random value from get_examples().
+
+        Reuse a seeded Random for a reproducible sequence without changing the
+        module-level random state. Omitting rng or passing None uses that state.
+        The default raises ValueError if the signal type has no examples.
+        Override this method to generate synthetic signals instead of sampling.
+        """
+        examples = cls.get_examples()
+        if not examples:
+            raise ValueError(f"{cls.__name__} has no example signals to sample")
+        return random.choice(examples) if rng is None else rng.choice(examples)
 
 
 class FileHasher(abc.ABC):
@@ -310,25 +298,6 @@ class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
         return self._SIGNAL_TYPE.matches_str(signal, query_hash)
 
 
-class CanGenerateRandomSignal(_SampleRandomSignal, metaclass=abc.ABCMeta):
-    """
-    Opt-in mixin for SignalTypes that generate plausible synthetic signals.
-
-    Implement get_random_signal() to generate new values, not to sample examples.
-    """
-
-    @classmethod
-    @abc.abstractmethod
-    def get_random_signal(cls, rng: random.Random | None = None) -> str:
-        """
-        Generate a random valid signal for this SignalType.
-
-        Pass a seeded Random and reuse it across calls for a reproducible
-        sequence. The supplied generator's state advances without consuming
-        module-level randomness.
-        """
-
-
 class SimilarityLevel(enum.Enum):
     """
     How similar a generated signal should be to the signal it was derived from.
@@ -356,9 +325,8 @@ class CanGenerateSimilarSignal(metaclass=abc.ABCMeta):
     A mixin for SignalTypes that can generate a fake signal at a controlled
     similarity to an existing signal.
 
-    The sibling of CanGenerateRandomSignal: where that produces unrelated
-    signals, this produces ones near a given signal, which is useful for
-    testing and benchmarking matching and indices around their thresholds.
+    Unlike SignalType.get_random_signal(), this method uses an existing signal
+    as the point of comparison when testing or benchmarking match thresholds.
     """
 
     @classmethod

@@ -71,6 +71,19 @@ A serialization of data that can be used as an input to detect/match content is 
 
 SignalType enforces that you provide "naive" or brute force versions of the techniques that can be used for correctness testing. By default, python-threatexchange will use a simple linear scan against these brute force methods. If there are more efficient methods for scanning large datasets, the SignalTypeIndex interface provides a place to store a more complex scaled technique.
 
+### Random signals and migration
+
+`SignalType.get_random_signal()` samples from `get_examples()` by default. Pass a
+seeded `random.Random` for reproducible results. Sampling raises `ValueError` if
+there are no examples. Sampling existing examples is not synthetic generation.
+
+`CanGenerateRandomSignal` has been removed without an alias. Remove its import
+and base class and keep your `get_random_signal(cls, rng=None)` override if your
+type generates synthetic signals. Use normal method resolution: if a generator
+lives on a separate mixin, ensure it takes precedence over `SignalType` or
+override the method on your concrete class. Code that used the removed mixin to
+select generators must explicitly choose types that generate synthetic values.
+
 ### ContentType, Content
 
 SignalTypes are usually not globally applicable, targeting only a specific type of content such as text, images, or URLs. Additionally, some types of content can be decomposed or processed to extract additional content. Take for example a URL to a post on a social media site with an embedded video hosted on a third site with a description and thumbnail.
