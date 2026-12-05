@@ -81,7 +81,8 @@ def test_benchmark_cycles_examples(
         if line.startswith("Warning:")
     ]
     assert warnings == [
-        "Warning: cycling trend_query examples; timings describe this workload only."
+        "Warning: trend_query does not implement a random signal generator, "
+        "querying using the 2 example signals."
     ]
     monkeypatch.setattr(TrendQuerySignal, "get_examples", staticmethod(list))
     te_cli.assert_cli_usage_error((*ARGS, "trend_query"), "no example signals")

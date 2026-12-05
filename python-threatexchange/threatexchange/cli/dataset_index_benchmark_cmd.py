@@ -60,7 +60,8 @@ class IndexBenchmarkCommand(Command):
             if not examples:
                 raise CommandError.user(f"{name} has no example signals to query")
             self.stderr(
-                f"Warning: cycling {name} examples; timings describe this workload only."
+                f"Warning: {name} does not implement a random signal generator, "
+                f"querying using the {len(examples)} example signals."
             )
             next_query = cycle(examples).__next__
             source = "repeated examples"
