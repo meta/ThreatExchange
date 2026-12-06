@@ -30,6 +30,7 @@ follow the same interface.
 import abc
 from dataclasses import dataclass
 import time
+from types import GenericAlias
 import typing as t
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.signal_type.signal_base import SignalType
@@ -160,7 +161,32 @@ class SignalTypeIndexBuildCheckpoint:
         return cls(last_item_timestamp=-1, last_item_id=-1, total_hash_count=0)
 
 
-class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
+if t.TYPE_CHECKING:
+    from typing import Generic as _IndexStoreBase
+    from typing_extensions import TypeVar
+
+    _IndexPayload = TypeVar("_IndexPayload", default=int)
+    _IndexBuildCheckpoint = TypeVar(
+        "_IndexBuildCheckpoint", default=SignalTypeIndexBuildCheckpoint
+    )
+else:
+    _IndexPayload = t.TypeVar("_IndexPayload")
+    _IndexBuildCheckpoint = t.TypeVar("_IndexBuildCheckpoint")
+
+    # Expose generic bases to the type checker without changing the runtime MRO.
+    class _StaticGenericBase:
+        def __init__(self, base: type) -> None:
+            self._base = base
+
+        def __getitem__(self, _parameters: object) -> type:
+            return self._base
+
+    _IndexStoreBase = _StaticGenericBase(object)
+
+
+class ISignalTypeIndexStore(
+    _IndexStoreBase[_IndexPayload, _IndexBuildCheckpoint], metaclass=abc.ABCMeta
+):
     """
     Interface for accessing index objects.
 
@@ -172,26 +198,37 @@ class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
     the bank -> indexing -> index flow, shard the index, or other tricks.
 
     This approach provides a simple backup approach that will work with any
-    properly implemented SignalType.
+    properly implemented SignalType. By default, the payload is a bank content
+    ID and the checkpoint is a SignalTypeIndexBuildCheckpoint. A store that
+    doesn't track build checkpoints can specialize the checkpoint type to None.
+    The runtime bases stay unchanged, including for existing generic subclasses.
     """
+
+    if not t.TYPE_CHECKING:
+
+        @classmethod
+        def __class_getitem__(cls, parameters: object) -> object:
+            if cls is ISignalTypeIndexStore or cls is IUnifiedStore:
+                return GenericAlias(cls, parameters)
+            # A subclass's own Generic base may follow this interface in its MRO.
+            subscribe = getattr(super(), "__class_getitem__", None)
+            if subscribe is None:
+                raise TypeError(f"{cls.__name__} is not subscriptable")
+            return subscribe(parameters)
 
     @abc.abstractmethod
     def get_signal_type_index(
         self,
         signal_type: t.Type[SignalType],
-    ) -> t.Optional[SignalTypeIndex[int]]:
-        """
-        Return the built index for this SignalType.
-
-        For OMM, the indexed values are the ids of BankedContent
-        """
+    ) -> t.Optional[SignalTypeIndex[_IndexPayload]]:
+        """Return the built index for this SignalType, if present."""
 
     @abc.abstractmethod
     def store_signal_type_index(
         self,
         signal_type: t.Type[SignalType],
-        index: SignalTypeIndex,
-        checkpoint: SignalTypeIndexBuildCheckpoint,
+        index: SignalTypeIndex[_IndexPayload],
+        checkpoint: _IndexBuildCheckpoint,
     ) -> None:
         """
         Persists the signal type index, potentially replacing a previous version.
@@ -200,10 +237,8 @@ class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def get_last_index_build_checkpoint(
         self, signal_type: t.Type[SignalType]
-    ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
-        """
-        Returns chekpoint for last index build if it exists
-        """
+    ) -> t.Optional[_IndexBuildCheckpoint]:
+        """Return the last index build checkpoint, if present."""
 
 
 @dataclass
@@ -546,11 +581,17 @@ class IBankStore(metaclass=abc.ABCMeta):
         """
 
 
+if t.TYPE_CHECKING:
+    _UnifiedIndexStoreBase = ISignalTypeIndexStore
+else:
+    _UnifiedIndexStoreBase = _StaticGenericBase(ISignalTypeIndexStore)
+
+
 class IUnifiedStore(
     IContentTypeConfigStore,
     ISignalTypeConfigStore,
     ISignalExchangeStore,
-    ISignalTypeIndexStore,
+    _UnifiedIndexStoreBase[_IndexPayload, _IndexBuildCheckpoint],
     IBankStore,
     metaclass=abc.ABCMeta,
 ):
