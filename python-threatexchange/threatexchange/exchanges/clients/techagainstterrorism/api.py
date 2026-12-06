@@ -10,8 +10,7 @@ import logging
 import typing as t
 from contextlib import contextmanager
 import requests
-from requests.packages.urllib3.util.retry import Retry
-from threatexchange.exchanges.clients.utils.common import TimeoutHTTPAdapter
+from threatexchange.exchanges.clients.utils.common import make_exchange_http_adapter
 
 
 class TATIdeology(Enum):
@@ -81,15 +80,7 @@ class TATHashListAPI:
         session = requests.Session()
         session.mount(
             self.BASE_URL,
-            adapter=TimeoutHTTPAdapter(
-                timeout=60,
-                max_retries=Retry(
-                    total=4,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                    allowed_methods=["HEAD", "GET", "OPTIONS"],
-                    backoff_factor=0.2,  # ~1.5 seconds of retries
-                ),
-            ),
+            adapter=make_exchange_http_adapter(),
         )
 
         if auth_token:

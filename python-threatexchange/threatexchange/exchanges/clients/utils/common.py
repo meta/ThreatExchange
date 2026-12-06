@@ -1,6 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 class TimeoutHTTPAdapter(HTTPAdapter):
@@ -17,3 +18,16 @@ class TimeoutHTTPAdapter(HTTPAdapter):
         if timeout is None:
             timeout = self.timeout
         return super().send(request, timeout=timeout, **kwargs)
+
+
+def make_exchange_http_adapter() -> TimeoutHTTPAdapter:
+    """Create an adapter with the shared exchange timeout and retry settings."""
+    return TimeoutHTTPAdapter(
+        timeout=60,
+        max_retries=Retry(
+            total=4,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["HEAD", "GET", "OPTIONS"],
+            backoff_factor=0.2,
+        ),
+    )

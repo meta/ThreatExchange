@@ -10,8 +10,7 @@ import typing as t
 
 import dacite
 import requests
-from urllib3.util.retry import Retry
-from threatexchange.exchanges.clients.utils.common import TimeoutHTTPAdapter
+from threatexchange.exchanges.clients.utils.common import make_exchange_http_adapter
 
 
 @enum.unique
@@ -161,16 +160,7 @@ class StopNCIIAPI:
         )
         session.mount(
             self._base_url,
-            adapter=TimeoutHTTPAdapter(
-                timeout=60,
-                max_retries=Retry(
-                    total=4,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                    # No retry for post. Could probably add timeout...
-                    allowed_methods=["HEAD", "GET", "OPTIONS"],
-                    backoff_factor=0.2,  # ~1.5 seconds of retries
-                ),
-            ),
+            adapter=make_exchange_http_adapter(),
         )
         return session
 
