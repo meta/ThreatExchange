@@ -82,6 +82,36 @@ strict = True
 ```
 Read more about mypy configuration [here](https://mypy.readthedocs.io/en/stable/config_file.html#config-file).
 
+## Deprecating an API
+
+Use `threatexchange.utils.deprecation.deprecated` to mark a function, method,
+or class without removing it or redirecting calls. Name the old API and its
+replacement in the message, and show how to switch if the replacement takes
+different arguments.
+
+```python
+from threatexchange.utils.deprecation import deprecated
+
+
+@deprecated("old_name() is deprecated; use new_name() instead.")
+def old_name() -> str:
+    return "unchanged result"
+```
+
+For classmethods and staticmethods, put `@deprecated(...)` closest to `def`,
+inside `@classmethod` or `@staticmethod`. The marker supports PEP 702 type-checker
+diagnostics and emits a `DeprecationWarning` when called at runtime (or when a
+marked class is instantiated or subclassed). Normal Python warning filters apply;
+for example, use `python -Wd` to see warnings that are normally hidden. The
+marker does not schedule removal.
+
+For APIs that rely on introspection or unusual class hooks, use
+`@deprecated("Use NewClass instead.", category=None)` to keep the original
+object and get a static diagnostic without a runtime warning. In particular,
+the runtime decorator may change what `inspect.signature()` reports for a
+class constructor, break a `@staticmethod` `__init_subclass__`, or change
+what `inspect.iscoroutinefunction()` reports on Python 3.11.
+
 ## Tests
 python-threatexchange uses [pytest](https://docs.pytest.org/en/7.1.x/) for unittesting. From the root python-threatexchange directory use 
 ```shell
