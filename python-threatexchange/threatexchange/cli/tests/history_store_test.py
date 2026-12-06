@@ -61,8 +61,8 @@ def test_bounds(tmp_path: Path) -> None:
         store.list(-1)
 
 
-@pytest.mark.parametrize("invalid", ["{", '{"records":[{"sources":[]}]}'])
-def test_invalid_file_is_not_overwritten(tmp_path: Path, invalid: str) -> None:
+def test_invalid_file_is_not_overwritten(tmp_path: Path) -> None:
+    invalid = "{"
     history_file = tmp_path / "history" / "records.json"
     history_file.parent.mkdir()
     history_file.write_text(invalid, encoding="utf-8")

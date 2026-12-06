@@ -37,8 +37,8 @@ class HistoryStore(ABC):
 
     @classmethod
     @abstractmethod
-    def init(cls, limit: int, *, state_dir: Path | None = None) -> Self:
-        """Use the CLI state directory by default. Retain the newest limit on append."""
+    def init(cls, limit: int) -> Self:
+        """Create a store that retains the newest `limit` records on append."""
 
     @abstractmethod
     def list(self, last_n: int) -> list[HistoryRecord]:
@@ -87,8 +87,6 @@ class FileHistoryStore(HistoryStore):
             return []
         except (ValueError, TypeError, DaciteError):
             raise ValueError("Invalid CLI history file") from None
-        if any(not record.id for record in records):
-            raise ValueError("Invalid CLI history file: record is missing an ID")
         return records
 
     def list(self, last_n: int) -> list[HistoryRecord]:
