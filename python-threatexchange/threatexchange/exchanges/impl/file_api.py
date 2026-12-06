@@ -7,6 +7,7 @@ This is useful if you don't have access to an API, but still have a list of
 hashes from somewhere.
 """
 
+import locale
 import os
 import typing as t
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPIWithSimpleUpdates,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
+from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload
 from threatexchange.signal_type.signal_base import SignalType
 
 _TypedDelta = state.FetchDelta[
@@ -52,10 +54,11 @@ class LocalFileSignalExchangeAPI(
         FileCollaborationConfig,
         state.FetchCheckpointBase,
         state.FetchedSignalMetadata,
-    ]
+    ],
+    ExchangeWithUpload[FileCollaborationConfig],
 ):
     """
-    Read simple signal files off the local disk.
+    Read simple signal files and append confirmed signals on the local disk.
     """
 
     collab: FileCollaborationConfig
@@ -109,15 +112,50 @@ class LocalFileSignalExchangeAPI(
         signal: str,
         opinion: state.SignalOpinion,
     ) -> None:
-        if opinion.category != state.SignalOpinionCategory.POSITIVE_CLASS:
-            raise NotImplementedError
-        if opinion.tags:
-            raise NotImplementedError
-        path = Path(self.collab.filename)
-        with path.open("rb") as rf:
-            rf.seek(-1, os.SEEK_END)
-            has_newline = rf.read1(1) == b"\n"
-        # Appending will overwrite previous ones, and compaction is for scrubs
-        with path.open("wta") as wf:
-            nl = "" if has_newline else "\n"
-            wf.write(f"{nl}{s_type.get_name()} {signal}\n")
+        self.submit_opinion(self.collab, s_type, signal, opinion)
+
+    def submit_opinion(
+        self,
+        collab: FileCollaborationConfig,
+        s_type: t.Type[SignalType],
+        signal: str,
+        opinion: state.SignalOpinion,
+    ) -> None:
+        """
+        Append an untagged positive opinion to this collaboration's existing file.
+        """
+        if collab != self.collab:
+            raise ValueError("Upload must target the configured collaboration")
+        if (
+            opinion.category != state.SignalOpinionCategory.POSITIVE_CLASS
+            or opinion.tags
+        ):
+            raise NotImplementedError(
+                "Local files accept only untagged positive opinions"
+            )
+
+        signal_type = s_type.get_name()
+        if self.collab.signal_type is None:
+            row = f"{signal_type} {signal}"
+        elif self.collab.signal_type == signal_type:
+            row = signal
+        else:
+            raise ValueError("Signal type does not match the configured file type")
+        # The reader strips each line before parsing it.
+        if not signal or row != row.strip() or "\n" in row or "\r" in row:
+            raise ValueError("Signal cannot be represented as one local-file row")
+        line = row + "\n"
+        encoding = locale.getpreferredencoding(False)
+        payload = line.encode(encoding)
+        if payload.decode(encoding) != line:
+            raise ValueError("Local-file encoding does not preserve the signal")
+
+        # Open once in append mode without creating or truncating the file.
+        with os.fdopen(
+            os.open(self.collab.filename, os.O_RDWR | os.O_APPEND), "a+b"
+        ) as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) not in (b"\n", b"\r"):
+                    payload = b"\n" + payload
+            f.write(payload)
