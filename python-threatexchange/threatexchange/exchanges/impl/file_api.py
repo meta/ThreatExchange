@@ -123,6 +123,10 @@ class LocalFileSignalExchangeAPI(
     ) -> None:
         """
         Append an untagged positive opinion to this collaboration's existing file.
+
+        Repeated appends of the same signal can create duplicate rows. The
+        planned retraction operation will prune those rows; it is not
+        implemented here.
         """
         if collab != self.collab:
             raise ValueError("Upload must target the configured collaboration")
