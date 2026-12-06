@@ -20,8 +20,7 @@ import html
 import urllib.parse
 
 import requests
-from urllib3.util.retry import Retry
-from threatexchange.exchanges.clients.utils.common import TimeoutHTTPAdapter
+from threatexchange.exchanges.clients.utils.common import make_exchange_http_adapter
 
 _DATE_FORMAT_STR = "%Y-%m-%dT%H:%M:%SZ"
 _DEFAULT_ELE = ET.Element("")
@@ -434,16 +433,7 @@ class NCMECHashAPI:
         session.auth = (self.username, self.password)
         session.mount(
             self._base_url,
-            adapter=TimeoutHTTPAdapter(
-                timeout=60,
-                max_retries=Retry(
-                    total=4,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                    # No retry for post. Could probably add timeout...
-                    allowed_methods=["HEAD", "GET", "OPTIONS"],
-                    backoff_factor=0.2,  # ~1.5 seconds of retries
-                ),
-            ),
+            adapter=make_exchange_http_adapter(),
         )
         return session
 
