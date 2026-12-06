@@ -28,6 +28,29 @@ def int64_to_uint64(as_int64: int):
     return numpy.int64(as_int64).astype(numpy.uint64).item()
 
 
+def _identity_id_count(id_map, chunk_size: int = 1 << 20) -> t.Optional[int]:
+    """
+    Return the size of a nonempty identity ID map. Compare bounded chunks of
+    the native ID vector to verify that every ID equals its storage position.
+    """
+    n = id_map.size()
+    if n == 0:
+        return None
+    # This array borrows the native vector. Serialize writes to this index
+    # for the duration of the check.
+    try:
+        ids = faiss.rev_swig_ptr(id_map.data(), n)
+    except (AttributeError, TypeError):
+        # Keep the reverse-map lookup on bindings without the vector view.
+        return None
+    for start in range(0, n, chunk_size):
+        stop = min(start + chunk_size, n)
+        expected = numpy.arange(start, stop, dtype=ids.dtype)
+        if not numpy.array_equal(ids[start:stop], expected):
+            return None
+    return n
+
+
 class PDQHashIndex(ABC):
     @abstractmethod
     def __init__(self, faiss_index: faiss.IndexBinary) -> None:
@@ -294,12 +317,18 @@ class PDQMultiHashIndex(PDQHashIndex):
         self.mih_index.nflip = threshhold // self.mih_index.nhash
         return super().search_with_distance_in_result(queries, threshhold)
 
+    # Cache the identity range for queries. Zero marks a reset identity index.
+    _identity_size: t.Optional[int] = None
+
     def hash_at(self, idx: int) -> str:
         i64_id = uint64_to_int64(idx)
         if self.index_rev_map:
             index_id = self.index_rev_map[i64_id]
         else:
             index_id = i64_id
+            identity_size = self._identity_size
+            if identity_size is not None and not 0 <= index_id < identity_size:
+                raise KeyError(i64_id)
         vector = self.mih_index.storage.reconstruct(index_id)
         return binascii.hexlify(vector.tobytes()).decode()
 
@@ -311,12 +340,20 @@ class PDQMultiHashIndex(PDQHashIndex):
         support `reconstruct`, which faiss.IndexBinaryMultiHash does not. Thus this workaround is needed until either the
         values in the faiss.IndexBinaryIDMap2 rev_map can be accessed directly or faiss.IndexBinaryMultiHash is directly
         supports `reconstruct` calls.
+
+        When the ids are the default positions (0..n-1, as PDQIndex always assigns), the mapping would be the identity,
+        so it is skipped.
         """
+        rev_map = None
+        identity_size = None
         if hasattr(self.faiss_index, "id_map"):
             id_map = self.faiss_index.id_map
-            self.index_rev_map = {id_map.at(i): i for i in range(id_map.size())}
-        else:
-            self.index_rev_map = None
+            identity_size = _identity_id_count(id_map)
+            if identity_size is None or identity_size != self.faiss_index.ntotal:
+                identity_size = None
+                rev_map = {id_map.at(i): i for i in range(id_map.size())}
+        self.index_rev_map = rev_map
+        self._identity_size = identity_size
 
     def __setstate__(self, data):
         super().__setstate__(data)
@@ -328,5 +365,7 @@ class PDQMultiHashIndex(PDQHashIndex):
         finally:
             try:
                 self.index_rev_map = None
+                if self._identity_size is not None:
+                    self._identity_size = 0
             except Exception:
                 pass
