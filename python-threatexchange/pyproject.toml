@@ -35,6 +35,8 @@ dependencies = [
     "faiss-cpu",  # faiss
     "numpy",  # faiss
     "packaging",  # fix ModuleNotFoundError in faiss/loader.py
+    # Use the backport only where the stdlib decorator is missing or has the subclass hook bug.
+    "typing_extensions>=4.16.0; python_full_version < '3.13.8' or (python_version == '3.14' and python_full_version < '3.14.1')",
 ]
 urls = {Homepage = "https://www.github.com/meta/ThreatExchange"}
 
