@@ -3,6 +3,7 @@
 import argparse
 import csv
 import datetime
+import itertools
 import json
 import sys
 import typing as t
@@ -343,8 +344,13 @@ class FBThreatExchangeQueryCommand(command_base.Command):
 
         try:
             if self.output:
+                # Don't truncate the output file if the first request fails.
+                pages = iter(cursor)
+                first_page = next(pages, None)
+                if first_page is not None:
+                    pages = itertools.chain((first_page,), pages)
                 with open(self.output, "w", newline="", encoding="utf-8") as f:
-                    count = self._write(cursor, f)
+                    count = self._write(pages, f)
             else:
                 count = self._write(cursor, sys.stdout)
         except BrokenPipeError:
