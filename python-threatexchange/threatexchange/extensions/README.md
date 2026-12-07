@@ -51,7 +51,7 @@ Next, in a module (`__init__.py` is fine), you'll want to have a variable named 
 ```
 # maybe in __init__.py...
 
-from threatexchange.expansions.manifest import ThreatExchangeExtensionManifest
+from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
 
 from threatexchangecontributions.myproject.signals import FooSignal, BarSignal
 from threatexchangecontributions.myproject.contents import BazContent
@@ -63,6 +63,12 @@ TX_MANIFEST = ThreatExchangeExtensionManifest(
     apis=(ZedAPI,)
 )
 ```
+
+To declare a classifier, pass `classifiers=(MyClassifier,)`, where `MyClassifier`
+is a [`Classifier`](../classifier/classifier.py) subclass from your extension.
+The field defaults to an empty tuple. Loading the manifest imports the extension
+module but does not instantiate its classifiers. The CLI does not enable or run
+classifiers declared this way.
 
 ### PyPi Packaging and Naming
 PEP423 suggests "threatexchangecontributions.X" as potential package name, but that is quite lengthy. We're worried people will get confused about who maintains extensions if they are named "threatexchange" or "threatexchange.extensions" (the extensions in this directory are maintained by this project). If you want to try and link your package name to the project without going for the wordy version, "tx_extensions.X" appears to be free real estate in pypi (though tx is an unrelated package).

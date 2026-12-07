@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import importlib
 import typing as t
 
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.content_type.content_base import ContentType
@@ -29,6 +30,7 @@ class ThreatExchangeExtensionManifest:
     signal_types: t.Tuple[t.Type[SignalType], ...] = ()
     content_types: t.Tuple[t.Type[ContentType], ...] = ()
     apis: t.Tuple[t.Type[SignalExchangeAPI], ...] = ()
+    classifiers: t.Tuple[t.Type[Classifier], ...] = ()
 
     @classmethod
     def load_from_module_name(
