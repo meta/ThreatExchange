@@ -82,35 +82,38 @@ strict = True
 ```
 Read more about mypy configuration [here](https://mypy.readthedocs.io/en/stable/config_file.html#config-file).
 
-## Deprecating an API
+## Migrating a legacy function
 
-Use `threatexchange.utils.deprecation.deprecated` to mark a function, method,
-or class without removing it or redirecting calls. Name the old API and its
-replacement in the message, and show how to switch if the replacement takes
-different arguments.
+Use `pytx_legacy_behavior` when an existing synchronous function needs a
+transition period. For example, using an illustrative cutoff:
 
 ```python
-from threatexchange.utils.deprecation import deprecated
+from threatexchange.utils.legacy import pytx_legacy_behavior
 
 
-@deprecated("old_name() is deprecated; use new_name() instead.")
-def old_name() -> str:
-    return "unchanged result"
+def new_name(value: str, *, prefix: str = "") -> str:
+    return prefix + value.strip()
+
+
+@pytx_legacy_behavior(deprecated_since="1.3.0", alternative=new_name)
+def old_name(value: str, *, prefix: str = "") -> str:
+    return prefix + value
 ```
 
-For classmethods and staticmethods, put `@deprecated(...)` closest to `def`,
-inside `@classmethod` or `@staticmethod`. The marker supports PEP 702 type-checker
-diagnostics and emits a `DeprecationWarning` when called at runtime (or when a
-marked class is instantiated or subclassed). Normal Python warning filters apply;
-for example, use `python -Wd` to see warnings that are normally hidden. The
-marker does not schedule removal.
+A replacement must accept every valid call to the old function and return a
+compatible result. If the new API differs, supply a typed adapter with the old
+parameters. The decorator preserves the old callable's type and inspection
+signature; it does not check the replacement's signature at runtime.
 
-For APIs that rely on introspection or unusual class hooks, use
-`@deprecated("Use NewClass instead.", category=None)` to keep the original
-object and get a static diagnostic without a runtime warning. In particular,
-the runtime decorator may change what `inspect.signature()` reports for a
-class constructor, break a `@staticmethod` `__init_subclass__`, or change
-what `inspect.iscoroutinefunction()` reports on Python 3.11.
+Calls default to the old body. An application can set a default once with
+`setup_compatibility()`; setting `TX_COMPATIBILITY` before launch overrides it.
+Both accept `legacy`, `new`, or a PEP 440 version with epoch zero. A version
+before the cutoff runs the old body quietly. At or after the removal major
+(by default the next major, including its prereleases), or in `new` mode, the
+old name calls the replacement or raises `LegacyBehaviorRemovedError` if there
+is none. A permitted call through the old name writes a notice once per feature
+to stderr unless the mode is pinned before the cutoff. Python warning filters
+do not control the notice.
 
 ## Tests
 python-threatexchange uses [pytest](https://docs.pytest.org/en/7.1.x/) for unittesting. From the root python-threatexchange directory use 

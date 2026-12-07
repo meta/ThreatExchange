@@ -310,7 +310,9 @@ class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
     """
     A mixin for SignalTypes that can generate plausible fake data on demand.
 
-    This compatibility mixin will be removed in a future version.
+    Call SignalType.get_random_signal() instead of requiring this mixin. The
+    default implementation samples existing examples; override the method if
+    the type must generate new synthetic signals.
     """
 
     __slots__ = ()
