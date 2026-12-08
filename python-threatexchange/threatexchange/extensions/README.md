@@ -69,7 +69,15 @@ is a [`Classifier`](../classifier/classifier.py) subclass from your extension.
 The field defaults to an empty tuple. Loading the manifest imports the extension
 module but does not instantiate its classifiers. The CLI does not enable or run
 classifiers declared this way.
+from threatexchangecontributions.myproject.apis import ZedAPI
+from threatexchangecontributions.myproject.classifiers import MyClassifier
 
+TX_MANIFEST = ThreatExchangeExtensionManifest(
+   signal_types=(FooSignal, BarSignal),
+   content_types=(BazContent,),
+   apis=(ZedAPI,),
+   classifiers=(MyClassifier,),
+)
 ### PyPi Packaging and Naming
 PEP423 suggests "threatexchangecontributions.X" as potential package name, but that is quite lengthy. We're worried people will get confused about who maintains extensions if they are named "threatexchange" or "threatexchange.extensions" (the extensions in this directory are maintained by this project). If you want to try and link your package name to the project without going for the wordy version, "tx_extensions.X" appears to be free real estate in pypi (though tx is an unrelated package).
 
