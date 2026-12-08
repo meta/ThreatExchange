@@ -75,6 +75,7 @@ class TestRawTextSignal(MatchesStrAutoTest):
     def test_index_loads_old_pickle_state(self) -> None:
         idx = LevenshteinLinearSearch.__new__(LevenshteinLinearSearch)
         idx.__setstate__({"state": [("Hello World", 1)]})
+        assert vars(idx) == {"normalized_state": [("helloworld", 1)]}
         matches: t.List[IndexMatch[int]] = idx.query("hello world")
         assert [m.metadata for m in matches] == [1]
 

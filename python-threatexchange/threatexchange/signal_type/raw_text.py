@@ -111,7 +111,7 @@ class RawTextSignal(
         """
         Generate eight space-separated groups of six lowercase ASCII letters.
 
-        These are synthetic strings for the ASCII-based matcher, not natural text.
+        These are synthetic strings, not natural text.
         """
         source = rng if rng is not None else random
         return " ".join(
@@ -134,18 +134,14 @@ class RawTextSignal(
         ]
 
 
-class LevenshteinLinearSearch(signal_base.TrivialLinearSearchMatchIndex):
-    """Linear search that normalizes each stored signal once instead of per query."""
-
-    _SIGNAL_TYPE = RawTextSignal
+class LevenshteinLinearSearch(index.SignalTypeIndex[index.T]):
+    """Linear search over signals normalized once, when they are added."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self._normalized: t.List[str] = []
+        self.normalized_state: t.List[t.Tuple[str, index.T]] = []
 
     def add(self, signal_str: str, entry: index.T) -> None:
-        super().add(signal_str, entry)
-        self._normalized.append(common.normalize_string(signal_str))
+        self.normalized_state.append((common.normalize_string(signal_str), entry))
 
     def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
         # Same result as matches_str on each entry, without its per-entry overhead
@@ -153,7 +149,7 @@ class LevenshteinLinearSearch(signal_base.TrivialLinearSearchMatchIndex):
         len_b = len(b)
         pct = RawTextSignal.DEFAULT_PCT_DIFF_THRESHOLD
         ret = []
-        for a, (_, payload) in zip(self._normalized, self.state):
+        for a, payload in self.normalized_state:
             max_dist = RawTextSignal._max_match_distance(a, pct)
             if abs(len(a) - len_b) > max_dist:
                 continue
@@ -166,12 +162,12 @@ class LevenshteinLinearSearch(signal_base.TrivialLinearSearchMatchIndex):
                 )
         return ret
 
-    def __getstate__(self) -> t.Dict[str, t.Any]:
-        # Keep the pickled format identical to older versions
-        state = self.__dict__.copy()
-        del state["_normalized"]
-        return state
-
-    def __setstate__(self, state: t.Dict[str, t.Any]) -> None:
-        self.__dict__.update(state)
-        self._normalized = [common.normalize_string(s) for s, _ in self.state]
+    def __setstate__(self, d: t.Dict[str, t.Any]) -> None:
+        """Implemented for pickle version compatibility."""
+        # 1.2.19 => next:
+        ### field 'state' (raw signals) replaced by 'normalized_state'
+        if "state" in d:
+            d["normalized_state"] = [
+                (common.normalize_string(s), entry) for s, entry in d.pop("state")
+            ]
+        self.__dict__ = d
