@@ -6,11 +6,6 @@ import random
 
 from threatexchange.signal_type.pdq.pdq_utils import *
 from threatexchange.signal_type.pdq.signal import PdqSignal
-from threatexchange.tests.hashing.utils import (
-    get_zero_hash,
-    get_random_hash,
-    get_similar_hash,
-)
 
 test_hashes = [
     "0000000000000000000000000000000000000000000000000000000000000000",
@@ -36,26 +31,27 @@ class TestPDQUtils(unittest.TestCase):
             bin_hash = hex_to_binary_str(test_hash)
             self.assertEqual(binary_str_to_hex(bin_hash), test_hash)
 
-    def test_get_random_hash(self):
+    def test_get_random_signal(self):
         for i in range(100):
-            random_hash = get_random_hash()
+            random_hash = PdqSignal.get_random_signal()
             self.assertTrue(PdqSignal.validate_signal_str(random_hash))
 
-    def test_get_similar_hash(self):
+    def test_pdq_with_hamming_distance(self):
         for i in range(10):
             random_dist = random.randint(0, BITS_IN_PDQ)
-            random_hash = get_random_hash()
-            similar_hash = get_similar_hash(random_hash, random_dist)
+            random_hash = PdqSignal.get_random_signal()
+            similar_hash = pdq_with_hamming_distance(random_hash, random_dist)
             self.assertEqual(simple_distance(similar_hash, random_hash), random_dist)
-        random_hash = get_random_hash()
-        self.assertEqual(get_similar_hash(random_hash, 0), random_hash)
+        random_hash = PdqSignal.get_random_signal()
+        self.assertEqual(pdq_with_hamming_distance(random_hash, 0), random_hash)
         # Max dist
-        get_similar_hash(get_random_hash(), BITS_IN_PDQ)
+        max_dist_hash = pdq_with_hamming_distance(random_hash, BITS_IN_PDQ)
+        self.assertEqual(simple_distance(max_dist_hash, random_hash), BITS_IN_PDQ)
         # Invalid dist
         self.assertRaises(
-            ValueError, get_similar_hash, get_random_hash(), BITS_IN_PDQ + 1
+            ValueError, pdq_with_hamming_distance, random_hash, BITS_IN_PDQ + 1
         )
-        self.assertRaises(ValueError, get_similar_hash, get_random_hash(), -1)
+        self.assertRaises(ValueError, pdq_with_hamming_distance, random_hash, -1)
 
     def test_distance_binary(self):
         self.assertEqual(

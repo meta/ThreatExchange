@@ -17,8 +17,10 @@ import threading
 import typing as t
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
+import requests
 
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.api_fb_threatexchange_cmd import (
@@ -372,6 +374,95 @@ def test_jsonl_and_output_file(te_cli, graph, tmp_path: pathlib.Path):  # noqa: 
     }
     # No group given, so this includes group 222's "fff" too
     assert [line["indicator"] for line in lines] == ["aaa", "bbb", "ccc", "eee", "fff"]
+
+
+@pytest.fixture
+def query_to_file(te_cli, monkeypatch):
+    def run(search, out, output_format, *args):
+        api = SimpleNamespace(search_threat_descriptors=search)
+        monkeypatch.setattr(
+            FBThreatExchangeQueryCommand, "get_te_api", lambda self: api
+        )
+        return te_cli.cli_call(
+            "api",
+            "fb_threatexchange",
+            "query",
+            "-o",
+            str(out),
+            "--columns",
+            "id",
+            "--format",
+            output_format,
+            *args,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "output_format,partial", [("csv", b"id\r\n1\r\n"), ("jsonl", b'{"id": "1"}\n')]
+)
+@pytest.mark.parametrize("fail_on_first_page", [True, False])
+def test_request_failure_writes_only_if_first_page_succeeded(
+    query_to_file, tmp_path, output_format, partial, fail_on_first_page
+):
+    out = tmp_path / "results"
+    original = b"previous results\r\n"
+    out.write_bytes(original)
+
+    def search(**kwargs):
+        if not fail_on_first_page:
+            yield [{"id": "1"}]
+        raise requests.ConnectionError("page request failed")
+
+    with pytest.raises(
+        CommandError, match="Request failed: page request failed"
+    ) as error:
+        query_to_file(search, out, output_format)
+    assert error.value.returncode == 3
+    assert out.read_bytes() == (original if fail_on_first_page else partial)
+
+
+@pytest.mark.parametrize(
+    "output_format,pages,limit,expected",
+    [
+        ("csv", [[]], None, "id\n"),
+        ("jsonl", [], None, ""),
+        ("csv", [[{"id": "1"}], [{"id": "2"}]], None, "id\n1\n2\n"),
+        ("jsonl", [[{"id": "1"}], [{"id": "2"}]], 1, '{"id": "1"}\n'),
+    ],
+)
+def test_query_streams_explicit_output(
+    query_to_file, tmp_path, output_format, pages, limit, expected
+):
+    out = tmp_path / "results"
+    fetched = []
+
+    def iter_pages():
+        for i, page in enumerate(pages):
+            assert out.exists() == (i > 0)
+            fetched.append(i)
+            yield page
+
+    class Cursor:
+        iterations = 0
+
+        def __iter__(self):
+            self.iterations += 1
+            return iter_pages()
+
+    cursor = Cursor()
+
+    def search(**kwargs):
+        if limit is not None:
+            assert kwargs["page_size"] == limit
+        return cursor
+
+    args = ["--limit", str(limit)] if limit is not None else []
+    assert query_to_file(search, out, output_format, *args) == ""
+    assert out.read_text() == expected
+    assert cursor.iterations == 1
+    assert fetched == list(range(1 if limit is not None else len(pages)))
 
 
 def test_api_errors_show_the_reason(te_cli, graph):  # noqa: F811

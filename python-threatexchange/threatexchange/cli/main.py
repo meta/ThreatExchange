@@ -145,7 +145,10 @@ def get_argparse(settings: CLISettings) -> argparse.ArgumentParser:
         help="display logging output (repeat for more)",
     )
     subparsers = ap.add_subparsers(
-        dest="toplevel_command_name", title="verbs", help="which action to do"
+        dest="toplevel_command_name",
+        title="verbs",
+        help="which action to do",
+        parser_class=dataset_cmd.DatasetArgumentParser,
     )
     for command in get_subcommands():
         command.add_command_to_subparser(settings, subparsers)

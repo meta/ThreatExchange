@@ -22,7 +22,7 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
     def test_sequential_to_match(self):
         """Same as the classic first use, broken to component parts"""
         self.cli_call("fetch")
-        self.cli_call("dataset", "-r")
+        self.cli_call("dataset", "rebuild-indices")
         self.assert_cli_output(
             ("match", "text", "--", self.MATCHES_ONE),
             "raw_text 100% (Sample Signals) INVESTIGATION_SEED",

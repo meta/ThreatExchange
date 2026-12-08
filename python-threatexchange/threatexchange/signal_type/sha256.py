@@ -23,7 +23,6 @@ class VideoSHA256Signal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for Video SHA256s.
@@ -69,8 +68,9 @@ class VideoSHA256Signal(
         return bytes_hash.hexdigest()
 
     @classmethod
-    def get_random_signal(cls) -> str:
-        return f"{random.randrange(16**64):064x}"
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        source = rng if rng is not None else random
+        return f"{source.randrange(16**64):064x}"
 
     @staticmethod
     def get_examples() -> t.List[str]:

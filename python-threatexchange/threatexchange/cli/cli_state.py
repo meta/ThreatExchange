@@ -61,7 +61,7 @@ class CliIndexStore:
         for file in self.dir.glob(f"*{self.FILE_EXTENSION}"):
             if (
                 only_names is None
-                or str(file)[: -len(self.FILE_EXTENSION)] in only_names
+                or file.name[: -len(self.FILE_EXTENSION)] in only_names
             ):
                 logging.info("Removing index %s", file)
                 file.unlink()

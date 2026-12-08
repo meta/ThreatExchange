@@ -135,7 +135,7 @@ $ threatexchange config collab edit ...
 $ threatexchange fetch
 
 # Step 3: This is done by default at the end of step 2, but you can also trigger it manually
-$ threatexchange dataset --rebuild-indices
+$ threatexchange dataset rebuild-indices
 
 # Step 4: You can match a variety of content and formats
 $ threatexchange match text -- 'bball now?'
@@ -151,12 +151,23 @@ $ threatexchange label ...
 
 ### Viewing Signals
 
-TODO
+Use `stats` for unique signal counts, `print` for human-readable rows, and `csv`
+for a CSV with columns `signal_type,signal_str,collab,category,tags`. CSV includes
+a header even when the selection is empty, and one row per signal/collaboration
+with its aggregate category and space-joined tags. Diagnostics go to stderr.
 
+```bash
+$ threatexchange dataset stats
+$ threatexchange dataset stats -z                         # include zero counts
+$ threatexchange dataset print -s url -S                  # signals only
+$ threatexchange dataset csv -c 'Sample Signals' > out.csv
+$ threatexchange dataset csv -C text -t example
 ```
-$ threatexchange dataset
-$ threatexchange dataset -P --csv > out.csv
-```
+
+`dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
+
+Time queries against a saved index with `tx dataset index-benchmark pdq -q 1000`.
+Add `-b 1000` to build an in-memory synthetic index from random signals and `--seed 0` to repeat the workload.
 
 ### Connecting to APIs and Getting Signals
 
@@ -267,7 +278,7 @@ $ threatexchange config collab edit tat --create 'TAT'
 $ threatexchange -v fetch
 
 # Step 4 - view dataset
-$ threatexchange dataset
+$ threatexchange dataset stats
 ```
 
 ## Appendix
@@ -285,7 +296,7 @@ Public Interfaces:
 - Any API used in extensions (SignalType, ContentType, etc), including their names and paths.
   - Implementations of those APIs in the library (i.e. PDQSignal), (though excluding internal details of those implementations)
 - CLI commands and flags
-  - CLI output format that might be part of a pipeline (ex: `threatexchange dataset -P` and `threatexchange match` stdout)
+  - CLI output format that might be part of a pipeline (ex: `threatexchange dataset print`, `threatexchange dataset csv` and `threatexchange match` stdout)
 - CLI state
 
 Private Interfaces/Internal Details:

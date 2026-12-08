@@ -29,11 +29,8 @@ else:
         pdq_hashes_to_vpdq_features,
     )
     from threatexchange.extensions.vpdq.vpdq import VPDQSignal
-    from threatexchange.tests.hashing.utils import (
-        get_random_hash,
-        get_similar_hash,
-        get_zero_hash,
-    )
+    from threatexchange.signal_type.pdq.signal import PdqSignal
+    from threatexchange.tests.hashing.utils import get_zero_hash
 
 pytestmark = pytest.mark.skipif(_DISABLED, reason="vpdq not installed")
 
@@ -50,14 +47,14 @@ VIDEO2_META_DATA = object()
 VIDEO3_META_DATA = object()
 VIDEO4_META_DATA = object()
 # Frames/features
-F1 = get_similar_hash(get_zero_hash(), 16)
-F2 = get_similar_hash(get_zero_hash(), 16 + (32 + 1))
-F3 = get_similar_hash(get_zero_hash(), 16 + (32 + 1) * 2)
-F4 = get_similar_hash(get_zero_hash(), 16 + (32 + 1) * 3)
+F1 = PdqSignal.get_similar_signal(get_zero_hash(), distance=16)
+F2 = PdqSignal.get_similar_signal(get_zero_hash(), distance=16 + (32 + 1))
+F3 = PdqSignal.get_similar_signal(get_zero_hash(), distance=16 + (32 + 1) * 2)
+F4 = PdqSignal.get_similar_signal(get_zero_hash(), distance=16 + (32 + 1) * 3)
 # Groups
-G1 = [get_similar_hash(F1, i) for i in range(0, 16)]
-G2 = [get_similar_hash(F2, i) for i in range(0, 16)]
-G3 = [get_similar_hash(F3, i) for i in range(0, 16)]
+G1 = [PdqSignal.get_similar_signal(F1, distance=i) for i in range(0, 16)]
+G2 = [PdqSignal.get_similar_signal(F2, distance=i) for i in range(0, 16)]
+G3 = [PdqSignal.get_similar_signal(F3, distance=i) for i in range(0, 16)]
 
 HASH = pdq_to_vpdq([F1, F2, F3, F4])
 FEATURES = prepare_vpdq_feature(HASH, VPDQ_QUALITY_THRESHOLD)
@@ -81,7 +78,7 @@ def test_utils():
     features = get_random_vpdq_features(frame_counts)
     assert len(features) == frame_counts
     VPDQSignal.validate_signal_str(vpdq_to_json(features))
-    pdq_hashes = [get_random_hash() for i in range(frame_counts)]
+    pdq_hashes = [PdqSignal.get_random_signal() for i in range(frame_counts)]
     VPDQSignal.validate_signal_str(
         vpdq_to_json(pdq_hashes_to_vpdq_features(pdq_hashes))
     )
@@ -241,9 +238,15 @@ def test_matches():
     # Delete the unmatched frame from video1 and query. Then Delete the unmatched frame from video2 and query.
     video1 = pdq_hashes_to_vpdq_features(random.sample(G1, 9))
     video2 = pdq_hashes_to_vpdq_features(random.sample(G1, 9))
-    video1.append(VpdqCompactFeature(get_similar_hash(get_zero_hash(), 255), 100, 10.0))
+    video1.append(
+        VpdqCompactFeature(
+            PdqSignal.get_similar_signal(get_zero_hash(), distance=255), 100, 10.0
+        )
+    )
     video2.append(
-        VpdqCompactFeature(get_similar_hash(video1[0].pdq_hex, 128), 100, 10.0)
+        VpdqCompactFeature(
+            PdqSignal.get_similar_signal(video1[0].pdq_hex, distance=128), 100, 10.0
+        )
     )
     index = VPDQIndex.build([[vpdq_to_json(video1), VIDEO1_META_DATA]])
     res = index.query(vpdq_to_json(video2))
@@ -270,7 +273,7 @@ def test_duplicate_matches():
     # unique frames in video1.The match percentage is (100, 100) because the duplicate one is deduped and not counted.
     video1 = pdq_hashes_to_vpdq_features(random.sample(G1, 9))
     video2 = pdq_hashes_to_vpdq_features(
-        [get_similar_hash(h.pdq_hex, 31) for h in video1]
+        [PdqSignal.get_similar_signal(h.pdq_hex, distance=31) for h in video1]
     )
     video1.append(VpdqCompactFeature(video1[8].pdq_hex, 10, 9.0))
 
