@@ -561,3 +561,47 @@ class IUnifiedStore(
     in development - the option to pass them more narrowly is helpful
     mostly for typing.
     """
+
+
+@dataclass(frozen=True)
+class TypedHash:
+    signal_type: str
+    value: str
+
+
+@dataclass(frozen=True)
+class SourceHashes:
+    kind: t.Literal["file", "url", "stdin"]
+    reference: str  # The literal file or URL argument, or "stdin".
+    hashes: tuple[TypedHash, ...]
+
+
+@dataclass(frozen=True)
+class HistoryRecord:
+    sources: tuple[SourceHashes, ...]
+    id: str = ""  # Assigned on append.
+
+
+class QueryHistoryStore(abc.ABC):
+    """
+    Storage for typed hashes grouped by input within each CLI invocation.
+
+    Query history is separate from IUnifiedStore.
+    """
+
+    @classmethod
+    @abc.abstractmethod
+    def init(cls, limit: int) -> t.Self:
+        """Create a store that retains the newest `limit` records on append."""
+
+    @abc.abstractmethod
+    def list(self, last_n: int) -> list[HistoryRecord]:
+        """Return up to last_n records, newest first. Zero returns none."""
+
+    @abc.abstractmethod
+    def append(self, record: HistoryRecord) -> str:
+        """Save the invocation with a fresh opaque ID and return that ID."""
+
+    @abc.abstractmethod
+    def get(self, id: str) -> HistoryRecord | None:
+        """Return the record with this ID, or None if it isn't retained."""

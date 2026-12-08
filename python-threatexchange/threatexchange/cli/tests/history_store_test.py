@@ -4,12 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from threatexchange.cli.history_store import (
-    FileHistoryStore,
-    HistoryRecord,
-    SourceHashes,
-    TypedHash,
-)
+from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.storage.interfaces import HistoryRecord, SourceHashes, TypedHash
 
 
 def test_round_trip_and_retention(tmp_path: Path) -> None:

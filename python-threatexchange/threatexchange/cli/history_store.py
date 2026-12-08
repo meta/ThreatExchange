@@ -1,56 +1,16 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import os
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Literal, Self
+from typing import Self
 from uuid import uuid4
 
 from dacite import DaciteError
 
+from threatexchange.storage.interfaces import HistoryRecord, QueryHistoryStore
 from threatexchange.utils import dataclass_json
-
-
-@dataclass(frozen=True)
-class TypedHash:
-    signal_type: str
-    value: str
-
-
-@dataclass(frozen=True)
-class SourceHashes:
-    kind: Literal["file", "url", "stdin"]
-    reference: str  # The literal file or URL argument, or "stdin".
-    hashes: tuple[TypedHash, ...]
-
-
-@dataclass(frozen=True)
-class HistoryRecord:
-    sources: tuple[SourceHashes, ...]
-    id: str = ""  # Assigned on append.
-
-
-class HistoryStore(ABC):
-    """Storage for typed hashes grouped by input within each CLI invocation."""
-
-    @classmethod
-    @abstractmethod
-    def init(cls, limit: int) -> Self:
-        """Create a store that retains the newest `limit` records on append."""
-
-    @abstractmethod
-    def list(self, last_n: int) -> list[HistoryRecord]:
-        """Return up to last_n records, newest first. Zero returns none."""
-
-    @abstractmethod
-    def append(self, record: HistoryRecord) -> str:
-        """Save the invocation with a fresh opaque ID and return that ID."""
-
-    @abstractmethod
-    def get(self, id: str) -> HistoryRecord | None:
-        """Return the record with this ID, or None if it isn't retained."""
 
 
 @dataclass
@@ -58,7 +18,7 @@ class _History:
     records: list[HistoryRecord]
 
 
-class FileHistoryStore(HistoryStore):
+class FileHistoryStore(QueryHistoryStore):
     """
     Keep a JSON snapshot under the user's CLI state directory.
 
