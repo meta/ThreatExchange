@@ -19,7 +19,8 @@ def test_round_trip_and_retention(state_dir: Path) -> None:
     store = FileHistoryStore.init(2)
     old = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "a" * 64})
     file = SignalQueryHistoryRecord(
-        "file", "./samples//synth\udcffétique.png", {"pdq": "b" * 64})
+        "file", "./samples//synth\udcffétique.png", {"pdq": "b" * 64}
+    )
     url = SignalQueryHistoryRecord(
         "url",
         "https://history.invalid/synthetic.png?view=full#frame",
@@ -43,16 +44,16 @@ def test_reappend_same_id_replaces(state_dir: Path) -> None:
     second = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "b" * 64})
     store.append(first)
     store.append(second)
-    updated = SignalQueryHistoryRecord(
-        "raw_hash", "", {"pdq": "c" * 64}, id=first.id)
+    updated = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "c" * 64}, id=first.id)
     store.append(updated)
     assert store.list(10) == [updated, second]
 
 
 def test_unlimited(state_dir: Path) -> None:
     store = FileHistoryStore.init(None)
-    records = [SignalQueryHistoryRecord(
-        "raw_hash", "", {"pdq": f"{i:064x}"}) for i in range(5)]
+    records = [
+        SignalQueryHistoryRecord("raw_hash", "", {"pdq": f"{i:064x}"}) for i in range(5)
+    ]
     for record in records:
         store.append(record)
     assert store.list(10) == records[::-1]

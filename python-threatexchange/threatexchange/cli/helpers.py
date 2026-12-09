@@ -62,7 +62,7 @@ class FlexInputAction(argparse.Action):
                 # We could also just open this as a series of streams and seek() them
                 with tempfile.NamedTemporaryFile("w", delete=False) as tmp2:
                     logging.debug("Writing -- to %s", tmp2.name)
-                    tmp2.write(" ".join(args[i + 1:]))
+                    tmp2.write(" ".join(args[i + 1 :]))
                 filename = tmp2.name
                 kind = "raw_text"
                 last = True
@@ -79,14 +79,15 @@ class FlexInputAction(argparse.Action):
             path = pathlib.Path(filename)
             if not path.is_file():
                 raise argparse.ArgumentError(self, f"no such file {path}")
-            ret.append(
-                (path, SignalQueryHistoryRecord(kind, str(path.absolute()), {})))
+            ret.append((path, SignalQueryHistoryRecord(kind, str(path.absolute()), {})))
             if last:
                 break
 
         setattr(namespace, self.dest, self._coerce_return(ret))
 
-    def _coerce_return(self, parsed: list[tuple[pathlib.Path, SignalQueryHistoryRecord]]) -> t.Any:
+    def _coerce_return(
+        self, parsed: list[tuple[pathlib.Path, SignalQueryHistoryRecord]]
+    ) -> t.Any:
         return parsed
 
 
@@ -95,5 +96,7 @@ class FlexFilesInputAction(FlexInputAction):
     Return only the files, not the history objects
     """
 
-    def _coerce_return(self, parsed: list[tuple[pathlib.Path, SignalQueryHistoryRecord]]) -> t.Any:
+    def _coerce_return(
+        self, parsed: list[tuple[pathlib.Path, SignalQueryHistoryRecord]]
+    ) -> t.Any:
         return [t[0] for t in parsed]

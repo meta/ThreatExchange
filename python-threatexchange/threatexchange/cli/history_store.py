@@ -9,7 +9,10 @@ from types import TracebackType
 
 from dacite import DaciteError
 
-from threatexchange.storage.interfaces import SignalQueryHistoryRecord, ISignalQueryHistoryStore
+from threatexchange.storage.interfaces import (
+    SignalQueryHistoryRecord,
+    ISignalQueryHistoryStore,
+)
 from threatexchange.utils import dataclass_json
 
 
@@ -37,16 +40,15 @@ class FileHistoryStore(ISignalQueryHistoryStore):
     @classmethod
     def init(cls, limit: int | None = 1000) -> t.Self:
         state_dir = Path(os.getenv("TX_STATEDIR", "~/.threatexchange"))
-        return cls(
-            state_dir.expanduser().absolute() / "history.json", limit
-        )
+        return cls(state_dir.expanduser().absolute() / "history.json", limit)
 
     def _read(self) -> list[SignalQueryHistoryRecord]:
         if self._records is None:
             try:
                 with self._filepath.open() as file:
                     self._records = dataclass_json.dataclass_load(
-                        file, _History).records
+                        file, _History
+                    ).records
             except FileNotFoundError:
                 return []
             except (ValueError, TypeError, DaciteError):
@@ -74,12 +76,10 @@ class FileHistoryStore(ISignalQueryHistoryStore):
         records.extend(self._pending)
 
         if self._limit is not None:
-            records = records[-self._limit:]
+            records = records[-self._limit :]
         self._filepath.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Close the temporary file before replacement so this also works on Windows.
-        file = NamedTemporaryFile(
-            mode="w", dir=self._filepath.parent, delete=False
-        )
+        file = NamedTemporaryFile(mode="w", dir=self._filepath.parent, delete=False)
         tmp = Path(file.name)
         try:
             with file:
@@ -97,11 +97,12 @@ class FileHistoryStore(ISignalQueryHistoryStore):
         self._open_level += 1
         return self
 
-    def __exit__(self,
-                 exc_type: type[BaseException] | None,
-                 exc_val: BaseException | None,
-                 exc_tb: TracebackType | None,
-                 ):
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ):
         self._open_level -= 1
         if self._open_level == 0:
             self._write()

@@ -227,8 +227,7 @@ class SignalExchangeAPIConfig:
 
     def set_credentials_from_json_dict(self, d: dict[str, t.Any]) -> None:
         if not self.supports_auth:
-            raise ValueError(
-                f"{self.api_cls.get_name()} does not support credentials")
+            raise ValueError(f"{self.api_cls.get_name()} does not support credentials")
         cred_cls = t.cast(
             auth.SignalExchangeWithAuth, self.api_cls
         ).get_credential_cls()
@@ -574,18 +573,19 @@ class SignalQueryHistoryRecord:
     """
     The record of a match attempt against stored signals
     """
+
     kind: str  # Some of the starting types: "file", "url", "raw_hash"
     content_ref: str  # The literal file or URL argument, or empty if raw hashes
     signal_type_name_to_signal: dict[str, str]
 
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    timestamp: int = field(default_factory=lambda: int(
-        time.time()))  # The time of the query
+    timestamp: int = field(
+        default_factory=lambda: int(time.time())
+    )  # The time of the query
 
     def __str__(self) -> str:
         """Oneline string for logging"""
-        dt = datetime.fromtimestamp(
-            self.timestamp).strftime("%Y-%m-%d %I:%M%p")
+        dt = datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %I:%M%p")
         return f"m{self.id} {dt} {self.kind} {self.content_ref}"
 
     def pretty_str(self) -> str:
@@ -651,10 +651,11 @@ class ISignalQueryHistoryStore(abc.ABC):
         """
         return self
 
-    def __exit__(self,
-                 exc_type: type[BaseException] | None,
-                 exc_val: BaseException | None,
-                 exc_tb: TracebackType | None,
-                 ):
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ):
         """Flush history if the implementation supports it"""
         pass

@@ -108,12 +108,10 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
         """Retain demo auto-fetch for non-clear operations only."""
         if settings.fetched_state.empty():
             if not settings.in_demo_mode:
-                raise CommandError(
-                    "No stored state available. Do you need to fetch?")
+                raise CommandError("No stored state available. Do you need to fetch?")
             from threatexchange.cli.fetch_cmd import FetchCommand
 
-            self.stderr(
-                "You haven't fetched any state, so we'll call `fetch` for you!")
+            self.stderr("You haven't fetched any state, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
 
     def execute(self, settings: CLISettings) -> None:
@@ -129,8 +127,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
 
     def execute_print_summary(self, settings: CLISettings) -> None:
         signals = self.get_signals(settings, self.get_signal_types(settings))
-        by_type = {s_type.get_name(): len(rows)
-                   for s_type, rows in signals.items()}
+        by_type = {s_type.get_name(): len(rows) for s_type, rows in signals.items()}
         for s_name, count in sorted(by_type.items(), key=lambda i: (-i[1], i[0])):
             if count or self.print_zeroes:
                 print(f"{s_name}: {count}")
@@ -142,8 +139,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
         print_fn = self._print_stdout
         if csv_output:
             csv_writer = csv.DictWriter(
-                sys.stdout, ["signal_type", "signal_str",
-                             "collab", "category", "tags"]
+                sys.stdout, ["signal_type", "signal_str", "collab", "category", "tags"]
             )
             csv_writer.writeheader()
             print_fn = lambda *args: self._print_csv(csv_writer, *args)
@@ -327,12 +323,16 @@ class DatasetHistoryCommand(command_base.Command):
             record = settings.history.get(self.match_id.removeprefix("m"))
 
             if record is None:
-                raise CommandError.user("".join([
-                    f"No such ID {self.match_id}",
-                    " - a limited number of IDs are retained by default, ",
-                    "and its possible to lose IDs if you are running the ",
-                    "multiple instances of the process in parallel."
-                ]))
+                raise CommandError.user(
+                    "".join(
+                        [
+                            f"No such ID {self.match_id}",
+                            " - a limited number of IDs are retained by default, ",
+                            "and its possible to lose IDs if you are running the ",
+                            "multiple instances of the process in parallel.",
+                        ]
+                    )
+                )
 
             print(record.pretty_str())
             return
