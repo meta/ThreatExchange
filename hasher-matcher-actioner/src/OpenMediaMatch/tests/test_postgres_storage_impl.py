@@ -254,6 +254,36 @@ def test_bank_remove_content_scoped_to_bank(storage: DefaultOMMStore):
     assert storage.bank_content_get([content_id]) == []
 
 
+def test_bank_yield_content_items(storage: DefaultOMMStore) -> None:
+    """
+    Items carry each signal's content id and timestamp in build order, so the
+    index checkpoint built from the last item matches the build target.
+    """
+    storage.bank_update(BankConfig("YIELD", matching_enabled_ratio=1.0), create=True)
+    pdq = PdqSignal.get_examples()[0]
+    content_ids = [
+        storage.bank_add_content("YIELD", {VideoMD5Signal: f"{i:032x}", PdqSignal: pdq})
+        for i in range(3)
+    ]
+
+    items = list(storage.bank_yield_content(VideoMD5Signal))
+    assert [(i.bank_content_id, i.signal_val) for i in items] == [
+        (content_id, f"{n:032x}") for n, content_id in enumerate(content_ids)
+    ]
+    assert {i.signal_type_name for i in items} == {VideoMD5Signal.get_name()}
+    assert list(storage.bank_yield_content(VideoMD5Signal, batch_size=2)) == items
+    assert len(list(storage.bank_yield_content())) == 6
+
+    build_index.build_index(VideoMD5Signal, storage, storage)
+    target = storage.get_current_index_build_target(VideoMD5Signal)
+    assert target is not None
+    assert (target.last_item_id, target.last_item_timestamp) == (
+        items[-1].bank_content_id,
+        items[-1].bank_content_timestamp,
+    )
+    assert storage.get_last_index_build_checkpoint(VideoMD5Signal) == target
+
+
 def test_exchange_sync_removals_keep_other_content(
     storage: DefaultOMMStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
