@@ -30,6 +30,7 @@ from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchan
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
+from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.storage import interfaces as iface
 from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
@@ -90,6 +91,10 @@ class CliState(collab_config.CollaborationConfigStoreBase):
     @property
     def index_dir(self) -> pathlib.Path:
         return self._dir / "index/"
+
+    @property
+    def history_file(self) -> pathlib.Path:
+        return self._dir / "history.json"
 
     @property
     def config_file(self) -> pathlib.Path:
@@ -229,6 +234,9 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self.index = CliIndexStore(cli_state.index_dir)
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
+        self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
+            cli_state.history_file, 1024
+        )
 
     def _create_or_update_signal_type_override(
         self, signal_type: str, enabled_ratio: float
