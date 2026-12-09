@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Self
+from typing import List, Self, Sequence
 from uuid import uuid4
 
 from dacite import DaciteError
@@ -55,16 +55,27 @@ class FileHistoryStore(QueryHistoryStore):
         return self._read()[::-1][:last_n] if last_n else []
 
     def append(self, record: HistoryRecord) -> str:
-        records = self._read()
-        record = replace(
-            record,
-            id=str(uuid4()),
-            sources=tuple(
-                replace(source, reference="stdin") if source.kind == "stdin" else source
-                for source in record.sources
-            ),
-        )
-        records.append(record)
+        return self.append_many([record])[0]
+
+    def append_many(self, records: Sequence[HistoryRecord]) -> List[str]:
+        if not records:
+            return []
+        saved = [
+            replace(
+                record,
+                id=str(uuid4()),
+                sources=tuple(
+                    (
+                        replace(source, reference="stdin")
+                        if source.kind == "stdin"
+                        else source
+                    )
+                    for source in record.sources
+                ),
+            )
+            for record in records
+        ]
+        retained = (self._read() + saved)[-self._limit :]
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Close the temporary file before replacement so this also works on Windows.
         file = NamedTemporaryFile(
@@ -73,11 +84,11 @@ class FileHistoryStore(QueryHistoryStore):
         tmp = Path(file.name)
         try:
             with file:
-                dataclass_json.dataclass_dump(file, _History(records[-self._limit :]))
+                dataclass_json.dataclass_dump(file, _History(retained))
             tmp.replace(self._path)
         finally:
             tmp.unlink(missing_ok=True)
-        return record.id
+        return [record.id for record in saved]
 
     def get(self, id: str) -> HistoryRecord | None:
         return next((record for record in self._read() if record.id == id), None)

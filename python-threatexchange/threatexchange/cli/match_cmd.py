@@ -7,10 +7,8 @@ Match command for parsing simple data sources against the dataset.
 
 from dataclasses import dataclass, field
 import argparse
-import json
 import logging
 import pathlib
-import re
 import typing as t
 import tempfile
 
@@ -75,10 +73,10 @@ class MatchCommand(command_base.Command):
     ```
 
     # Output
-    Match history saves source references and recognized hashes, not raw
-    text or signal values that can include source text. The match ID is
-    printed to stderr before results. Standard output contains only the
-    existing match rows, in this format:
+    Match history records one ID per input source, or per hash row when
+    reading precomputed hashes from stdin. It saves source references and
+    hashes declared safe by their signal types, not raw input. IDs go to
+    stderr before the existing match rows on stdout:
 
     <signal type> - (<Collab Name>) <opinion category> <label1>,<label2>,...
 
@@ -230,11 +228,16 @@ class MatchCommand(command_base.Command):
                 continue
             indices[s_type] = index
 
-        if not indices and not hash_types_by_name:
+        can_match_hashes = bool(indices or hash_types_by_name)
+        if not can_match_hashes and not (
+            self.as_hashes
+            and signal_types
+            and any(source.kind == "stdin" for source in self.files)
+        ):
             self.stderr("No data to match against")
             return
 
-        sources: list[SourceHashes] = []
+        records: list[HistoryRecord] = []
         rows: list[str] = []
         try:
             for source in self.files:
@@ -243,13 +246,23 @@ class MatchCommand(command_base.Command):
                     t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]
                 ]
                 if self.as_hashes:
-                    results = _match_hashes(
+                    if not can_match_hashes and source.kind != "stdin":
+                        continue
+                    results, parsed_hashes = _match_hashes(
                         source.path,
                         indices,
                         hash_types_by_name,
-                        hashes,
                         strip_prefix=self.only_signal is not None,
                     )
+                    if source.kind == "stdin":
+                        records.extend(
+                            _history_record(source, () if hash is None else (hash,))
+                            for hash in parsed_hashes
+                        )
+                    else:
+                        hashes.extend(
+                            hash for hash in parsed_hashes if hash is not None
+                        )
                 else:
                     results = (
                         (s_type, result)
@@ -274,16 +287,17 @@ class MatchCommand(command_base.Command):
                         rows.append(
                             f"{s_type.get_name()} {distance_str} ({collab}) {str(fetched_data)}"
                         )
-                sources.append(
-                    SourceHashes(source.kind, source.reference, tuple(hashes))
-                )
+                if not self.as_hashes or source.kind != "stdin":
+                    records.append(_history_record(source, tuple(hashes)))
 
-            try:
-                match_id = settings.query_history.append(HistoryRecord(tuple(sources)))
-            except (OSError, ValueError):
-                self.stderr("Unable to save match history")
-            else:
-                self.stderr(f"Match ID: {match_id}", flush=True)
+            if records:
+                try:
+                    match_ids = settings.query_history.append_many(records)
+                except (OSError, ValueError):
+                    self.stderr("Unable to save match history")
+                else:
+                    for match_id in match_ids:
+                        self.stderr(f"Match ID: {match_id}", flush=True)
         finally:
             # An invalid later input must not hide results from earlier inputs.
             for row in rows:
@@ -293,44 +307,10 @@ class MatchCommand(command_base.Command):
             self.stderr("No data to match against")
 
 
-_HISTORY_HASH_FORMATS = {
-    "pdq": re.compile(r"[0-9a-f]{64}"),
-    "text_tlsh": re.compile(r"T1[0-9A-F]{70}"),
-    "url_md5": re.compile(r"[0-9a-fA-F]{32}"),
-    "video_md5": re.compile(r"[0-9a-f]{32}"),
-    "video_sha256": re.compile(r"[0-9a-f]{64}"),
-}
-_VPDQ_HISTORY_FEATURE = re.compile(
-    r"[0-9a-fA-F]{64},[0-9]{1,3},[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-)
-
-
-def _capture_hash(
-    hashes: list[TypedHash], s_type: t.Type[SignalType], value: str
-) -> None:
-    """
-    Record only recognized digest formats, without changing index inputs.
-
-    A FileHasher result can contain extracted text (for example, PDQ OCR),
-    and --hashes can accept arbitrary text for some signal types. Neither
-    should be written to history as a digest.
-    """
-    name = s_type.get_name()
-    if name == "vpdq":
-        try:
-            features = json.loads(value)
-        except (ValueError, RecursionError):
-            return
-        if not isinstance(features, list) or not all(
-            isinstance(feature, str) and _VPDQ_HISTORY_FEATURE.fullmatch(feature)
-            for feature in features
-        ):
-            return
-    else:
-        pattern = _HISTORY_HASH_FORMATS.get(name)
-        if pattern is None or not pattern.fullmatch(value):
-            return
-    hashes.append(TypedHash(name, value))
+def _history_record(
+    source: FlexFileInput, hashes: tuple[TypedHash, ...]
+) -> HistoryRecord:
+    return HistoryRecord((SourceHashes(source.kind, source.reference, hashes),))
 
 
 def _match_file(
@@ -341,7 +321,6 @@ def _match_file(
     rotations: bool = False,
 ) -> t.Sequence[_IndexMatchWithRotation]:
     if issubclass(s_type, MatchesStr):
-        # The index input is the original content, not a hash.
         matches = index.query(path.read_text())
         return [_IndexMatchWithRotation(match=match) for match in matches]
 
@@ -352,7 +331,8 @@ def _match_file(
         if not hash:
             # e.g. a photo below the PDQ quality threshold has no hash to match
             return []
-        _capture_hash(hashes, s_type, hash)
+        if s_type.supports_query_history():
+            hashes.append(TypedHash(s_type.get_name(), hash))
         matches = index.query(hash)
         return [_IndexMatchWithRotation(match=match) for match in matches]
 
@@ -374,7 +354,8 @@ def _match_file(
             hash = s_type.hash_from_file(temp_file_path)
             if not hash:
                 continue
-            _capture_hash(hashes, s_type, hash)
+            if s_type.supports_query_history():
+                hashes.append(TypedHash(s_type.get_name(), hash))
             matches = index.query(hash)
 
         # Add rotation information if any matches were found
@@ -410,17 +391,21 @@ def _match_hashes(
     path: pathlib.Path,
     indices: t.Mapping[t.Type[SignalType], SignalTypeIndex],
     hash_types_by_name: t.Mapping[str, t.Type[SignalType]],
-    hashes: list[TypedHash],
     *,
     strip_prefix: bool,
-) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+) -> tuple[
+    list[tuple[type[SignalType], _IndexMatchWithRotation]], list[TypedHash | None]
+]:
     """
     Route ordinary hash rows in input order, or use the sole candidate type.
 
     Known types without an index are skipped, not reinterpreted as another type.
-    Collect results before printing so a bad row does not partially print a file.
+    Return one history slot per nonblank row; an unsaved value occupies a slot
+    so stdin can still get an ID for the row. Collect results before printing
+    so a bad row does not partially print a file.
     """
     ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
+    parsed_hashes: list[TypedHash | None] = []
     for line_number, line in enumerate(path.read_text().splitlines(), 1):
         hash = line.strip()
         if not hash:
@@ -442,12 +427,16 @@ def _match_hashes(
                 )
             s_type = hash_types_by_name[parts[0]]
             hash = parts[1]
-        else:
+        elif indices:
             (s_type,) = indices
             if strip_prefix:
                 hash = _strip_signal_type_prefix(hash, s_type)
+        else:
+            parsed_hashes.append(None)
+            continue
         index = indices.get(s_type)
         if index is None:
+            parsed_hashes.append(None)
             continue
         try:
             hash = s_type.validate_signal_str(hash)
@@ -460,7 +449,12 @@ def _match_hashes(
                 f"{hash_repr} from {path} is not a valid hash for {s_type.get_name()}",
                 2,
             )
-        _capture_hash(hashes, s_type, hash)
+        parsed_hashes.append(
+            TypedHash(s_type.get_name(), hash)
+            if issubclass(s_type, FileHasher)
+            and s_type.supports_query_history(precomputed=True)
+            else None
+        )
         matches = index.query(hash)
         ret.extend((s_type, _IndexMatchWithRotation(match=match)) for match in matches)
-    return ret
+    return ret, parsed_hashes

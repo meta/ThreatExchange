@@ -47,6 +47,8 @@ class VPDQSignal(signal_base.SimpleSignalType, signal_base.FileHasher):
     Read about VPDQ at https://github.com/meta/ThreatExchange/tree/main/vpdq
     """
 
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
+
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
         return [VideoContent]

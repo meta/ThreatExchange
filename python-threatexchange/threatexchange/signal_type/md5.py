@@ -37,6 +37,8 @@ class VideoMD5Signal(
     """
 
     INDICATOR_TYPE = {"HASH_VIDEO_MD5": None, "HASH_MD5": "media_type_video"}
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
+    PRECOMPUTED_HASHES_SAFE_FOR_HISTORY = True
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

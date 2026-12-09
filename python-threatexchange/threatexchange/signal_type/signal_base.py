@@ -141,6 +141,22 @@ class FileHasher(abc.ABC):
 
     __slots__ = ()
 
+    # Each concrete signal type must opt in: subclasses can change what they
+    # hash or validate. Precomputed values require a validator that rejects
+    # non-hash input, and neither path may include raw or extracted content.
+    GENERATED_HASHES_SAFE_FOR_HISTORY: t.ClassVar[bool] = False
+    PRECOMPUTED_HASHES_SAFE_FOR_HISTORY: t.ClassVar[bool] = False
+
+    @classmethod
+    def supports_query_history(cls, *, precomputed: bool = False) -> bool:
+        """Check the concrete type's declaration, not an inherited opt-in."""
+        flag = (
+            "PRECOMPUTED_HASHES_SAFE_FOR_HISTORY"
+            if precomputed
+            else "GENERATED_HASHES_SAFE_FOR_HISTORY"
+        )
+        return vars(cls).get(flag) is True
+
     @classmethod
     @abc.abstractmethod
     def compare_hash(cls, hash1: str, hash2: str) -> SignalComparisonResult:

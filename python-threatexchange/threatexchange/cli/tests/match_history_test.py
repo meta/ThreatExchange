@@ -11,7 +11,6 @@ from unittest.mock import Mock
 import pytest
 
 from threatexchange.cli.history_store import FileHistoryStore
-from threatexchange.cli.match_cmd import _capture_hash
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.content_type.content_base import RotationType
 from threatexchange.content_type.photo import PhotoContent
@@ -25,17 +24,24 @@ from threatexchange.signal_type.url_md5 import UrlMD5Signal
 from threatexchange.storage.interfaces import HistoryRecord, SourceHashes, TypedHash
 
 
-def _read_saved_match(
+def _read_saved_matches(
     cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
-) -> HistoryRecord:
+) -> list[HistoryRecord]:
     id_lines = [
         line.removeprefix("Match ID: ")
         for line in capsys.readouterr().err.splitlines()
         if line.startswith("Match ID: ")
     ]
-    assert len(id_lines) == 1
-    record = FileHistoryStore.init(10, state_dir=cli._state_dir).get(id_lines[0])
-    assert record is not None
+    store = FileHistoryStore.init(10, state_dir=cli._state_dir)
+    records = list(reversed(store.list(len(id_lines))))
+    assert [record.id for record in records] == id_lines
+    return records
+
+
+def _read_saved_match(
+    cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
+) -> HistoryRecord:
+    (record,) = _read_saved_matches(cli, capsys)
     return record
 
 
@@ -62,7 +68,7 @@ def test_match_saves_hashes_by_source_in_invocation_order(
         "video_md5 - (Sample Signals) INVESTIGATION_SEED",
         "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
     ]
-    record = _read_saved_match(te_cli, capsys)
+    records = _read_saved_matches(te_cli, capsys)
 
     def hashes(data: bytes) -> tuple[TypedHash, ...]:
         return (
@@ -70,12 +76,46 @@ def test_match_saves_hashes_by_source_in_invocation_order(
             TypedHash("video_sha256", hashlib.sha256(data).hexdigest()),
         )
 
-    assert record.sources == (
-        SourceHashes("file", file_arg, hashes(b"")),
-        SourceHashes("url", url_arg, hashes(downloaded)),
-        SourceHashes("stdin", "stdin", hashes(stdin)),
+    assert [record.sources for record in records] == [
+        (SourceHashes("file", file_arg, hashes(b"")),),
+        (SourceHashes("url", url_arg, hashes(downloaded)),),
+        (SourceHashes("stdin", "stdin", hashes(stdin)),),
+    ]
+
+
+def test_five_files_return_five_ids_and_one_snapshot_write(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    files = [tmp_path / f"sample-{index}.bin" for index in range(5)]
+    for path in files:
+        path.write_bytes(b"")
+    from threatexchange.utils import dataclass_json
+
+    dump = Mock(wraps=dataclass_json.dataclass_dump)
+    te_cli.cli_call("tx", "fetch")
+    monkeypatch.setattr(dataclass_json, "dataclass_dump", dump)
+    output = te_cli.cli_call("match", "video", *(str(path) for path in files))
+    assert (
+        output.splitlines()
+        == [
+            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+        ]
+        * 5
     )
-    assert FileHistoryStore.init(10, state_dir=tmp_path).list(10) == [record]
+    records = _read_saved_matches(te_cli, capsys)
+    expected = (
+        TypedHash("video_md5", hashlib.md5(b"").hexdigest()),
+        TypedHash("video_sha256", hashlib.sha256(b"").hexdigest()),
+    )
+    assert [record.sources for record in records] == [
+        (SourceHashes("file", str(path), expected),) for path in files
+    ]
+    assert len({record.id for record in records}) == 5
+    dump.assert_called_once()
 
 
 def test_precomputed_inline_hashes_keep_row_order_and_duplicates(
@@ -120,24 +160,28 @@ def test_piped_stdin_prints_id_before_result_rows(
 ) -> None:
     monkeypatch.setenv("TX_STATEDIR", str(tmp_path))
     md5 = VideoMD5Signal.get_examples()[0]
+    sha256 = VideoSHA256Signal.get_examples()[0]
+    hashes = [TypedHash("video_md5", md5), TypedHash("video_sha256", sha256)] * 5
     result = subprocess.run(
         [sys.executable, "-m", "threatexchange.cli.main", "match", "-H", "video", "-"],
-        input=f"video_md5 {md5}\n",
+        input="\n\n".join(f"{hash.signal_type} {hash.value}" for hash in hashes),
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         check=True,
         timeout=20,
     )
-    id_line, only_row = result.stdout.splitlines()[-2:]
-    assert id_line.startswith("Match ID: ")
-    assert only_row == "video_md5 - (Sample Signals) INVESTIGATION_SEED"
+    *id_lines, md5_row, sha256_row = result.stdout.splitlines()[-12:]
+    assert all(line.startswith("Match ID: ") for line in id_lines)
+    assert len(set(id_lines)) == len(hashes)
+    assert md5_row == "video_md5 - (Sample Signals) INVESTIGATION_SEED"
+    assert sha256_row == "video_sha256 - (Sample Signals) INVESTIGATION_SEED"
     store = FileHistoryStore.init(10, state_dir=tmp_path)
-    assert store.list(10) == [
+    assert store.list(10)[::-1] == [
         HistoryRecord(
-            (SourceHashes("stdin", "stdin", (TypedHash("video_md5", md5),)),),
-            id_line.removeprefix("Match ID: "),
+            (SourceHashes("stdin", "stdin", (hash,)),), line.removeprefix("Match ID: ")
         )
+        for hash, line in zip(hashes, id_lines, strict=True)
     ]
 
 
@@ -167,16 +211,99 @@ def test_generated_rotation_hashes_are_saved_even_without_hits(
     )
 
 
-def test_vpdq_capture_accepts_scientific_notation_without_native_dependency(
+def test_extension_uses_validated_hash_without_reparsing(
+    te_cli: ThreatExchangeCLIE2eHelper,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(PdqSignal, "get_name", lambda: "vpdq")
-    digest = "a" * 64
-    value = json.dumps([f"{digest},100,{1200.0:.3}", f"{digest},99,0.125"])
-    hashes: list[TypedHash] = []
-    _capture_hash(hashes, PdqSignal, value)
-    _capture_hash(hashes, PdqSignal, json.dumps([f"{digest},100,raw source text"]))
-    assert hashes == [TypedHash("vpdq", value)]
+    pytest.importorskip("tlsh")
+    from threatexchange.extensions.tlsh.text_tlsh import TextTLSHSignal
+
+    value = next(hash for hash in TextTLSHSignal.get_examples() if hash)
+    monkeypatch.setattr(TextTLSHSignal, "get_index_cls", lambda: TrivialSignalTypeIndex)
+    te_cli.cli_call(
+        "tx", "config", "extensions", "add", "threatexchange.extensions.tlsh"
+    )
+    te_cli.cli_call("tx", "fetch")
+    validate = Mock(wraps=TextTLSHSignal.validate_signal_str)
+    monkeypatch.setattr(TextTLSHSignal, "validate_signal_str", validate)
+    output = te_cli.cli_call("match", "-H", "text", "--", value)
+    assert output.startswith("text_tlsh ")
+    validate.assert_called_once_with(value)
+    assert _read_saved_match(te_cli, capsys).sources == (
+        SourceHashes("inline", "inline", (TypedHash("text_tlsh", value),)),
+    )
+
+
+def test_extension_subclass_must_declare_its_own_history_opt_in(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from threatexchange.cli import main
+
+    raw_text = "synthetic raw input"
+
+    class CustomVideoSignal(VideoMD5Signal):
+        @classmethod
+        def hash_from_file(cls, path: Path) -> str:
+            return path.read_text()
+
+        @classmethod
+        def validate_signal_str(cls, signal_str: str) -> str:
+            return signal_str
+
+    monkeypatch.setattr(
+        main, "_DEFAULT_SIGNAL_TYPES", [*main._DEFAULT_SIGNAL_TYPES, CustomVideoSignal]
+    )
+    path = tmp_path / "sample.txt"
+    path.write_text(raw_text)
+    options = ("-S", CustomVideoSignal.get_name(), "video")
+    assert not te_cli.cli_call("match", *options, str(path))
+    assert _read_saved_match(te_cli, capsys).sources == (
+        SourceHashes("file", str(path), ()),
+    )
+    assert not te_cli.cli_call("match", "-H", *options, "--", raw_text)
+    assert _read_saved_match(te_cli, capsys).sources == (
+        SourceHashes("inline", "inline", ()),
+    )
+
+
+def test_stdin_rows_without_an_index_still_get_ids(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    te_cli.cli_call("tx", "fetch")
+    te_cli.cli_call("tx", "dataset", "rebuild-indices", "--clear", "-s", "video_sha256")
+    md5 = VideoMD5Signal.get_examples()[0]
+    rows = f"video_sha256 not-used\nvideo_md5 {md5}\n".encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(rows)))
+    output = te_cli.cli_call("match", "-H", "video", "-")
+    assert output == "video_md5 - (Sample Signals) INVESTIGATION_SEED\n"
+    records = _read_saved_matches(te_cli, capsys)
+    assert [record.sources for record in records] == [
+        (SourceHashes("stdin", "stdin", ()),),
+        (SourceHashes("stdin", "stdin", (TypedHash("video_md5", md5),)),),
+    ]
+
+    sha256 = VideoSHA256Signal.get_examples()[0]
+    selected_rows = f"{sha256}\n\nvideo_sha256 {sha256}\n".encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(selected_rows)))
+    assert te_cli.cli_call("match", "-H", "-S", "video_sha256", "video", "-") == ""
+    captured = capsys.readouterr().err.splitlines()
+    assert "No data to match against" in captured
+    new_ids = [
+        line.removeprefix("Match ID: ")
+        for line in captured
+        if line.startswith("Match ID: ")
+    ]
+    assert len(set(new_ids)) == 2
+    store = FileHistoryStore.init(10, state_dir=te_cli._state_dir)
+    assert store.list(2)[::-1] == [
+        HistoryRecord((SourceHashes("stdin", "stdin", ()),), id) for id in new_ids
+    ]
 
 
 def test_history_write_failure_does_not_hide_results(
@@ -202,7 +329,7 @@ def test_permissive_precomputed_parser_does_not_save_raw_text(
     output = te_cli.cli_call("match", "-H", "url", "--", rows)
     assert output == "url_md5 - (Sample Signals) INVESTIGATION_SEED\n"
     assert _read_saved_match(te_cli, capsys).sources == (
-        SourceHashes("inline", "inline", (TypedHash("url_md5", hash_value),)),
+        SourceHashes("inline", "inline", ()),
     )
 
 

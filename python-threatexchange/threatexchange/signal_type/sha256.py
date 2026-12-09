@@ -34,6 +34,8 @@ class VideoSHA256Signal(
     """
 
     INDICATOR_TYPE = {"HASH_VIDEO_SHA256": None, "HASH_SHA256": "media_type_video"}
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
+    PRECOMPUTED_HASHES_SAFE_FOR_HISTORY = True
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

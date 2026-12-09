@@ -26,6 +26,8 @@ class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
     """
 
     INDICATOR_TYPE = "HASH_TEXT_TLSH"
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
+    PRECOMPUTED_HASHES_SAFE_FOR_HISTORY = True
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

@@ -47,6 +47,20 @@ def test_reads_do_not_create_history(
     assert not list(tmp_path.iterdir())
 
 
+def test_batch_returns_ids_in_input_order_and_preserves_retention(
+    tmp_path: Path,
+) -> None:
+    store = FileHistoryStore.init(2, state_dir=tmp_path)
+    assert store.append_many([]) == []
+    assert not list(tmp_path.iterdir())
+
+    inputs = [HistoryRecord((SourceHashes("file", f"{i}.jpg", ()),)) for i in range(3)]
+    ids = store.append_many(inputs)
+    assert len(set(ids)) == 3
+    assert store.list(3) == [HistoryRecord(inputs[i].sources, ids[i]) for i in (2, 1)]
+    assert store.get(ids[0]) is None
+
+
 def test_bounds(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="positive"):
         FileHistoryStore.init(0, state_dir=tmp_path)

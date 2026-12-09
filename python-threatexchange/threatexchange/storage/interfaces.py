@@ -587,7 +587,8 @@ class HistoryRecord:
 
 class QueryHistoryStore(abc.ABC):
     """
-    Storage for typed hashes grouped by input within each CLI invocation.
+    Storage for typed hashes grouped by source. Records may contain multiple
+    sources, but the CLI writes one record per match input.
 
     Query history is separate from IUnifiedStore.
     """
@@ -603,7 +604,11 @@ class QueryHistoryStore(abc.ABC):
 
     @abc.abstractmethod
     def append(self, record: HistoryRecord) -> str:
-        """Save the invocation with a fresh opaque ID and return that ID."""
+        """Save the record with a fresh opaque ID and return that ID."""
+
+    def append_many(self, records: t.Sequence[HistoryRecord]) -> t.List[str]:
+        """Save records and return their IDs in input order."""
+        return [self.append(record) for record in records]
 
     @abc.abstractmethod
     def get(self, id: str) -> HistoryRecord | None:

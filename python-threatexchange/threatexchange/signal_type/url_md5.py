@@ -29,6 +29,7 @@ class UrlMD5Signal(
     """
 
     INDICATOR_TYPE = "HASH_URL_MD5"
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

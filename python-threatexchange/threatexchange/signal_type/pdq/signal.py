@@ -74,6 +74,8 @@ class PdqSignal(
         return self.hex()
 
     INDICATOR_TYPE = "HASH_PDQ"
+    GENERATED_HASHES_SAFE_FOR_HISTORY = True
+    PRECOMPUTED_HASHES_SAFE_FOR_HISTORY = True
 
     # This may need to be updated (TODO make more configurable)
     # Images with less than quality 50 are too unreliable to match on
