@@ -11,12 +11,19 @@ import logging
 import pathlib
 import typing as t
 import tempfile
+from datetime import datetime
+import textwrap
 
 from threatexchange import common
+from threatexchange.cli import command_base
+from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import FlexFilesInputAction
+from threatexchange.cli.helpers import FlexInputAction
+from threatexchange.content_type.content_base import ContentType, RotationType
+from threatexchange.content_type.photo import PhotoContent
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
-
+from threatexchange.signal_type.signal_base import BytesHasher, SignalType, MatchesStr, TextHasher, FileHasher
 from threatexchange.signal_type.index import (
     IndexMatch,
     SignalTypeIndex,
@@ -24,14 +31,7 @@ from threatexchange.signal_type.index import (
     SignalSimilarityInfo,
     T,
 )
-from threatexchange.cli.exceptions import CommandError
-from threatexchange.signal_type.signal_base import BytesHasher, SignalType
-from threatexchange.cli.cli_config import CLISettings
-from threatexchange.content_type.content_base import ContentType, RotationType
-from threatexchange.content_type.photo import PhotoContent
-
-from threatexchange.signal_type.signal_base import MatchesStr, TextHasher, FileHasher
-from threatexchange.cli import command_base
+from threatexchange.storage.interfaces import SignalQueryHistoryRecord, ISignalQueryHistoryStore
 
 TMatcher = t.Callable[[pathlib.Path], t.List[IndexMatch]]
 
@@ -129,7 +129,7 @@ class MatchCommand(command_base.Command):
         ap.add_argument(
             "files",
             nargs=argparse.REMAINDER,
-            action=FlexFilesInputAction,
+            action=FlexInputAction,
             help="list of files or -- to interpret remainder as a string",
         )
 
@@ -162,7 +162,7 @@ class MatchCommand(command_base.Command):
         content_type: t.Type[ContentType],
         only_signal: t.Optional[t.Type[SignalType]],
         hashes: bool,
-        files: t.List[pathlib.Path],
+        files: list[tuple[pathlib.Path, SignalQueryHistoryRecord]],
         show_false_positives: bool,
         hide_disputed: bool,
         all: bool,
@@ -192,8 +192,10 @@ class MatchCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         if not settings.index.list():
             if not settings.in_demo_mode:
-                raise CommandError("No indices available. Do you need to fetch?")
-            self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
+                raise CommandError(
+                    "No indices available. Do you need to fetch?")
+            self.stderr(
+                "You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
 
         signal_types = settings.get_signal_types_for_content(self.content_type)
@@ -227,39 +229,44 @@ class MatchCommand(command_base.Command):
         if not indices and not hash_types_by_name:
             self.stderr("No data to match against")
             return
+        with settings.history as history:
+            for path, hist_record in self.files:
+                results: t.Iterable[t.Tuple[t.Type[SignalType],
+                                            _IndexMatchWithRotation]]
 
-        for path in self.files:
-            results: t.Iterable[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]
-            if self.as_hashes:
-                results = _match_hashes(
-                    path,
-                    indices,
-                    hash_types_by_name,
-                    strip_prefix=self.only_signal is not None,
-                )
-            else:
-                results = (
-                    (s_type, result)
-                    for s_type, index in indices.items()
-                    for result in _match_file(
-                        path, s_type, index, rotations=self.rotations
+                if self.as_hashes:
+                    results = _match_hashes(
+                        path,
+                        indices,
+                        hash_types_by_name,
+                        strip_prefix=self.only_signal is not None,
                     )
-                )
+                else:
+                    self.stderr(f"m{hist_record.id}")
+                    results = [
+                        (s_type, result)
+                        for s_type, index in indices.items()
+                        for result in _match_file(
+                            path, s_type, index, hist_record, rotations=self.rotations
+                        )
+                    ]
+                    history.append(hist_record)
 
-            seen = set()  # TODO - maybe take the highest certainty?
-            for s_type, r in results:
-                metadatas: t.List[t.Tuple[str, FetchedSignalMetadata]] = (
-                    r.match.metadata
-                )
-                distance_str = str(r)
+                seen = set()  # TODO - maybe take the highest certainty?
+                for s_type, r in results:
+                    metadatas: t.List[t.Tuple[str, FetchedSignalMetadata]] = (
+                        r.match.metadata
+                    )
+                    distance_str = str(r)
 
-                for collab, fetched_data in metadatas:
-                    key = (s_type, collab)
-                    if not self.all and key in seen:
-                        continue
-                    seen.add(key)
+                    for collab, fetched_data in metadatas:
+                        key = (s_type, collab)
+                        if not self.all and key in seen:
+                            continue
+                        seen.add(key)
 
-                    print(s_type.get_name(), distance_str, f"({collab})", fetched_data)
+                        print(s_type.get_name(), distance_str,
+                              f"({collab})", fetched_data)
 
         if not indices:
             self.stderr("No data to match against")
@@ -269,6 +276,7 @@ def _match_file(
     path: pathlib.Path,
     s_type: t.Type[SignalType],
     index: SignalTypeIndex,
+    hist_record: SignalQueryHistoryRecord,
     rotations: bool = False,
 ) -> t.Sequence[_IndexMatchWithRotation]:
     if issubclass(s_type, MatchesStr):
@@ -283,6 +291,7 @@ def _match_file(
             # e.g. a photo below the PDQ quality threshold has no hash to match
             return []
         matches = index.query(hash)
+        hist_record.signal_type_name_to_signal[s_type.get_name()] = hash
         return [_IndexMatchWithRotation(match=match) for match in matches]
 
     # Handle rotations for photos
@@ -309,7 +318,8 @@ def _match_file(
         matches_with_rotations = []
         for match in matches:
             matches_with_rotations.append(
-                _IndexMatchWithRotation(match=match, rotation_type=rotation_type)
+                _IndexMatchWithRotation(
+                    match=match, rotation_type=rotation_type)
             )
 
         all_matches.extend(matches_with_rotations)
@@ -379,7 +389,8 @@ def _match_hashes(
         try:
             hash = s_type.validate_signal_str(hash)
         except Exception:
-            logging.exception("%s failed verification on %s", s_type.get_name(), hash)
+            logging.exception("%s failed verification on %s",
+                              s_type.get_name(), hash)
             hash_repr = repr(hash)
             if len(hash_repr) > 50:
                 hash_repr = hash_repr[:47] + "..."
@@ -388,5 +399,6 @@ def _match_hashes(
                 2,
             )
         matches = index.query(hash)
-        ret.extend((s_type, _IndexMatchWithRotation(match=match)) for match in matches)
+        ret.extend((s_type, _IndexMatchWithRotation(match=match))
+                   for match in matches)
     return ret
