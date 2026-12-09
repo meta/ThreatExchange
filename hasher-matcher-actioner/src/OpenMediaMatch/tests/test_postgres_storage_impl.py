@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass, field
 import typing as t
+import warnings
 
 import pytest
 from flask import Flask
 from sqlalchemy import select
+from sqlalchemy.exc import SADeprecationWarning
 
 from OpenMediaMatch.tests.utils import app
 from OpenMediaMatch.persistence import get_storage
@@ -266,7 +268,10 @@ def test_bank_yield_content_items(storage: DefaultOMMStore) -> None:
         for i in range(3)
     ]
 
-    items = list(storage.bank_yield_content(VideoMD5Signal))
+    with warnings.catch_warnings():
+        # Row._tuple() warns once per row on SQLAlchemy 2.1
+        warnings.simplefilter("error", SADeprecationWarning)
+        items = list(storage.bank_yield_content(VideoMD5Signal))
     assert [(i.bank_content_id, i.signal_val) for i in items] == [
         (content_id, f"{n:032x}") for n, content_id in enumerate(content_ids)
     ]
