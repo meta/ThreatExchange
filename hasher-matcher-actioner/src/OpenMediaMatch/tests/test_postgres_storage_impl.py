@@ -5,7 +5,7 @@ import typing as t
 
 import pytest
 from flask import Flask
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from OpenMediaMatch.tests.utils import app
 from OpenMediaMatch.persistence import get_storage
@@ -252,6 +252,32 @@ def test_bank_remove_content_scoped_to_bank(storage: DefaultOMMStore):
 
     assert storage.bank_remove_content("BANK_A", content_id) == 1
     assert storage.bank_content_get([content_id]) == []
+
+
+def test_bank_content_get_one_query_for_many_banks(storage: DefaultOMMStore) -> None:
+    content_ids = {}
+    for i, name in enumerate(("BANK_X", "BANK_Y", "BANK_Z")):
+        storage.bank_update(BankConfig(name, matching_enabled_ratio=1.0), create=True)
+        content_ids[name] = storage.bank_add_content(
+            name, {VideoMD5Signal: f"{i:032x}"}
+        )
+
+    statements: list[str] = []
+
+    def count(conn, cursor, statement, *args) -> None:
+        statements.append(statement)
+
+    read_engine = database.db.engines["read"]
+    event.listen(read_engine, "before_cursor_execute", count)
+    try:
+        contents = storage.bank_content_get(list(content_ids.values()))
+    finally:
+        event.remove(read_engine, "before_cursor_execute", count)
+
+    assert {c.id: c.bank.name for c in contents} == {
+        cid: name for name, cid in content_ids.items()
+    }
+    assert len(statements) == 1
 
 
 def test_exchange_sync_removals_keep_other_content(
