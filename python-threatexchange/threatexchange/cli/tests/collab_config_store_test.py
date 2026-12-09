@@ -21,15 +21,40 @@ def test_cli_state_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) 
         "fixture", StaticSampleSignalExchangeAPI.get_name(), True
     )
 
-    state.update_collab(collab)
+    state.exchange_update(collab, create=True)
 
     path = state.path_for_collab_config(collab)
     assert list(state.collab_dir.iterdir()) == [path]
-    assert state.get_collab(collab.name) == collab
+    assert state.exchange_get(collab.name) == collab
+    with pytest.raises(ValueError, match="already exists"):
+        state.exchange_update(collab, create=True)
+
+    updated = replace(collab, enabled=False)
+    state.exchange_update(updated)
+    reloaded = CustomPathState([StaticSampleSignalExchangeAPI], tmp_path)
+    assert reloaded.exchanges_get() == {collab.name: updated}
+
+    state.exchange_delete(collab.name)
+    assert state.exchange_get(collab.name) is None
+    assert not path.exists()
+    state.exchange_delete(collab.name)
+    with pytest.raises(ValueError, match="does not exist"):
+        state.exchange_update(collab)
+
+
+def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
+    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    collab = CollaborationConfigBase(
+        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+    assert state.exchange_get(collab.name) is None
+    state.update_collab(collab)
+    with pytest.raises(ValueError, match="already exists"):
+        state.exchange_update(replace(collab, enabled=False), create=True)
+    assert state.exchange_get(collab.name) == collab
 
     state.delete_collab(collab)
-
-    assert not path.exists()
+    assert state.exchange_get(collab.name) is None
 
 
 @pytest.mark.parametrize("copy_state", [False, True])

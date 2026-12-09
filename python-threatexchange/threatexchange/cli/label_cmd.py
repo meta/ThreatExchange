@@ -125,7 +125,7 @@ class LabelCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         self.stderr("This command is not implemented yet, and most actions won't work")
 
-        api = settings.apis.get_instance_for_collab(self.collab)
+        api = settings.exchanges.exchange_get_client(self.collab)
         # signal_types = self.only_signals or settings.get_signal_types_for_content(
         #     self.content_type
         # )
@@ -146,7 +146,7 @@ class LabelCommand(command_base.Command):
 
 
 def _collab_type(name: str, settings: CLISettings) -> CollaborationConfigBase:
-    ret = settings.get_collab(name)
+    ret = settings.exchanges.exchange_get(name)
     if ret is None:
         raise ArgumentTypeError(f"No such collab '{name}'!")
     return ret
