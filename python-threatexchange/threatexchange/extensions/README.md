@@ -51,16 +51,18 @@ Next, in a module (`__init__.py` is fine), you'll want to have a variable named 
 ```
 # maybe in __init__.py...
 
-from threatexchange.expansions.manifest import ThreatExchangeExtensionManifest
+from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
 
 from threatexchangecontributions.myproject.signals import FooSignal, BarSignal
 from threatexchangecontributions.myproject.contents import BazContent
 from threatexchangecontributions.myproject.apis import ZedAPI
+from threatexchangecontributions.myproject.classifiers import MyClassifier
 
 TX_MANIFEST = ThreatExchangeExtensionManifest(
     signal_types=(FooSignal, BarSignal),
     content_types=(BazContent,),
-    apis=(ZedAPI,)
+    apis=(ZedAPI,),
+    classifiers=(MyClassifier,),
 )
 ```
 
