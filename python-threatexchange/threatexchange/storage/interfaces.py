@@ -569,10 +569,13 @@ class TypedHash:
     value: str
 
 
+HistorySourceKind = t.Literal["file", "url", "stdin", "inline"]
+
+
 @dataclass(frozen=True)
 class SourceHashes:
-    kind: t.Literal["file", "url", "stdin"]
-    reference: str  # The literal file or URL argument, or "stdin".
+    kind: HistorySourceKind
+    reference: str  # The literal file or URL argument, or a stdin/inline label.
     hashes: tuple[TypedHash, ...]
 
 

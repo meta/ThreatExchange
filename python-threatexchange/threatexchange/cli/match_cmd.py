@@ -7,14 +7,16 @@ Match command for parsing simple data sources against the dataset.
 
 from dataclasses import dataclass, field
 import argparse
+import json
 import logging
 import pathlib
+import re
 import typing as t
 import tempfile
 
 from threatexchange import common
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import FlexFilesInputAction
+from threatexchange.cli.helpers import FlexFileInput, FlexFilesWithSourceInputAction
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 
 from threatexchange.signal_type.index import (
@@ -32,6 +34,7 @@ from threatexchange.content_type.photo import PhotoContent
 
 from threatexchange.signal_type.signal_base import MatchesStr, TextHasher, FileHasher
 from threatexchange.cli import command_base
+from threatexchange.storage.interfaces import HistoryRecord, SourceHashes, TypedHash
 
 TMatcher = t.Callable[[pathlib.Path], t.List[IndexMatch]]
 
@@ -72,7 +75,10 @@ class MatchCommand(command_base.Command):
     ```
 
     # Output
-    The output of this command is in the following format:
+    Match history saves source references and recognized hashes, not raw
+    text or signal values that can include source text. The match ID is
+    printed to stderr before results. Standard output contains only the
+    existing match rows, in this format:
 
     <signal type> - (<Collab Name>) <opinion category> <label1>,<label2>,...
 
@@ -129,7 +135,7 @@ class MatchCommand(command_base.Command):
         ap.add_argument(
             "files",
             nargs=argparse.REMAINDER,
-            action=FlexFilesInputAction,
+            action=FlexFilesWithSourceInputAction,
             help="list of files or -- to interpret remainder as a string",
         )
 
@@ -162,7 +168,7 @@ class MatchCommand(command_base.Command):
         content_type: t.Type[ContentType],
         only_signal: t.Optional[t.Type[SignalType]],
         hashes: bool,
-        files: t.List[pathlib.Path],
+        files: list[FlexFileInput],
         show_false_positives: bool,
         hide_disputed: bool,
         all: bool,
@@ -228,50 +234,114 @@ class MatchCommand(command_base.Command):
             self.stderr("No data to match against")
             return
 
-        for path in self.files:
-            results: t.Iterable[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]
-            if self.as_hashes:
-                results = _match_hashes(
-                    path,
-                    indices,
-                    hash_types_by_name,
-                    strip_prefix=self.only_signal is not None,
-                )
-            else:
-                results = (
-                    (s_type, result)
-                    for s_type, index in indices.items()
-                    for result in _match_file(
-                        path, s_type, index, rotations=self.rotations
+        sources: list[SourceHashes] = []
+        rows: list[str] = []
+        try:
+            for source in self.files:
+                hashes: list[TypedHash] = []
+                results: t.Iterable[
+                    t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]
+                ]
+                if self.as_hashes:
+                    results = _match_hashes(
+                        source.path,
+                        indices,
+                        hash_types_by_name,
+                        hashes,
+                        strip_prefix=self.only_signal is not None,
                     )
+                else:
+                    results = (
+                        (s_type, result)
+                        for s_type, index in indices.items()
+                        for result in _match_file(
+                            source.path, s_type, index, hashes, rotations=self.rotations
+                        )
+                    )
+
+                seen = set()  # TODO - maybe take the highest certainty?
+                for s_type, r in results:
+                    metadatas: t.List[t.Tuple[str, FetchedSignalMetadata]] = (
+                        r.match.metadata
+                    )
+                    distance_str = str(r)
+
+                    for collab, fetched_data in metadatas:
+                        key = (s_type, collab)
+                        if not self.all and key in seen:
+                            continue
+                        seen.add(key)
+                        rows.append(
+                            f"{s_type.get_name()} {distance_str} ({collab}) {str(fetched_data)}"
+                        )
+                sources.append(
+                    SourceHashes(source.kind, source.reference, tuple(hashes))
                 )
 
-            seen = set()  # TODO - maybe take the highest certainty?
-            for s_type, r in results:
-                metadatas: t.List[t.Tuple[str, FetchedSignalMetadata]] = (
-                    r.match.metadata
-                )
-                distance_str = str(r)
-
-                for collab, fetched_data in metadatas:
-                    key = (s_type, collab)
-                    if not self.all and key in seen:
-                        continue
-                    seen.add(key)
-
-                    print(s_type.get_name(), distance_str, f"({collab})", fetched_data)
+            try:
+                match_id = settings.query_history.append(HistoryRecord(tuple(sources)))
+            except (OSError, ValueError):
+                self.stderr("Unable to save match history")
+            else:
+                self.stderr(f"Match ID: {match_id}", flush=True)
+        finally:
+            # An invalid later input must not hide results from earlier inputs.
+            for row in rows:
+                print(row)
 
         if not indices:
             self.stderr("No data to match against")
+
+
+_HISTORY_HASH_FORMATS = {
+    "pdq": re.compile(r"[0-9a-f]{64}"),
+    "text_tlsh": re.compile(r"T1[0-9A-F]{70}"),
+    "url_md5": re.compile(r"[0-9a-fA-F]{32}"),
+    "video_md5": re.compile(r"[0-9a-f]{32}"),
+    "video_sha256": re.compile(r"[0-9a-f]{64}"),
+}
+_VPDQ_HISTORY_FEATURE = re.compile(
+    r"[0-9a-fA-F]{64},[0-9]{1,3},[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+)
+
+
+def _capture_hash(
+    hashes: list[TypedHash], s_type: t.Type[SignalType], value: str
+) -> None:
+    """
+    Record only recognized digest formats, without changing index inputs.
+
+    A FileHasher result can contain extracted text (for example, PDQ OCR),
+    and --hashes can accept arbitrary text for some signal types. Neither
+    should be written to history as a digest.
+    """
+    name = s_type.get_name()
+    if name == "vpdq":
+        try:
+            features = json.loads(value)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(features, list) or not all(
+            isinstance(feature, str) and _VPDQ_HISTORY_FEATURE.fullmatch(feature)
+            for feature in features
+        ):
+            return
+    else:
+        pattern = _HISTORY_HASH_FORMATS.get(name)
+        if pattern is None or not pattern.fullmatch(value):
+            return
+    hashes.append(TypedHash(name, value))
 
 
 def _match_file(
     path: pathlib.Path,
     s_type: t.Type[SignalType],
     index: SignalTypeIndex,
+    hashes: list[TypedHash],
     rotations: bool = False,
 ) -> t.Sequence[_IndexMatchWithRotation]:
     if issubclass(s_type, MatchesStr):
+        # The index input is the original content, not a hash.
         matches = index.query(path.read_text())
         return [_IndexMatchWithRotation(match=match) for match in matches]
 
@@ -282,6 +352,7 @@ def _match_file(
         if not hash:
             # e.g. a photo below the PDQ quality threshold has no hash to match
             return []
+        _capture_hash(hashes, s_type, hash)
         matches = index.query(hash)
         return [_IndexMatchWithRotation(match=match) for match in matches]
 
@@ -303,6 +374,7 @@ def _match_file(
             hash = s_type.hash_from_file(temp_file_path)
             if not hash:
                 continue
+            _capture_hash(hashes, s_type, hash)
             matches = index.query(hash)
 
         # Add rotation information if any matches were found
@@ -338,6 +410,7 @@ def _match_hashes(
     path: pathlib.Path,
     indices: t.Mapping[t.Type[SignalType], SignalTypeIndex],
     hash_types_by_name: t.Mapping[str, t.Type[SignalType]],
+    hashes: list[TypedHash],
     *,
     strip_prefix: bool,
 ) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
@@ -387,6 +460,7 @@ def _match_hashes(
                 f"{hash_repr} from {path} is not a valid hash for {s_type.get_name()}",
                 2,
             )
+        _capture_hash(hashes, s_type, hash)
         matches = index.query(hash)
         ret.extend((s_type, _IndexMatchWithRotation(match=match)) for match in matches)
     return ret

@@ -1,6 +1,9 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+from __future__ import annotations
+
 import argparse
+from dataclasses import dataclass
 import logging
 import pathlib
 import sys
@@ -11,6 +14,7 @@ import typing as t
 import requests
 
 from threatexchange.cli.exceptions import CommandError
+from threatexchange.storage.interfaces import HistorySourceKind
 
 """
 Common helpers for the CLI
@@ -47,18 +51,20 @@ class FlexFilesInputAction(argparse.Action):
             args.insert(0, "--")
         ret = []
         for i, filename in enumerate(args):
+            kind: HistorySourceKind = "file"
+            reference = filename
             if filename.strip() == "-":
                 with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
                     logging.debug("Writing stdin to %s", tmp.name)
                     shutil.copyfileobj(sys.stdin.buffer, tmp)
                 filename = tmp.name
+                kind, reference = "stdin", "stdin"
             elif filename.strip() == "--":
                 # We could also just open this as a series of streams and seek() them
                 with tempfile.NamedTemporaryFile("w", delete=False) as tmp:
                     logging.debug("Writing -- to %s", tmp.name)
                     tmp.write(" ".join(args[i + 1 :]))
-                filename = tmp.name
-                ret.append(pathlib.Path(tmp.name))
+                ret.append(self._make_input(pathlib.Path(tmp.name), "inline", "inline"))
                 break
             elif filename.startswith(("http://", "https://")):
                 resp = requests.get(filename, allow_redirects=True)
@@ -66,9 +72,31 @@ class FlexFilesInputAction(argparse.Action):
                 with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
                     logging.debug("Writing -- to %s", tmp.name)
                     tmp.write(resp.content)
-                filename = pathlib.Path(tmp.name)
+                filename = tmp.name
+                kind = "url"
             path = pathlib.Path(filename)
             if not path.is_file():
                 raise argparse.ArgumentError(self, f"no such file {path}")
-            ret.append(path)
+            ret.append(self._make_input(path, kind, reference))
         setattr(namespace, self.dest, ret)
+
+    def _make_input(
+        self, path: pathlib.Path, kind: HistorySourceKind, reference: str
+    ) -> pathlib.Path | FlexFileInput:
+        return path
+
+
+@dataclass(frozen=True)
+class FlexFileInput:
+    path: pathlib.Path
+    kind: HistorySourceKind
+    reference: str
+
+
+class FlexFilesWithSourceInputAction(FlexFilesInputAction):
+    """Keep original provenance alongside the paths used to read inputs."""
+
+    def _make_input(
+        self, path: pathlib.Path, kind: HistorySourceKind, reference: str
+    ) -> FlexFileInput:
+        return FlexFileInput(path, kind, reference)

@@ -30,11 +30,13 @@ from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchan
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
+from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.storage import interfaces as iface
 from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
 
 CONFIG_FILENAME = "config.json"
+_DEFAULT_QUERY_HISTORY_LIMIT = 1000
 
 
 @dataclass
@@ -227,6 +229,9 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
+        self.query_history: iface.QueryHistoryStore = FileHistoryStore.init(
+            _DEFAULT_QUERY_HISTORY_LIMIT, state_dir=cli_state._dir
+        )
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
 
