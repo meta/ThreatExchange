@@ -190,6 +190,7 @@ class HashCommand(command_base.Command):
                 delete=not self.save_preprocess, suffix=output_extension
             ) as temp_file:
                 temp_file.write(processed_bytes)
+                temp_file.flush()
                 temp_file_path = Path(temp_file.name)
                 for hasher in hashers:
                     hash_str = hasher.hash_from_file(temp_file_path)
