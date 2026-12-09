@@ -73,12 +73,17 @@ class MatchCommand(command_base.Command):
     ```
 
     # Output
-    Match history records one ID per input source, or per hash row when
-    reading precomputed hashes from stdin. It saves source references and
-    hashes declared safe by their signal types, not raw input. IDs go to
-    stderr before the existing match rows on stdout:
+    ```
+    $ threatexchange match video first.mp4 second.mp4
+    0bc187b7-fde0-4fa8-ab6b-14b32bb453cd
+    c553e5bb-8f98-47a4-8375-a57da8fbe507
+    video_md5 - (Sample Signals) INVESTIGATION_SEED
+    video_sha256 - (Sample Signals) INVESTIGATION_SEED
+    ```
 
-    <signal type> - (<Collab Name>) <opinion category> <label1>,<label2>,...
+    The first two lines are match IDs on stderr, one per input. The first
+    video has no matches, so both rows on stdout are for the second video.
+    With --hashes on stdin, each nonblank row gets its own ID.
 
     The category is key to understanding what you might want to do with a match.
     Here's an explanation of the categories. Opinion categories:
@@ -297,7 +302,7 @@ class MatchCommand(command_base.Command):
                     self.stderr("Unable to save match history")
                 else:
                     for match_id in match_ids:
-                        self.stderr(f"Match ID: {match_id}", flush=True)
+                        self.stderr(match_id, flush=True)
         finally:
             # An invalid later input must not hide results from earlier inputs.
             for row in rows:
