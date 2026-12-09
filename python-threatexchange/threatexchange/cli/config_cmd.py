@@ -603,13 +603,16 @@ class ConfigThreatExchangeAPICommand(command_base.Command):
             (pg.id, pg) for pg in api.get_threat_privacy_groups_owner()
         )
 
-        max_width = os.get_terminal_size().columns
+        try:
+            max_width = os.get_terminal_size().columns
+        except OSError:
+            max_width = None
 
         for pg in sorted(unique_privacy_groups.values(), key=lambda pg: pg.name):
             if not pg.threat_updates_enabled:
                 continue
             line = f"{pg.id} {pg.name} - {pg.description}".replace("\n", " ")
-            if len(line) > max_width:
+            if max_width is not None and len(line) > max_width:
                 line = f"{line[:max_width-3]}..."
             print(line)
 
