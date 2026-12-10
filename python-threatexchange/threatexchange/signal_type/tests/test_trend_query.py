@@ -17,10 +17,10 @@ from threatexchange.signal_type.trend_query import TrendQueryIndex, TrendQuerySi
     ],
 )
 def test_verified_value_preserves_json_text(query: str) -> None:
-    signal = TrendQuerySignal(query)
+    signal = TrendQuerySignal.fromStr(query)
     assert str(signal) == query
     assert str(TrendQuerySignal(str(signal))) == query
-    assert TrendQuerySignal.validate_signal_str(query) == query
+    assert TrendQuerySignal.validate_signal_str(query) == str(signal)
 
 
 @pytest.mark.parametrize(
@@ -36,6 +36,8 @@ def test_verified_value_rejects_invalid_query(
 ) -> None:
     with pytest.raises(error):
         TrendQuerySignal(query)
+    with pytest.raises(error):
+        TrendQuerySignal.fromStr(query)
     with pytest.raises(error):
         TrendQuerySignal.validate_signal_str(query)
 

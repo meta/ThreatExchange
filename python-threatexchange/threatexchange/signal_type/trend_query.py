@@ -95,8 +95,13 @@ class TrendQuerySignal(
         return [TextContent]
 
     @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Validate a Trend Query without rewriting its original JSON text."""
+        return cls(signal_str)
+
+    @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def matches_str(
