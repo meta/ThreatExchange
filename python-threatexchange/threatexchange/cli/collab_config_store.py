@@ -8,11 +8,23 @@ import typing as t
 from dacite import WrongTypeError
 
 from threatexchange.exchanges import collab_config
-from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
+from threatexchange.exchanges.fetch_state import (
+    FetchCheckpointBase,
+    FetchedSignalMetadata,
+    TUpdateRecordKey,
+)
+from threatexchange.exchanges.signal_exchange_api import (
+    SignalExchangeAPI,
+    TSignalExchangeAPI,
+    TSignalExchangeAPICls,
+)
+from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
 
 
-class FileCollaborationConfigStore(collab_config.CollaborationConfigStoreBase):
+class FileCollaborationConfigStore(
+    collab_config.CollaborationConfigStoreBase, iface.ISignalExchangeStore
+):
     """Resolve CLI collaboration configs from JSON files under a CLI state directory."""
 
     def __init__(
@@ -22,6 +34,10 @@ class FileCollaborationConfigStore(collab_config.CollaborationConfigStoreBase):
     ) -> None:
         self._dir = state_dir.expanduser()
         self._name_to_ctype = {ft.get_name(): ft.get_config_cls() for ft in fetch_types}
+        self._api_by_name: t.Dict[str, TSignalExchangeAPICls] = {
+            ft.get_name(): ft if isinstance(ft, type) else type(ft)
+            for ft in fetch_types
+        }
         self._cache: t.Optional[t.Dict[str, collab_config.CollaborationConfigBase]] = (
             None
         )
@@ -41,7 +57,10 @@ class FileCollaborationConfigStore(collab_config.CollaborationConfigStoreBase):
         return [str(p) for p in self.collab_dir.glob("*.json")]
 
     def get_all_collabs(self) -> t.List[collab_config.CollaborationConfigBase]:
-        """Get all CollaborationConfigs, already resolved to the correct type."""
+        return list(self.exchanges_get().values())
+
+    def exchanges_get(self) -> t.Mapping[str, collab_config.CollaborationConfigBase]:
+        """Load only persisted configurations using their registered API types."""
         if self._cache is None:
             ret = []
             for f in self.collab_dir.glob("*.json"):
@@ -68,14 +87,80 @@ class FileCollaborationConfigStore(collab_config.CollaborationConfigStoreBase):
                 except WrongTypeError:
                     logging.exception("Failed to parse collab config: %s", f)
             self._cache = {c.name: c for c in ret}
-        return list(self._cache.values())
+        return dict(self._cache)
+
+    def exchange_update(
+        self, cfg: collab_config.CollaborationConfigBase, *, create: bool = False
+    ) -> None:
+        exists = self.exchange_get(cfg.name) is not None
+        if create and exists:
+            raise ValueError(f"Collaboration {cfg.name!r} already exists")
+        if not create and not exists:
+            raise ValueError(f"Collaboration {cfg.name!r} does not exist")
+        self.update_collab(cfg)
+
+    def exchange_delete(self, name: str) -> None:
+        """Remove the config at its configured path, without touching fetched data."""
+        cfg = self.exchange_get(name)
+        if cfg is not None:
+            self.delete_collab(cfg)
+
+    def exchange_apis_get_configs(
+        self,
+    ) -> t.Mapping[str, iface.SignalExchangeAPIConfig]:
+        # The CLI loads credentials separately in its command context.
+        return {
+            name: iface.SignalExchangeAPIConfig(api_cls=api)
+            for name, api in self._api_by_name.items()
+        }
+
+    def exchange_get_client(
+        self, collab_config: collab_config.CollaborationConfigBase
+    ) -> TSignalExchangeAPI:
+        return self._api_by_name[collab_config.api].for_collab(collab_config)
+
+    # These operations are still handled outside the collaboration config store.
+    def exchange_api_config_update(self, cfg: iface.SignalExchangeAPIConfig) -> None:
+        raise NotImplementedError
+
+    def exchange_get_fetch_status(self, name: str) -> iface.FetchStatus:
+        raise NotImplementedError
+
+    def exchange_get_fetch_checkpoint(
+        self, name: str
+    ) -> t.Optional[FetchCheckpointBase]:
+        raise NotImplementedError
+
+    def exchange_start_fetch(self, collab_name: str) -> None:
+        raise NotImplementedError
+
+    def exchange_complete_fetch(
+        self, collab_name: str, *, is_up_to_date: bool, exception: bool
+    ) -> None:
+        raise NotImplementedError
+
+    def exchange_commit_fetch(
+        self,
+        collab: collab_config.CollaborationConfigBase,
+        old_checkpoint: t.Optional[FetchCheckpointBase],
+        dat: t.Dict[t.Any, t.Any],
+        checkpoint: FetchCheckpointBase,
+    ) -> None:
+        raise NotImplementedError
+
+    def exchange_get_data(
+        self, collab_name: str, key: TUpdateRecordKey
+    ) -> FetchedSignalMetadata:
+        raise NotImplementedError
 
     def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
-        """Create or update a collaboration on disk without refreshing cached reads."""
+        """Create or update a collaboration at its configured path."""
         assert collab.api, "didn't set API?"
         path = self.path_for_collab_config(collab)
         dataclass_json.dataclass_dump_file(path, collab)
+        self._cache = None
 
     def delete_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
-        """Delete a collaboration on disk without refreshing cached reads."""
+        """Delete a collaboration at its configured path."""
         self.path_for_collab_config(collab).unlink(missing_ok=True)
+        self._cache = None

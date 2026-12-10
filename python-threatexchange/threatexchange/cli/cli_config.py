@@ -17,11 +17,9 @@ from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
-    TCollabConfig,
     TSignalExchangeAPICls,
 )
 from threatexchange.content_type import content_base
-from threatexchange.exchanges import fetch_state
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
@@ -108,17 +106,7 @@ class _SignalExchangeAccessor:
     _parent: "CLISettings"
 
     def get_all(self) -> t.ValuesView[TSignalExchangeAPICls]:
-        return self._parent._mapping.exchange.api_by_name.values()
-
-    def get_instance_for_collab(self, collab: TCollabConfig) -> SignalExchangeAPI[
-        TCollabConfig,
-        fetch_state.FetchCheckpointBase,
-        fetch_state.FetchedSignalMetadata,
-        t.Any,
-        t.Any,
-    ]:
-        api_cls = self._parent._mapping.exchange.api_by_name[collab.api]
-        return api_cls.for_collab(collab)
+        return self._parent.exchanges.exchange_apis_get_installed().values()
 
     def __iter__(self) -> t.Iterator[TSignalExchangeAPICls]:
         yield from self.get_all()
@@ -132,7 +120,7 @@ class _FetchStoreAccessor:
 
     def empty(self) -> bool:
         """Return the collabs with stored state"""
-        collabs = self._parent.get_all_collabs()
+        collabs = get_collabs_with_sample(self._parent)
         return not any(
             collab for collab in collabs if self.get_for_collab(collab).exists(collab)
         )
@@ -164,6 +152,7 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
+        self.exchanges: iface.ISignalExchangeStore = cli_state
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
@@ -207,26 +196,8 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
     ) -> t.List[t.Type[signal_base.SignalType]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
-    @property
-    def in_demo_mode(self) -> bool:
-        """Has no live collabs"""
-        return not self._state.get_all_collabs()
-
-    def get_all_collabs(
-        self, *, default_to_sample: bool = True
-    ) -> t.List[collab_config.CollaborationConfigBase]:
-        if self.in_demo_mode and default_to_sample:
-            return [self._get_sample_collab()]
-        # Should this check whether the APIs are all valid?
-        return self._state.get_all_collabs()
-
-    def get_collab(
-        self,
-        name: str,
-    ) -> t.Optional[collab_config.CollaborationConfigBase]:
-        return self._state.get_collab(name)
-
-    def _get_sample_collab(self) -> collab_config.CollaborationConfigBase:
+    def get_sample_collab(self) -> collab_config.CollaborationConfigBase:
+        """Return the demo collaboration, announcing it once per CLI session."""
         if not self._sample_message_printed:
             print(
                 (
@@ -240,8 +211,11 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
             "Sample Signals", StaticSampleSignalExchangeAPI.get_name(), enabled=True
         )
 
-    def get_collabs_for_api(
-        self, api: SignalExchangeAPI
-    ) -> t.List[collab_config.CollaborationConfigBase]:
-        api_name = api.get_name()
-        return [c for c in self.get_all_collabs() if c.api == api_name]
+
+def get_collabs_with_sample(
+    settings: CLISettings,
+) -> t.List[collab_config.CollaborationConfigBase]:
+    """Select the sample for fetch and dataset commands, not for config lookups."""
+    return list(settings.exchanges.exchanges_get().values()) or [
+        settings.get_sample_collab()
+    ]

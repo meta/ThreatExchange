@@ -200,7 +200,7 @@ class MatchCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         if not settings.index.list():
-            if not settings.in_demo_mode:
+            if settings.exchanges.exchanges_get():
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)

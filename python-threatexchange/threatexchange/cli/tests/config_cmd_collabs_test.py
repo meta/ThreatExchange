@@ -55,6 +55,9 @@ def test_editing_collab(cli: ThreatExchangeCLIE2eHelper) -> None:
     cli.assert_cli_output(
         ["print", name], expected % NCMECEnvironment.test_Exploitative.value
     )
+    cli.cli_call("delete", name)
+    cli.assert_cli_output(["list"], "")
+    cli.assert_cli_usage_error(["print", name], "No such collab")
 
 
 def test_complex_types(cli: ThreatExchangeCLIE2eHelper) -> None:
