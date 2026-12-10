@@ -30,12 +30,14 @@ follow the same interface.
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
+from random import Random
 import uuid
 import time
 from types import TracebackType
 import typing as t
 
 
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.index import SignalTypeIndex
@@ -114,6 +116,47 @@ class ISignalTypeConfigStore(metaclass=abc.ABCMeta):
             k: v.signal_type
             for k, v in self.get_signal_type_configs().items()
             if v.enabled and content_type in v.signal_type.get_content_types()
+        }
+
+
+@dataclass(frozen=True)
+class ClassifierTypeConfig:
+    """Configuration for an installed classifier type."""
+
+    enabled_ratio: float
+    classifier_type: t.Type[Classifier]
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.enabled_ratio <= 1.0:
+            raise ValueError("Classifier enabled ratio must be between 0.0 and 1.0")
+
+
+class IClassifierTypeConfigStore(metaclass=abc.ABCMeta):
+    """Standalone interface for accessing classifier type configuration."""
+
+    @abc.abstractmethod
+    def get_classifier_type_configs(self) -> t.Mapping[str, ClassifierTypeConfig]:
+        """Return the configurations of all installed classifier types by name."""
+
+    @t.final
+    def get_enabled_classifier_types(
+        self, seed: int
+    ) -> t.Mapping[str, t.Type[Classifier]]:
+        """
+        Return enabled classifier classes for a caller-provided seed.
+
+        A ratio of 0.0 is always off and 1.0 is always on. Intermediate ratios
+        compare a repeatable draw for the seed and classifier name to the ratio.
+        Other classifiers do not affect that draw. The seed is not stored.
+        """
+        return {
+            name: config.classifier_type
+            for name, config in self.get_classifier_type_configs().items()
+            if config.enabled_ratio == 1.0
+            or (
+                config.enabled_ratio > 0.0
+                and Random(f"{seed}:{name}").random() < config.enabled_ratio
+            )
         }
 
 
