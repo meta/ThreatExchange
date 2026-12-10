@@ -35,11 +35,10 @@ _SYNTHETIC_SHA256 = "00" + "aB12" * 15 + "Fa"
 )
 def test_validated_sha256_round_trips(signal_str: str) -> None:
     expected = _SYNTHETIC_SHA256.lower()
-    signal = VideoSHA256Signal(signal_str)
+    signal = VideoSHA256Signal.fromStr(signal_str)
 
-    assert str(signal) == expected
-    assert VideoSHA256Signal.validate_signal_str(signal_str) == expected
-    assert str(VideoSHA256Signal(str(signal))) == expected
+    assert str(signal) == VideoSHA256Signal.validate_signal_str(signal_str) == expected
+    assert str(VideoSHA256Signal.fromStr(str(signal))) == expected
 
 
 @pytest.mark.parametrize(
@@ -47,6 +46,7 @@ def test_validated_sha256_round_trips(signal_str: str) -> None:
     [
         "",
         " \t\n",
+        " \tBAD\n",
         "a" * 63,
         "a" * 65,
         "a" * 63 + "g",
@@ -56,16 +56,27 @@ def test_validated_sha256_round_trips(signal_str: str) -> None:
     ],
 )
 def test_rejects_invalid_sha256(signal_str: str) -> None:
-    with pytest.raises(ValueError, match="is not a valid SHA256 hash"):
-        VideoSHA256Signal(signal_str)
-    with pytest.raises(ValueError, match="is not a valid SHA256 hash"):
+    expected = f"{signal_str!r} is not a valid SHA256 hash"
+    with pytest.raises(ValueError) as parser_error:
+        VideoSHA256Signal.fromStr(signal_str)
+    with pytest.raises(ValueError) as validator_error:
         VideoSHA256Signal.validate_signal_str(signal_str)
+    assert str(parser_error.value) == str(validator_error.value) == expected
+
+
+def test_constructor_stores_canonical_sha256_key() -> None:
+    key = _SYNTHETIC_SHA256.lower()
+    assert str(VideoSHA256Signal(key)) is key
+    with pytest.raises(ValueError):
+        VideoSHA256Signal(f"{key}\n")
+    with pytest.raises(ValueError):
+        VideoSHA256Signal(key.upper())
 
 
 def test_validated_sha256_queries_existing_index() -> None:
     key = _SYNTHETIC_SHA256.lower()
     index = VideoSHA256Signal.get_index_cls().build([(key, "first"), (key, "second")])
-    signal = VideoSHA256Signal(f"\n{_SYNTHETIC_SHA256.upper()} ")
+    signal = VideoSHA256Signal.fromStr(f"\n{_SYNTHETIC_SHA256.upper()} ")
 
     matches = index.query(str(signal))
 

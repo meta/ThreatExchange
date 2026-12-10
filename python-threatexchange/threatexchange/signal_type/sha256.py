@@ -18,7 +18,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 )
 from threatexchange.signal_type import signal_base
 
-_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 class VideoSHA256Signal(
@@ -39,12 +39,20 @@ class VideoSHA256Signal(
 
     INDICATOR_TYPE = {"HASH_VIDEO_SHA256": None, "HASH_SHA256": "media_type_video"}
 
-    def __init__(self, signal_str: str) -> None:
-        """Validate a SHA256 hex digest and retain its exact-match index key."""
-        normalized = signal_str.strip().lower()
-        if not _SHA256_HEX.match(normalized):
-            raise ValueError(f"{signal_str!r} is not a valid SHA256 hash")
+    def __init__(self, normalized: str) -> None:
+        """Store a canonical digest. Use fromStr for unnormalized text."""
+        if not _SHA256_HEX.fullmatch(normalized):
+            raise ValueError(f"{normalized!r} is not a valid SHA256 hash")
         self._normalized = normalized
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Parse hex text, ignoring case and surrounding whitespace."""
+        normalized = signal_str.strip().lower()
+        try:
+            return cls(normalized)
+        except ValueError:
+            raise ValueError(f"{signal_str!r} is not a valid SHA256 hash") from None
 
     def __str__(self) -> str:
         return self._normalized
@@ -59,7 +67,7 @@ class VideoSHA256Signal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path) -> str:
