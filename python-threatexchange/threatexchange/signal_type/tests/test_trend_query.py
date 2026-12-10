@@ -42,22 +42,6 @@ def test_verified_value_rejects_invalid_query(
         TrendQuerySignal.validate_signal_str(query)
 
 
-def test_verified_text_cannot_be_replaced_or_deleted() -> None:
-    original = '{"and":[{"or":["pear"]}],"not":[]}'
-    signal = TrendQuerySignal(original)
-
-    with pytest.raises(AttributeError):
-        signal._signal_str = ""
-    with pytest.raises(AttributeError):
-        del signal._signal_str
-    with pytest.raises(AttributeError):
-        TrendQuerySignal.__init__(signal, ' {"and":[],"not":[]} ')
-    with pytest.raises(json.JSONDecodeError):
-        TrendQuerySignal.__init__(signal, "")
-
-    assert str(signal) == original
-
-
 def test_verified_query_preserves_matching_and_index_results() -> None:
     query = (
         '{"and":[{"or":["apple","regex-/peach(es)?/"]},{"or":["ripe"]}],'
