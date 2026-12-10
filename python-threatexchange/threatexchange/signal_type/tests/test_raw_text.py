@@ -90,15 +90,21 @@ class TestRawTextSignal(MatchesStrAutoTest):
         ],
     )
     def test_validate_signal_str(self, input_val: str, expected_str: str) -> None:
-        assert self.TYPE.validate_signal_str(input_val) == expected_str
+        from_str = str(RawTextSignal.fromStr(input_val))
+        assert self.TYPE.validate_signal_str(input_val) == from_str == expected_str
         assert str(RawTextSignal(input_val)) == expected_str
         if expected_str:
-            assert str(RawTextSignal(expected_str)) == expected_str
+            assert str(RawTextSignal.fromStr(from_str)) == expected_str
 
 
-def test_raw_text_value_rejects_empty_input() -> None:
+@pytest.mark.parametrize(
+    "parse", [RawTextSignal, RawTextSignal.fromStr, RawTextSignal.validate_signal_str]
+)
+def test_raw_text_value_rejects_empty_input(
+    parse: t.Callable[[str], t.Union[RawTextSignal, str]],
+) -> None:
     with pytest.raises(ValueError, match="empty hash"):
-        RawTextSignal("")
+        parse("")
 
 
 def test_raw_text_value_cannot_be_reassigned() -> None:
@@ -116,6 +122,6 @@ def test_raw_text_value_cannot_be_reassigned() -> None:
 @pytest.mark.parametrize("text", ["\t Café 東京! \n", " \t\n"])
 def test_index_query_with_raw_text_value(text: str) -> None:
     idx = LevenshteinLinearSearch.build([(text.strip(), "same"), ("garden", "other")])
-    results = idx.query(str(RawTextSignal(text)))
+    results = idx.query(str(RawTextSignal.fromStr(text)))
     assert results == idx.query(text)
     assert [m.metadata for m in results] == ["same"]

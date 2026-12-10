@@ -92,8 +92,13 @@ class RawTextSignal(
         return self._text
 
     @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Apply legacy text validation and retain the stripped string."""
+        return cls(signal_str)
+
+    @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
