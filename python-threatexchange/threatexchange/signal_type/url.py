@@ -27,6 +27,36 @@ class URLSignal(
 
     INDICATOR_TYPE = {"URI", "RAW_URI"}
 
+    __slots__ = ("_value",)
+
+    def __init__(self, signal_str: str) -> None:
+        """
+        Apply legacy string validation without parsing or normalizing the URL.
+
+        A whitespace-only input still serializes to an empty string. This is
+        the one legacy exception to round-tripping: empty input is rejected.
+        """
+        if not isinstance(signal_str, str):
+            raise TypeError("URL signal must be a string")
+        self._value = super().validate_signal_str(signal_str)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "_value" and hasattr(self, "_value"):
+            raise AttributeError("URL signal value is read-only")
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "_value":
+            raise AttributeError("URL signal value is read-only")
+        super().__delattr__(name)
+
+    def __str__(self) -> str:
+        return self._value
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls(signal_str))
+
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
         return [URLContent]
