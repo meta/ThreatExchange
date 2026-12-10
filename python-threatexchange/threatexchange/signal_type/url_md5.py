@@ -8,7 +8,6 @@ Wrapper around the URL MD5 signal types.
 import typing as t
 import hashlib
 import random
-import re
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.url import URLContent
 
@@ -19,8 +18,6 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
 )
 
-_CANONICAL_MD5 = re.compile(r"[0-9a-f]{32}")
-
 
 class UrlMD5Signal(
     signal_base.SimpleSignalType,
@@ -29,38 +26,35 @@ class UrlMD5Signal(
 ):
     """
     Simple signal type for URL MD5s.
-
-    Canonical lowercase digests are stored as 16 packed bytes. Other legacy
-    values keep their stripped text so serialization preserves case and non-hex
-    content. ``fromStr`` rejects empty input before stripping, so nonempty
-    whitespace-only input still serializes as an empty string.
     """
 
     __slots__ = ("_payload",)
 
     INDICATOR_TYPE = "HASH_URL_MD5"
 
-    def __init__(self, payload: bytes | str) -> None:
-        """Store a 16-byte digest or already-normalized legacy text."""
-        if type(payload) is not bytes and issubclass(type(payload), bytes):
-            payload = bytes.__bytes__(t.cast(bytes, payload))
-        if type(payload) is bytes:
-            if len(payload) != 16:
-                raise ValueError("packed URL MD5 digest must be 16 bytes")
-        elif not issubclass(type(payload), str):
-            raise TypeError("URL MD5 payload must be packed bytes or text")
-        self._payload = payload
+    def __init__(self, packed: bytes) -> None:
+        packed = bytes.__bytes__(packed)
+        if len(packed) != 16:
+            raise ValueError("packed URL MD5 digest must be 16 bytes")
+        self._payload: bytes | str = packed
 
     @classmethod
     def fromStr(cls, signal_str: str) -> t.Self:
-        """Parse a signal string using the existing URL MD5 validation rules."""
+        """Parse text without changing the spelling returned by legacy validation."""
         text = cls.validate_signal_str(signal_str)
-        if not issubclass(type(text), str):
-            raise TypeError("URL MD5 signal must normalize to a str")
-        # Keep str subclasses intact if legacy validation returned one.
-        if type(text) is str and _CANONICAL_MD5.fullmatch(text):
-            return cls(bytes.fromhex(text))
-        return cls(text)
+        if type(text) is str and len(text) == 32:
+            try:
+                packed = bytes.fromhex(text)
+            except ValueError:
+                pass
+            else:
+                if packed.hex() == text:
+                    return cls(packed)
+
+        # Legacy text cannot go through the packed-digest constructor.
+        value = object.__new__(cls)
+        value._payload = text
+        return value
 
     def __str__(self) -> str:
         payload = self._payload

@@ -27,6 +27,7 @@ def test_can_hash_full_url():
         ("\t00" + "AB" * 15 + "\n", "00" + "AB" * 15),
         ("00" + "aB" * 15, "00" + "aB" * 15),
         ("ab" * 7 + "  " + "cd" * 8, "ab" * 7 + "  " + "cd" * 8),
+        ("g" * 32, "g" * 32),
         ("\u2003legacy key \u00e9\u2003", "legacy key \u00e9"),
         (" \t\n", ""),
     ],
