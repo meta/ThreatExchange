@@ -93,6 +93,7 @@ from threatexchange.cli import (
     config_cmd,
     classify_cmd,
     api_cmd,
+    bank_cmd,
 )
 from threatexchange.signal_type.signal_base import SignalType
 
@@ -117,6 +118,7 @@ def get_subcommands() -> t.List[t.Type[base.Command]]:
         hash_cmd.HashCommand,
         classify_cmd.ClassifyCommand,
         api_cmd.ApiCommand,
+        bank_cmd.BankCommand,
     ]
 
 
