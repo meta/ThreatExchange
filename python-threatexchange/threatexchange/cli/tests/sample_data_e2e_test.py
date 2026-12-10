@@ -1,6 +1,12 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eTest
+import pytest
+
+from threatexchange.cli.tests.e2e_test_helper import (
+    ThreatExchangeCLIE2eHelper,
+    ThreatExchangeCLIE2eTest,
+    te_cli,
+)
 from threatexchange.signal_type.raw_text import RawTextSignal
 
 
@@ -43,3 +49,17 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
     def test_no_labeling(self):
         """You can't label the sample dataset"""
         self.assert_cli_usage_error(("label", "Sample Signals", "text", "foo"))
+
+
+def test_sample_is_only_announced_when_used(
+    te_cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
+) -> None:
+    notice = "so using the sample one against sample data"
+    te_cli.assert_cli_output(("config", "collab", "list"), "")
+    te_cli.assert_cli_usage_error(("config", "collab", "print", "Sample Signals"))
+    assert notice not in capsys.readouterr().err
+
+    # Dataset stats checks fetched state, auto-fetches, then reads the sample.
+    for _ in range(2):
+        assert "url: 1" in te_cli.cli_call("dataset", "stats")
+        assert capsys.readouterr().err.count(notice) == 1

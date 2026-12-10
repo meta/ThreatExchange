@@ -5,66 +5,84 @@ from pathlib import Path
 import pytest
 
 from threatexchange.cli.history_store import FileHistoryStore
-from threatexchange.storage.interfaces import HistoryRecord, SourceHashes, TypedHash
+from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 
-def test_round_trip_and_retention(tmp_path: Path) -> None:
+@pytest.fixture
+def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     state_dir = tmp_path / "state %#"
-    store = FileHistoryStore.init(2, state_dir=state_dir)
-    sources = (
-        SourceHashes(
-            "file", "./samples//synth\udcffétique.png", (TypedHash("pdq", "a" * 64),)
-        ),
-        SourceHashes(
-            "url",
-            "https://history.invalid/synthetic.png?view=full#frame",
-            (TypedHash("pdq", "b" * 64), TypedHash("pdq", "c" * 64)),
-        ),
-        SourceHashes("stdin", "stdin", (TypedHash("video_md5", "d" * 32),)),
+    monkeypatch.setenv("TX_STATEDIR", str(state_dir))
+    return state_dir
+
+
+def test_round_trip_and_retention(state_dir: Path) -> None:
+    store = FileHistoryStore.init(2)
+    old = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "a" * 64})
+    file = SignalQueryHistoryRecord(
+        "file", "./samples//synth\udcffétique.png", {"pdq": "b" * 64}
     )
-    old = store.append(HistoryRecord(()))
-    kept = store.append(
-        HistoryRecord((*sources[:-1], SourceHashes("stdin", "-", sources[-1].hashes)))
+    url = SignalQueryHistoryRecord(
+        "url",
+        "https://history.invalid/synthetic.png?view=full#frame",
+        {"pdq": "c" * 64, "md5": "d" * 32},
     )
+    assert store.append(old) == old.id
+    assert store.append(file) == file.id
 
-    reopened = FileHistoryStore.init(2, state_dir=state_dir)
-    latest = reopened.append(HistoryRecord(sources[:1]))
-    expected = HistoryRecord(sources, kept)
-    assert reopened.list(10) == [HistoryRecord(sources[:1], latest), expected]
-    assert reopened.list(1) == [HistoryRecord(sources[:1], latest)]
-    assert reopened.get(kept) == expected
-    assert reopened.get(old) is None
-    assert len({old, kept, latest}) == 3
+    reopened = FileHistoryStore.init(2)
+    assert reopened.append(url) == url.id
+    assert reopened.list(10) == [url, file]
+    assert reopened.list(1) == [url]
+    assert reopened.get(file.id) == file
+    assert reopened.get(old.id) is None
+    assert len({old.id, file.id, url.id}) == 3
 
 
-def test_reads_do_not_create_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TX_STATEDIR", str(tmp_path / "not-created"))
+def test_reappend_same_id_replaces(state_dir: Path) -> None:
+    store = FileHistoryStore.init(3)
+    first = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "a" * 64})
+    second = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "b" * 64})
+    store.append(first)
+    store.append(second)
+    updated = SignalQueryHistoryRecord("raw_hash", "", {"pdq": "c" * 64}, id=first.id)
+    store.append(updated)
+    assert store.list(10) == [updated, second]
+
+
+def test_unlimited(state_dir: Path) -> None:
+    store = FileHistoryStore.init(None)
+    records = [
+        SignalQueryHistoryRecord("raw_hash", "", {"pdq": f"{i:064x}"}) for i in range(5)
+    ]
+    for record in records:
+        store.append(record)
+    assert store.list(10) == records[::-1]
+
+
+def test_reads_do_not_create_history(state_dir: Path) -> None:
     store = FileHistoryStore.init(2)
     assert store.list(2) == []
     assert store.get("missing") is None
-    assert not list(tmp_path.iterdir())
+    assert not state_dir.exists()
 
 
-def test_bounds(tmp_path: Path) -> None:
+def test_bounds(state_dir: Path) -> None:
     with pytest.raises(ValueError, match="positive"):
-        FileHistoryStore.init(0, state_dir=tmp_path)
-    store = FileHistoryStore.init(1, state_dir=tmp_path)
-    store.append(HistoryRecord(()))
+        FileHistoryStore.init(0)
+    store = FileHistoryStore.init(1)
+    store.append(SignalQueryHistoryRecord("raw_hash", "", {}))
     assert store.list(0) == []
-    with pytest.raises(ValueError, match="negative"):
-        store.list(-1)
+    assert store.list(-1) == []
 
 
-def test_invalid_file_is_not_overwritten(tmp_path: Path) -> None:
+def test_invalid_file_is_not_overwritten(state_dir: Path) -> None:
     invalid = "{"
-    history_file = tmp_path / "history" / "records.json"
-    history_file.parent.mkdir()
+    history_file = state_dir / "history" / "records.json"
+    history_file.parent.mkdir(parents=True)
     history_file.write_text(invalid, encoding="utf-8")
-    store = FileHistoryStore.init(2, state_dir=tmp_path)
+    store = FileHistoryStore(history_file, 2)
     with pytest.raises(ValueError, match="Invalid CLI history file"):
         store.list(2)
     with pytest.raises(ValueError, match="Invalid CLI history file"):
-        store.append(HistoryRecord(()))
+        store.append(SignalQueryHistoryRecord("raw_hash", "", {}))
     assert history_file.read_text(encoding="utf-8") == invalid

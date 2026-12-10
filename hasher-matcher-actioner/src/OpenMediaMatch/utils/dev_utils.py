@@ -6,7 +6,7 @@ from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
-from threatexchange.signal_type.signal_base import SignalType, CanGenerateRandomSignal
+from threatexchange.signal_type.signal_base import SignalType
 
 from OpenMediaMatch import persistence
 from threatexchange.storage.interfaces import BankConfig
@@ -31,7 +31,7 @@ def seed_banks_random(banks: int = 2, seeds: int = 10000) -> None:
     """
     storage = persistence.get_storage()
 
-    types: list[t.Type[CanGenerateRandomSignal]] = [PdqSignal, VideoMD5Signal]
+    types: list[t.Type[SignalType]] = [PdqSignal, VideoMD5Signal]
 
     for i in range(banks):
         # create bank
@@ -43,6 +43,4 @@ def seed_banks_random(banks: int = 2, seeds: int = 10000) -> None:
             signal_type = types[i % len(types)]
             random_hash = signal_type.get_random_signal()
 
-            storage.bank_add_content(
-                bank.name, {t.cast(t.Type[SignalType], signal_type): random_hash}
-            )
+            storage.bank_add_content(bank.name, {signal_type: random_hash})

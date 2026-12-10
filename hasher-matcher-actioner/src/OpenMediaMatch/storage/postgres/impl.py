@@ -734,9 +734,14 @@ class DefaultOMMStore(IFlaskUnifiedStore):
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
     ) -> t.Iterator[BankContentIterationItem]:
-        # Query for all ContentSignals and stream results with the proper batch size
+        # Columns only: loading whole ContentSignal rows dominated index build time
         query = (
-            select(database.ContentSignal)
+            select(
+                database.ContentSignal.signal_type,
+                database.ContentSignal.signal_val,
+                database.ContentSignal.content_id,
+                database.ContentSignal.create_time,
+            )
             .order_by(
                 database.ContentSignal.signal_type,
                 database.ContentSignal.create_time,
@@ -758,9 +763,13 @@ class DefaultOMMStore(IFlaskUnifiedStore):
             if not partition:
                 break
 
-            # Yield the results as BankContentIterationItem
-            for row in partition:
-                yield row._tuple()[0].as_iteration_item()
+            for signal_type_name, signal_val, content_id, create_time in partition:
+                yield BankContentIterationItem(
+                    signal_type_name=signal_type_name,
+                    signal_val=signal_val,
+                    bank_content_id=content_id,
+                    bank_content_timestamp=int(create_time.timestamp()),
+                )
 
     def init_flask(self, app: flask.Flask) -> None:
         migrate = flask_migrate.Migrate()

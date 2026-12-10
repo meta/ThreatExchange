@@ -46,7 +46,7 @@ class ConfigCollabListCommand(command_base.Command):
         pass
 
     def execute(self, settings: CLISettings) -> None:
-        for collab in settings.get_all_collabs(default_to_sample=False):
+        for collab in settings.exchanges.exchanges_get().values():
             print(collab.api, collab.name)
 
 
@@ -86,7 +86,7 @@ class ConfigCollabPrintCommand(command_base.Command):
         self.collab_name = collab_name
 
     def execute(self, settings: CLISettings) -> None:
-        collab = settings.get_collab(self.collab_name)
+        collab = settings.exchanges.exchange_get(self.collab_name)
         if collab is None:
             raise CommandError.user(f"No such collab {self.collab_name}")
         print(dataclass_json.dataclass_dumps(collab))
@@ -259,7 +259,7 @@ class _UpdateCollabCommand(command_base.Command):
                 self.edit_kwargs[field.name] = val
 
     def execute(self, settings: CLISettings) -> None:
-        existing = settings.get_collab(self.collab_name)
+        existing = settings.exchanges.exchange_get(self.collab_name)
 
         if existing:
             if self.create:
@@ -276,11 +276,11 @@ class _UpdateCollabCommand(command_base.Command):
             ), "api name the same, but class different?"
             for name, val in self.edit_kwargs.items():
                 setattr(existing, name, val)
-            settings._state.update_collab(existing)
+            settings.exchanges.exchange_update(existing)
         elif self.create:
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
-            settings._state.update_collab(to_create)
+            settings.exchanges.exchange_update(to_create, create=True)
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
 
@@ -331,10 +331,9 @@ class ConfigCollabDeleteCommand(command_base.Command):
         self.collab_name = collab_name
 
     def execute(self, settings: CLISettings) -> None:
-        collab = settings.get_collab(self.collab_name)
-        if collab is None:
+        if settings.exchanges.exchange_get(self.collab_name) is None:
             raise CommandError("No such collab", 2)
-        settings._state.delete_collab(collab)  # TODO clean private member access
+        settings.exchanges.exchange_delete(self.collab_name)
 
 
 class ConfigCollabCommand(command_base.CommandWithSubcommands):
@@ -603,25 +602,29 @@ class ConfigThreatExchangeAPICommand(command_base.Command):
             (pg.id, pg) for pg in api.get_threat_privacy_groups_owner()
         )
 
-        max_width = os.get_terminal_size().columns
+        try:
+            max_width = os.get_terminal_size().columns
+        except OSError:
+            max_width = None
 
         for pg in sorted(unique_privacy_groups.values(), key=lambda pg: pg.name):
             if not pg.threat_updates_enabled:
                 continue
             line = f"{pg.id} {pg.name} - {pg.description}".replace("\n", " ")
-            if len(line) > max_width:
+            if max_width is not None and len(line) > max_width:
                 line = f"{line[:max_width-3]}..."
             print(line)
 
     def execute_import(self, settings: CLISettings, privacy_group_id: int) -> None:
         api = self.get_te_api()
         pg = api.get_privacy_group(privacy_group_id)
-        if settings.get_collab(pg.name) is not None:
+        if settings.exchanges.exchange_get(pg.name) is not None:
             raise CommandError(
                 f"A collaboration already exists with the name {pg.name}", 2
             )
-        settings._state.update_collab(
-            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id)
+        settings.exchanges.exchange_update(
+            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id),
+            create=True,
         )
 
     def execute_config(self, settings: CLISettings) -> None:

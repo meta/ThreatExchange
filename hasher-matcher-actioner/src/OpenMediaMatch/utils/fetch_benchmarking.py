@@ -20,7 +20,7 @@ from threatexchange.exchanges.fetch_state import (
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
-from threatexchange.signal_type.signal_base import SignalType, CanGenerateRandomSignal
+from threatexchange.signal_type.signal_base import SignalType
 
 
 @dataclass
@@ -108,7 +108,7 @@ class InfiniteRandomExchangeCheckpoint(FetchCheckpointBase):
             return "", ""
         idx += int(is_update)
         st = supported[idx % len(supported)]
-        return st.get_name(), t.cast(CanGenerateRandomSignal, st).get_random_signal()
+        return st.get_name(), st.get_random_signal()
 
 
 class InfiniteRandomExchange(
@@ -186,11 +186,6 @@ class InfiniteRandomExchange(
                 for st in supported_signal_types
                 if st.get_name() in self.config.only_signal_types
             ]
-        supported_signal_types = [
-            st
-            for st in supported_signal_types
-            if issubclass(st, CanGenerateRandomSignal)
-        ]
 
         next_checkpoint = replace(checkpoint or InfiniteRandomExchangeCheckpoint())
         inf = float("inf")
