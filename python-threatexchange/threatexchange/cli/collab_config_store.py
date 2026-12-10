@@ -18,12 +18,15 @@ from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPI,
     TSignalExchangeAPICls,
 )
+from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
 
 
 class FileCollaborationConfigStore(
-    collab_config.CollaborationConfigStoreBase, iface.ISignalExchangeStore
+    collab_config.CollaborationConfigStoreBase,
+    iface.ISignalExchangeStore,
+    iface.IBankStore,
 ):
     """Resolve CLI collaboration configs from JSON files under a CLI state directory."""
 
@@ -151,6 +154,61 @@ class FileCollaborationConfigStore(
     def exchange_get_data(
         self, collab_name: str, key: TUpdateRecordKey
     ) -> FetchedSignalMetadata:
+        raise NotImplementedError
+
+    def get_banks(self) -> t.Mapping[str, iface.BankConfig]:
+        """Expose persisted collaborations as banks without storing bank configs."""
+        return {
+            name: iface.BankConfig(name=name, matching_enabled_ratio=1.0)
+            for name in self.exchanges_get()
+        }
+
+    def bank_update(
+        self,
+        bank: iface.BankConfig,
+        *,
+        create: bool = False,
+        rename_from: t.Optional[str] = None,
+    ) -> None:
+        raise NotImplementedError("CLI banks are managed through collaborations")
+
+    def bank_delete(self, name: str) -> None:
+        raise NotImplementedError
+
+    def bank_content_get(
+        self, id: t.Iterable[int]
+    ) -> t.Sequence[iface.BankContentConfig]:
+        raise NotImplementedError
+
+    def bank_content_get_signals(
+        self, id: t.Iterable[int]
+    ) -> t.Dict[int, t.Dict[str, str]]:
+        raise NotImplementedError
+
+    def bank_content_update(self, val: iface.BankContentConfig) -> None:
+        raise NotImplementedError
+
+    def bank_add_content(
+        self,
+        bank_name: str,
+        content_signals: t.Dict[t.Type[SignalType], str],
+        config: t.Optional[iface.BankContentConfig] = None,
+    ) -> int:
+        raise NotImplementedError
+
+    def bank_remove_content(self, bank_name: str, content_id: int) -> int:
+        raise NotImplementedError
+
+    def get_current_index_build_target(
+        self, signal_type: t.Type[SignalType]
+    ) -> iface.SignalTypeIndexBuildCheckpoint:
+        raise NotImplementedError
+
+    def bank_yield_content(
+        self,
+        signal_type: t.Optional[t.Type[SignalType]] = None,
+        batch_size: int = 100,
+    ) -> t.Iterator[iface.BankContentIterationItem]:
         raise NotImplementedError
 
     def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:

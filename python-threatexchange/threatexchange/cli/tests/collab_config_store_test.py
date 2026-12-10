@@ -8,7 +8,39 @@ import pytest
 
 from threatexchange.cli.cli_config import CliState
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.fetch_state import NoCheckpointing
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
+from threatexchange.storage.interfaces import BankConfig, IBankStore
+
+
+def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
+    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    banks: IBankStore = state
+    api = StaticSampleSignalExchangeAPI.get_name()
+
+    assert banks.get_banks() == {}
+    state.exchange_update(CollaborationConfigBase("first", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("second", api, False), create=True)
+    assert set(banks.get_banks()) == {"first", "second"}
+    assert banks.get_bank("first") == BankConfig("first", matching_enabled_ratio=1.0)
+
+    state.exchange_delete("first")
+    assert set(banks.get_banks()) == {"second"}
+
+
+def test_cli_bank_creation_and_fetch_commit_are_unsupported(tmp_path: Path) -> None:
+    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    with pytest.raises(NotImplementedError):
+        state.bank_update(
+            BankConfig("fixture", matching_enabled_ratio=1.0), create=True
+        )
+    assert state.get_banks() == {}
+
+    api = StaticSampleSignalExchangeAPI.get_name()
+    collab = CollaborationConfigBase("fixture", api, True)
+    state.exchange_update(collab, create=True)
+    with pytest.raises(NotImplementedError):
+        state.exchange_commit_fetch(collab, None, {}, NoCheckpointing())
 
 
 def test_cli_state_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
