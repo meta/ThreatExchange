@@ -24,6 +24,8 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 )
 from threatexchange.signal_type.pdq.pdq_index import PDQIndex
 
+_PDQ_TEXT_PATTERN = re.compile(r"[0-9a-f]{64}\n?")
+
 
 class PdqSignal(
     bytes,
@@ -46,20 +48,33 @@ class PdqSignal(
     they can sometimes vary depending on what you are comparing against.
 
     Instances are immutable 32-byte values without instance attributes or
-    weak references. Use ``fromStr`` to parse hex text and ``str`` to produce
-    canonical lowercase hex.
+    weak references. Construct from lowercase hex text or packed bytes, and
+    use ``str`` to produce canonical lowercase hex. ``fromStr`` also accepts
+    the wider text syntax supported by ``bytes.fromhex``.
     """
 
     # All supporting signal bases must be slotted for this value to have no dict.
     __slots__ = ()
 
-    def __new__(cls, packed: bytes) -> t.Self:
-        """Construct from exactly 32 immutable packed bytes in hex display order."""
-        # Normalize bytes subclasses without invoking their conversion overrides.
-        packed = bytes.__bytes__(packed)
-        if len(packed) != BITS_IN_PDQ // 8:
-            raise ValueError("PDQ hash must be 32 bytes")
-        return super().__new__(cls, packed)
+    def __new__(cls, packed: str | bytes) -> t.Self:
+        """
+        Construct from legacy validator text or 32 packed bytes in display order.
+
+        One trailing newline is accepted in text for legacy compatibility;
+        it is not part of the packed hash or its string representation.
+        """
+        # Use the runtime type so a bytes subclass cannot claim to be text.
+        if issubclass(type(packed), str):
+            text = t.cast(str, packed)
+            if not _PDQ_TEXT_PATTERN.fullmatch(text):
+                raise ValueError("invalid PDQ hash")
+            payload = bytes.fromhex(text)
+        else:
+            # Normalize bytes subclasses without invoking their conversion overrides.
+            payload = bytes.__bytes__(t.cast(bytes, packed))
+            if len(payload) != BITS_IN_PDQ // 8:
+                raise ValueError("PDQ hash must be 32 bytes")
+        return super().__new__(cls, payload)
 
     @classmethod
     def fromStr(cls, signal_str: str) -> t.Self:
@@ -99,10 +114,10 @@ class PdqSignal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        """PDQ hash contains 64 hexidecimal characters."""
-        if not re.match("^[0-9a-f]{64}$", signal_str):
-            raise ValueError("invalid PDQ hash")
-        return signal_str
+        """Validate legacy PDQ text and return canonical lowercase hex."""
+        if not issubclass(type(signal_str), str):
+            raise TypeError("PDQ hash text must be a string")
+        return str(cls(signal_str))
 
     @classmethod
     def compare_hash(
@@ -144,7 +159,7 @@ class PdqSignal(
         unless `distance` (an exact hamming distance, 0-256) is given, in
         which case `similarity` is ignored.
         """
-        cls.validate_signal_str(signal_str)
+        signal_str = cls.validate_signal_str(signal_str)
         if distance is None:
             distance = cls.SIMILARITY_LEVEL_DISTANCES[similarity]
         return pdq_with_hamming_distance(signal_str, distance)

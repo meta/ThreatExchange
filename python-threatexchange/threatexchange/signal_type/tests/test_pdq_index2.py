@@ -132,8 +132,11 @@ def test_typed_query_matches_text_query() -> None:
         ]
     )
 
-    results = index.query2(PdqSignal.fromStr(text))
+    # The legacy trailing newline is accepted at construction, not passed to FAISS.
+    signal = PdqSignal(text + "\n")
+    results = index.query2(signal)
     assert results == index.query(text)
+    assert results == index.query(PdqSignal.validate_signal_str(text + "\n"))
     assert {result.metadata: result.similarity_info.distance for result in results} == {
         "first": 0,
         "second": 0,

@@ -89,6 +89,43 @@ def test_packed_constructor_accepts_bytes_subclass() -> None:
         PdqSignal(PackedBytes(packed[:-1]))
 
 
-def test_legacy_pdq_validation_still_accepts_trailing_newline() -> None:
-    text = "a" * 64 + "\n"
-    assert PdqSignal.validate_signal_str(text) == text
+def test_packed_constructor_uses_actual_type() -> None:
+    class PackedBytes(bytes):
+        def __getattribute__(self, name: str) -> t.Any:
+            if name == "__class__":
+                return str
+            return super().__getattribute__(name)
+
+    packed = PackedBytes(b"\x00\x81\x02\xa5" * 8)
+    assert str(PdqSignal(packed=packed)) == "008102a5" * 8
+    with pytest.raises(TypeError):
+        PdqSignal.validate_signal_str(t.cast(str, packed))
+
+
+@pytest.mark.parametrize("suffix", ["", "\n"])
+def test_pdq_accepts_legacy_text_and_serializes_canonical_hex(suffix: str) -> None:
+    canonical = "008102a5" * 8
+    text = canonical + suffix
+    value = PdqSignal(text)
+
+    assert type(value) is PdqSignal
+    assert value == PdqSignal(packed=bytes.fromhex(canonical))
+    assert str(value) == canonical
+    assert PdqSignal.validate_signal_str(text) == canonical
+    assert PdqSignal.get_similar_signal(text, distance=0) == canonical
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a" * 63, "a" * 65, "g" * 64, "A" * 64, "aa " * 32, "aa" * 32 + "\r\n"],
+)
+def test_pdq_rejects_text_outside_legacy_validator_syntax(text: str) -> None:
+    with pytest.raises(ValueError):
+        PdqSignal(text)
+    with pytest.raises(ValueError):
+        PdqSignal.validate_signal_str(text)
+
+
+def test_pdq_text_validation_rejects_packed_bytes() -> None:
+    with pytest.raises(TypeError):
+        PdqSignal.validate_signal_str(t.cast(str, b"\x00" * 32))
