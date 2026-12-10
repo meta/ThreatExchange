@@ -8,6 +8,7 @@ Wrapper around the URL MD5 signal types.
 import typing as t
 import hashlib
 import random
+import re
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.url import URLContent
 
@@ -18,6 +19,8 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
 )
 
+_CANONICAL_MD5 = re.compile(r"[0-9a-f]{32}")
+
 
 class UrlMD5Signal(
     signal_base.SimpleSignalType,
@@ -27,20 +30,30 @@ class UrlMD5Signal(
     """
     Simple signal type for URL MD5s.
 
-    Instances keep the legacy text form: surrounding whitespace is stripped,
-    but case and non-hex content are preserved. Empty input is rejected before
-    stripping, so whitespace-only input still serializes as an empty string.
+    Canonical lowercase digests are stored as 16 packed bytes. Other legacy
+    values keep their stripped text so serialization preserves case and non-hex
+    content. Empty input is rejected before stripping, so whitespace-only input
+    still serializes as an empty string.
     """
 
-    __slots__ = ("_signal_str",)
+    __slots__ = ("_payload",)
 
     INDICATOR_TYPE = "HASH_URL_MD5"
 
     def __init__(self, signal_str: str) -> None:
-        self._signal_str = super().validate_signal_str(signal_str)
+        text = super().validate_signal_str(signal_str)
+        if not isinstance(text, str):
+            raise TypeError("URL MD5 signal must normalize to a str")
+        # Keep str subclasses intact if legacy validation returned one.
+        self._payload = (
+            bytes.fromhex(text)
+            if type(text) is str and _CANONICAL_MD5.fullmatch(text)
+            else text
+        )
 
     def __str__(self) -> str:
-        return self._signal_str
+        payload = self._payload
+        return payload if isinstance(payload, str) else payload.hex()
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
