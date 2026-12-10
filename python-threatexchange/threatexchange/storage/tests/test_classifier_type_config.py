@@ -1,6 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 from collections.abc import Mapping
+from unittest.mock import patch
 
 import pytest
 
@@ -75,6 +76,20 @@ def test_enabled_classifier_types(seed: int, sampled_class: type[Classifier]) ->
     assert store.get_enabled_classifier_types(seed) == expected
     assert reordered_store.get_enabled_classifier_types(seed) == expected
     assert store.get_enabled_classifier_types(seed) == expected
+
+
+@pytest.mark.parametrize("pid", [1, 3])
+def test_classifier_seed_defaults_to_current_process(pid: int) -> None:
+    name = SampledClassifier.get_name()
+    store = InMemoryClassifierTypeConfigStore(
+        {name: ClassifierTypeConfig(0.5, SampledClassifier)}
+    )
+    with patch("threatexchange.storage.interfaces.getpid", return_value=pid):
+        expected = store.get_enabled_classifier_types(seed=pid)
+        assert store.get_enabled_classifier_types() == expected
+        assert store.get_enabled_classifier_types(seed=None) == expected
+        assert store.get_enabled_classifier_types() == expected
+        assert store.get_enabled_classifier_types(seed=0) == {name: SampledClassifier}
 
 
 @pytest.mark.parametrize(("ratio", "enabled"), [(0.1, False), (0.2, True)])

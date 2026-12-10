@@ -30,6 +30,7 @@ follow the same interface.
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
+from os import getpid
 from random import Random
 import uuid
 import time
@@ -140,15 +141,22 @@ class IClassifierTypeConfigStore(metaclass=abc.ABCMeta):
 
     @t.final
     def get_enabled_classifier_types(
-        self, seed: int
+        self, seed: int | None = None
     ) -> t.Mapping[str, t.Type[Classifier]]:
         """
-        Return enabled classifier classes for a caller-provided seed.
+        Return enabled classifier classes for a seed.
+
+        If the seed is omitted or None, use the current process ID so repeated
+        calls in the same process use the same seed. Pass an integer to use a
+        specific seed regardless of which process calls this method.
 
         A ratio of 0.0 is always off and 1.0 is always on. Intermediate ratios
         compare a repeatable draw for the seed and classifier name to the ratio.
         Other classifiers do not affect that draw. The seed is not stored.
         """
+        if seed is None:
+            seed = getpid()
+
         return {
             name: config.classifier_type
             for name, config in self.get_classifier_type_configs().items()
