@@ -17,6 +17,7 @@ from threatexchange.signal_type.index import SignalTypeIndex
 from threatexchange.signal_type.signal_base import SignalType, SimilarityLevel
 
 _QUERY_BATCH_SIZE = 256
+_INDEX_BUILD_BATCH_SIZE = 100000
 
 
 class IndexBenchmarkCommand(Command):
@@ -64,6 +65,7 @@ class IndexBenchmarkCommand(Command):
         if self.num_queries <= 0:
             raise CommandError.user("--num-queries must be a positive integer")
 
+        print("-------SETTING UP-------")
         name = self.signal_type.get_name()
         has_generator = getattr_static(
             self.signal_type, "get_random_signal"
@@ -77,7 +79,6 @@ class IndexBenchmarkCommand(Command):
             seed = time_ns()
             print("using random seed of ", seed)
             print("use --seed ", seed, " to rerun with same random values")
-            print("")
 
         rng = random.Random(seed)
 
@@ -116,16 +117,32 @@ class IndexBenchmarkCommand(Command):
                 raise CommandError.user(
                     "--build-with-num-signals must be a positive integer"
                 )
-            # Use the dataset to populate the index
+            last_print = perf_counter()
             started = perf_counter()
+            # Use the dataset to populate the index
             index_list = [(h, i) for i, h in enumerate(dataset[:build_count])]
-            index = self.signal_type.get_index_cls().build(index_list)
+            index = self.signal_type.get_index_cls().build([])
+            offset = 0
+            print("Starting index build")
+            while offset <= build_count:
+                if perf_counter() - last_print > 5:
+                    print(f"Buidling Index: {offset/build_count:.2%} complete")
+                    last_print = perf_counter()
+                index.add_all(index_list[offset:(offset + _INDEX_BUILD_BATCH_SIZE)])
+                offset += _INDEX_BUILD_BATCH_SIZE
+            print("Index built, building query set")
             # If the signal type can generate similar hashes, do that, otherwise use a subset of the dataset
             query_list = dataset[:self.num_queries]
-            query_list = query_list if generate_similar is None else [generate_similar(val, similarity=SimilarityLevel.CLOSE) for val in query_list]
+            if generate_similar is not None:
+                last_print = perf_counter()
+                for i, value in enumerate(query_list):
+                    if i % _QUERY_BATCH_SIZE == 0 and perf_counter() - last_print > 5:
+                        print(f"Building query set: {i/self.num_queries:.2%} complete")
+                        last_print = perf_counter()
+                    query_list[i] = generate_similar(value, similarity=SimilarityLevel.CLOSE)
             build_elapsed = perf_counter() - started
             index_source = "Synthetic"
-
+            print("Queries built")
         elapsed, returned = self._benchmark(index, query_list)
         serialized_index = pickle.dumps(index)
         print(
@@ -152,10 +169,15 @@ class IndexBenchmarkCommand(Command):
         """Time queries and result consumption, excluding generation."""
         elapsed = 0.0
         returned = 0
+        last_print = perf_counter()
+        print("-------STARTING BENCHMARK-------")
         for offset in range(0, self.num_queries, _QUERY_BATCH_SIZE):
             size = min(_QUERY_BATCH_SIZE, self.num_queries - offset)
             queries = query_list[offset:(offset+size)]
             started = perf_counter()
+            if perf_counter() - last_print > 5:
+                print(f"Benchmark progress: {offset/self.num_queries:.2%}")
+                last_print = perf_counter()
             for query in queries:
                 returned += sum(1 for _ in index.query(query))
             elapsed += perf_counter() - started
