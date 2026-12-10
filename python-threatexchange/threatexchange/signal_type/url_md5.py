@@ -32,32 +32,39 @@ class UrlMD5Signal(
 
     Canonical lowercase digests are stored as 16 packed bytes. Other legacy
     values keep their stripped text so serialization preserves case and non-hex
-    content. Empty input is rejected before stripping, so whitespace-only input
-    still serializes as an empty string.
+    content. ``fromStr`` rejects empty input before stripping, so nonempty
+    whitespace-only input still serializes as an empty string.
     """
 
     __slots__ = ("_payload",)
 
     INDICATOR_TYPE = "HASH_URL_MD5"
 
-    def __init__(self, signal_str: str) -> None:
-        text = super().validate_signal_str(signal_str)
-        if not isinstance(text, str):
+    def __init__(self, payload: bytes | str) -> None:
+        """Store a 16-byte digest or already-normalized legacy text."""
+        if type(payload) is not bytes and issubclass(type(payload), bytes):
+            payload = bytes.__bytes__(t.cast(bytes, payload))
+        if type(payload) is bytes:
+            if len(payload) != 16:
+                raise ValueError("packed URL MD5 digest must be 16 bytes")
+        elif not issubclass(type(payload), str):
+            raise TypeError("URL MD5 payload must be packed bytes or text")
+        self._payload = payload
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Parse a signal string using the existing URL MD5 validation rules."""
+        text = cls.validate_signal_str(signal_str)
+        if not issubclass(type(text), str):
             raise TypeError("URL MD5 signal must normalize to a str")
         # Keep str subclasses intact if legacy validation returned one.
-        self._payload = (
-            bytes.fromhex(text)
-            if type(text) is str and _CANONICAL_MD5.fullmatch(text)
-            else text
-        )
+        if type(text) is str and _CANONICAL_MD5.fullmatch(text):
+            return cls(bytes.fromhex(text))
+        return cls(text)
 
     def __str__(self) -> str:
         payload = self._payload
         return payload if isinstance(payload, str) else payload.hex()
-
-    @classmethod
-    def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

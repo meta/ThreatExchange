@@ -32,17 +32,39 @@ def test_can_hash_full_url():
     ],
 )
 def test_url_md5_preserves_legacy_text(value: str, expected: str) -> None:
-    assert str(UrlMD5Signal(value)) == expected
-    assert UrlMD5Signal.validate_signal_str(value) == expected
+    validated = UrlMD5Signal.validate_signal_str(value)
+    assert validated == expected
+    assert str(UrlMD5Signal.fromStr(value)) == validated
     if expected:
-        assert str(UrlMD5Signal(expected)) == expected
+        assert str(UrlMD5Signal.fromStr(expected)) == expected
 
 
 def test_url_md5_packs_canonical_digest() -> None:
     digest = "00" + "ab" * 15
-    value = UrlMD5Signal("\u2003" + digest + "\n")
-    assert value._payload == b"\x00" + b"\xab" * 15
+    packed = b"\x00" + b"\xab" * 15
+    value = UrlMD5Signal.fromStr("\u2003" + digest + "\n")
+    assert value._payload == packed
     assert str(value) == digest
+    assert str(UrlMD5Signal(packed)) == digest
+
+
+def test_url_md5_rejects_wrong_packed_width() -> None:
+    with pytest.raises(ValueError, match="must be 16 bytes"):
+        UrlMD5Signal(b"\x00" * 15)
+
+
+def test_url_md5_accepts_packed_bytes_subclass() -> None:
+    class PackedDigest(bytes):
+        def __getattribute__(self, name: str) -> object:
+            if name == "__class__":
+                return str
+            return super().__getattribute__(name)
+
+    signal = UrlMD5Signal(PackedDigest(b"\xab" * 16))
+    assert type(signal._payload) is bytes
+    assert str(signal) == "ab" * 16
+    with pytest.raises(ValueError, match="must be 16 bytes"):
+        UrlMD5Signal(PackedDigest(b"\x00" * 15))
 
 
 def test_url_md5_preserves_str_subclass_output() -> None:
@@ -56,13 +78,13 @@ def test_url_md5_preserves_str_subclass_output() -> None:
             return super().__getattribute__(name)
 
     text = LegacyText("ab" * 16)
-    assert str(UrlMD5Signal(text)) is text
+    assert str(UrlMD5Signal.fromStr(text)) is text
     assert UrlMD5Signal.validate_signal_str(text) is text
 
 
 def test_url_md5_rejects_empty_input() -> None:
     with pytest.raises(ValueError, match="empty hash"):
-        UrlMD5Signal("")
+        UrlMD5Signal.fromStr("")
     with pytest.raises(ValueError, match="empty hash"):
         UrlMD5Signal.validate_signal_str("")
 
@@ -73,10 +95,13 @@ def test_url_md5_index_preserves_exact_keys() -> None:
     idx = UrlMD5Signal.get_index_cls().build(
         [(lower, "first"), (upper, "uppercase"), (lower, "second"), ("", "blank")]
     )
-    assert [m.metadata for m in idx.query(str(UrlMD5Signal(f" {lower}\n")))] == [
-        "first",
-        "second",
+    queries = [
+        (f" {lower}\n", ["first", "second"]),
+        (upper, ["uppercase"]),
+        (" \t", ["blank"]),
+        ("00" + "Ab" * 15, []),
     ]
-    assert [m.metadata for m in idx.query(str(UrlMD5Signal(upper)))] == ["uppercase"]
-    assert [m.metadata for m in idx.query(str(UrlMD5Signal(" \t")))] == ["blank"]
-    assert not idx.query(str(UrlMD5Signal("00" + "Ab" * 15)))
+    for text, expected in queries:
+        key = str(UrlMD5Signal.fromStr(text))
+        assert key == UrlMD5Signal.validate_signal_str(text)
+        assert [m.metadata for m in idx.query(key)] == expected
