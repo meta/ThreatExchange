@@ -28,9 +28,14 @@ follow the same interface.
 """
 
 import abc
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+import uuid
 import time
+from types import TracebackType
 import typing as t
+
+
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.index import SignalTypeIndex
@@ -561,3 +566,96 @@ class IUnifiedStore(
     in development - the option to pass them more narrowly is helpful
     mostly for typing.
     """
+
+
+@dataclass
+class SignalQueryHistoryRecord:
+    """
+    The record of a match attempt against stored signals
+    """
+
+    kind: str  # Some of the starting types: "file", "url", "raw_hash"
+    content_ref: str  # The literal file or URL argument, or empty if raw hashes
+    signal_type_name_to_signal: dict[str, str]
+
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    timestamp: int = field(
+        default_factory=lambda: int(time.time())
+    )  # The time of the query
+
+    def __str__(self) -> str:
+        """Oneline string for logging"""
+        dt = datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %I:%M%p")
+        return f"m{self.id} {dt} {self.kind} {self.content_ref}"
+
+    def pretty_str(self) -> str:
+        """Multiline string for humans"""
+        pieces = [str(self)]
+        for st_name, signal in self.signal_type_name_to_signal.items():
+            pieces.append(f"  {st_name} {signal}")
+        return "\n".join(pieces)
+
+
+class ISignalQueryHistoryStore(abc.ABC):
+    """
+    Store and access recent lookup queries against the system.
+
+    There are some useful features you can unlock if you can remember
+    recent queries against the your datasets. For example, building a
+    map of 'recent uploads' can help you cluster and understand trends
+    in content on your platform.
+
+    Depending on the implementation, this may not be persisted (e.g.
+    only in-memory).
+    """
+
+    @classmethod
+    @abc.abstractmethod
+    def init(cls, limit: int | None = 1000) -> t.Self:
+        """
+        Access a store that retains the newest `limit` records on append.
+
+        Use limit = None to store as much as the implementation allows.
+        """
+
+    @abc.abstractmethod
+    def list(self, last_n: int | None = None) -> list[SignalQueryHistoryRecord]:
+        """
+        Return up to last_n records, newest first, or None for all available.
+        """
+
+    @abc.abstractmethod
+    def append(self, record: SignalQueryHistoryRecord) -> str:
+        """
+        Save a new record, possibly discarding older records.
+
+        The implementation may dedupe based on inputs.
+
+        Returns the ID assigned to the record
+        (usually the same as the one passed in)
+        """
+
+    @abc.abstractmethod
+    def get(self, id: str) -> SignalQueryHistoryRecord | None:
+        """Return the record with this ID, or None if it isn't retained."""
+
+    def __enter__(self) -> t.Self:
+        """
+        If flushing history is slow, defer flushing history until exit.
+
+        If the implementation supports it, it will hold persisting history
+        until the final __exit__ is called.
+
+        This is primarily meant as an optimization for the CLI, and most
+        implementations don't need it.
+        """
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ):
+        """Flush history if the implementation supports it"""
+        pass

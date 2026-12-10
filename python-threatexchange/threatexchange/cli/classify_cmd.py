@@ -11,10 +11,16 @@ import typing as t
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli import command_base
+from threatexchange.classifier.classifier import (
+    ClassificationResult,
+    Classifier,
+    TClassificationInfo,
+)
 from threatexchange.classifier.openai_moderation import (
     OpenAIModerationClassifier,
     MissingAPIKeyError,
 )
+from threatexchange.content_type.text import TextContent
 
 
 class ClassifyCommand(command_base.CommandWithSubcommands):
@@ -81,19 +87,20 @@ class ClassifyTextCommand(command_base.Command):
         else:
             text = self.input
 
-        # Default to mod-api if no API flag specified
-        # (currently only mod-api is supported)
+        classifier = self._make_classifier()
         try:
-            classifier = OpenAIModerationClassifier(model=self.model)
-        except MissingAPIKeyError as e:
-            raise CommandError.user(str(e)) from e
-
-        try:
-            result = classifier.classify_text(text)
+            result = classifier.classify(TextContent, text)
         except Exception as e:
             raise CommandError.external_dependency(f"API error: {e}") from e
 
         _print_classification_result(result, self.show_all)
+
+    def _make_classifier(self) -> Classifier:
+        """Keep legacy OpenAI options and credential errors at construction."""
+        try:
+            return OpenAIModerationClassifier(model=self.model)
+        except MissingAPIKeyError as e:
+            raise CommandError.user(str(e)) from e
 
 
 class ClassifyImageCommand(command_base.Command):
@@ -190,12 +197,12 @@ class ClassifyHybridCommand(command_base.Command):
         raise CommandError.user("Hybrid classification is not implemented yet")
 
 
-def _print_classification_result(result, show_all: bool) -> None:
-    """Print classification results in a formatted table."""
-    if show_all:
-        items = sorted(result.labels.items())
-    else:
-        items = sorted((l, i) for l, i in result.labels.items() if i.is_match)
+def _print_classification_result(
+    result: ClassificationResult[TClassificationInfo], show_all: bool
+) -> None:
+    """Print labels with the classifier's optional display weight."""
+    labels = result.labels if show_all else result.positive_labels
+    items = sorted(labels.items())
 
     if not items:
         print("None")
@@ -203,7 +210,7 @@ def _print_classification_result(result, show_all: bool) -> None:
         max_len = max(len(l) for l, _ in items)
         for label, info in items:
             flag = "FLAGGED" if info.is_match else ""
-            print(f"  {label:<{max_len}}  {info.score:>6.2%}  {flag}")
+            print(f"  {label:<{max_len}}  {info.weight_str():>6}  {flag}")
 
 
 ClassifyCommand._SUBCOMMANDS = [

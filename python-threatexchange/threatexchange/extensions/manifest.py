@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import importlib
 import typing as t
 
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.content_type.content_base import ContentType
@@ -29,6 +30,7 @@ class ThreatExchangeExtensionManifest:
     signal_types: t.Tuple[t.Type[SignalType], ...] = ()
     content_types: t.Tuple[t.Type[ContentType], ...] = ()
     apis: t.Tuple[t.Type[SignalExchangeAPI], ...] = ()
+    classifiers: t.Tuple[t.Type[Classifier], ...] = ()
 
     @classmethod
     def load_from_module_name(
@@ -37,7 +39,16 @@ class ThreatExchangeExtensionManifest:
         """Following the expected conventions, load an extension"""
         try:
             module = importlib.import_module(module_name)
-        except (ImportError, ValueError):
+        except ImportError as exc:
+            missing = exc.name if isinstance(exc, ModuleNotFoundError) else None
+            if missing and (
+                module_name == missing or module_name.startswith(f"{missing}.")
+            ):
+                raise ValueError(f"No such module '{module_name}'") from exc
+            raise ValueError(
+                f"Could not import extension module '{module_name}': {exc}"
+            ) from exc
+        except ValueError:
             raise ValueError(f"No such module '{module_name}'")
 
         try:

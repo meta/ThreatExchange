@@ -1,6 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import pytest
+import re
 import sys
 import typing as t
 
@@ -21,7 +22,11 @@ def test_all_helps(te_cli: ThreatExchangeCLIE2eHelper, pytestconfig: Config):
     """
     global _PRINT_TO_STDERR
     _PRINT_TO_STDERR = pytestconfig.getoption("verbose") > 0
-    te_cli.cli_call()  # root help
+    assert re.sub(r"\x1b\[[0-9;]*m", "", te_cli.cli_call()).split()[:3] == [
+        "usage:",
+        "threatexchange",
+        "[-h]",
+    ]
     _run_help(te_cli)  # root help
     for command in main.get_subcommands():
         _recurse(te_cli, command)

@@ -3,6 +3,7 @@
 import pathlib
 import tempfile
 import os
+from unittest.mock import patch
 from PIL import Image
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
@@ -11,6 +12,8 @@ from threatexchange.cli.tests.e2e_test_helper import (
 from threatexchange.content_type.content_base import RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.sha256 import VideoSHA256Signal
+from threatexchange.signal_type.url_md5 import UrlMD5Signal
 
 
 class MatchCommandTest(ThreatExchangeCLIE2eTest):
@@ -43,6 +46,151 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             ("-H", "--only-signal", "video_md5", "video", "--", not_hash),
             f"{not_hash!r} from .* is not a valid hash for video_md5",
         )
+
+    def test_hash_with_matching_prefix(self):
+        # This is the "<signal type> <hash>" format that the hash command prints
+        hash = VideoMD5Signal.get_examples()[0]
+        self.assert_cli_output(
+            ("-H", "--only-signal", "video_md5", "video", "--", f"video_md5 {hash}"),
+            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+        )
+
+    def test_hash_with_mismatched_prefix(self):
+        hash = VideoMD5Signal.get_examples()[0]
+        self.assert_cli_usage_error(
+            ("-H", "--only-signal", "video_md5", "video", "--", f"pdq {hash}"),
+            "is not a valid hash for video_md5",
+        )
+        self.assert_cli_usage_error(
+            ("-H", "--only-signal", "video_md5", "video", "--", f"video_sha256 {hash}"),
+            "is not a valid hash for video_md5",
+        )
+
+    def test_hash_with_prefix_but_invalid_hash(self):
+        for line in ("video_md5 this is not an md5", "video_md5"):
+            self.assert_cli_usage_error(
+                ("-H", "--only-signal", "video_md5", "video", "--", line),
+                "is not a valid hash for video_md5",
+            )
+
+    def test_bare_hash_when_only_one_type_applies(self):
+        self.assert_cli_output(
+            ("-H", "url", "--", UrlMD5Signal.get_examples()[0]),
+            "url_md5 - (Sample Signals) INVESTIGATION_SEED",
+        )
+
+    def test_multiple_types_require_applicable_prefix_with_value(self):
+        signal = VideoMD5Signal.get_examples()[0]
+        for row in (signal, "video_md5", f"unknown {signal}", f"pdq {signal}"):
+            with self.subTest(row=row):
+                self.assert_cli_usage_error(
+                    ("-H", "video", "--", row),
+                    "expected '<signal_type> <signal_value>'.*--only-signal",
+                )
+        self.assert_cli_usage_error(
+            ("-H", "video", "--", f"video_sha256 {signal}"),
+            "is not a valid hash for video_sha256",
+        )
+
+    def test_mixed_types_from_stdin_keep_order_and_dedup_per_type(self):
+        sha256 = VideoSHA256Signal.get_examples()[0]
+        md5, other_md5 = VideoMD5Signal.get_examples()[:2]
+        rows = f"\nvideo_md5\t{md5}\nvideo_sha256 {sha256}  \nvideo_md5 {other_md5}\n"
+        expected = [
+            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+        ]
+        with tempfile.TemporaryFile(mode="w+t") as stdin:
+            stdin.write(rows)
+            for args, matches in (((), expected), (("-A",), expected + expected[:1])):
+                stdin.seek(0)
+                with patch("sys.stdin", stdin):
+                    self.assert_cli_output(
+                        ("-H", *args, "video", "-"), "\n".join(matches)
+                    )
+
+    def test_inferred_type_receives_whole_signal_value(self):
+        self.cli_call("tx", "fetch")
+        md5 = VideoMD5Signal.get_examples()[0]
+        value = "synthetic  value with\ta tab"
+        with patch.object(
+            VideoMD5Signal, "validate_signal_str", return_value=md5
+        ) as validate:
+            self.assert_cli_output(
+                ("-H", "video", "--", f"video_md5 {value}"),
+                "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            )
+        validate.assert_called_once_with(value)
+
+    def test_known_prefix_with_missing_index_is_skipped(self):
+        self.cli_call("tx", "fetch")
+        self.cli_call(
+            "tx", "dataset", "rebuild-indices", "--clear", "-s", "video_sha256"
+        )
+        md5 = VideoMD5Signal.get_examples()[0]
+        self.assert_cli_output(
+            ("-H", "video", "--", f"video_sha256 not-used\nvideo_md5 {md5}"),
+            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+        )
+        self.assert_cli_usage_error(
+            ("-H", "video", "--", md5), "expected '<signal_type> <signal_value>'"
+        )
+        self.cli_call("tx", "dataset", "rebuild-indices", "--clear", "-s", "video_md5")
+        self.assert_cli_output(("-H", "video", "--", f"video_md5 {md5}"), "")
+        self.assert_cli_usage_error(
+            ("-H", "video", "--", md5), "expected '<signal_type> <signal_value>'"
+        )
+
+    def test_invalid_row_does_not_print_earlier_matches_from_same_file(self):
+        self.cli_call("tx", "fetch")
+        md5 = VideoMD5Signal.get_examples()[0]
+        with patch("threatexchange.cli.match_cmd.print", create=True) as output:
+            self.assert_cli_usage_error(
+                ("-H", "video", "--", f"video_md5 {md5}\nvideo_sha256 {md5}"),
+                "is not a valid hash for video_sha256",
+            )
+        output.assert_not_called()
+
+    def test_inference_does_not_accept_photo_preprocessing_shape(self):
+        # Inferred prefixes start at column one; rotation labels are not type names.
+        signal = VideoMD5Signal.get_examples()[0]
+        for row in (f" video_md5 {signal}", f"ORIGINAL video_md5 {signal}"):
+            with self.subTest(row=row):
+                self.assert_cli_usage_error(
+                    ("-H", "video", "--", row),
+                    "expected '<signal_type> <signal_value>'",
+                )
+
+    def test_hashes_file_with_mixed_prefixes_and_whitespace(self):
+        hash = VideoMD5Signal.get_examples()[0]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            hashes_file = pathlib.Path(tmp_dir) / "hashes.txt"
+            hashes_file.write_text(
+                f"  video_md5 {hash}  \n\n{hash}\nvideo_md5\t{hash}\n   \n"
+            )
+            # --all so that each of the three hashes is reported
+            self.assert_cli_output(
+                ("-H", "-A", "--only-signal", "video_md5", "video", str(hashes_file)),
+                ["video_md5 - (Sample Signals) INVESTIGATION_SEED"] * 3,
+            )
+
+    def test_hash_command_output_can_be_matched(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # An empty file has a well known MD5 that is in the sample data
+            content_file = pathlib.Path(tmp_dir) / "empty.bin"
+            content_file.write_bytes(b"")
+            # "tx" makes cli_call skip the default "match" subcommand
+            hash_output = self.cli_call("tx", "hash", "video", str(content_file))
+            assert hash_output.startswith("video_md5 ")
+            assert "\nvideo_sha256 " in hash_output
+
+            hashes_file = pathlib.Path(tmp_dir) / "hashes.txt"
+            hashes_file.write_text(hash_output)
+            self.assert_cli_output(
+                ("-H", "video", str(hashes_file)),
+                "video_md5 - (Sample Signals) INVESTIGATION_SEED\n"
+                "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+            )
 
     def test_non_photo_match_with_rotations(self):
         with tempfile.NamedTemporaryFile() as f:

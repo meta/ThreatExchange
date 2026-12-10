@@ -12,8 +12,11 @@ from threatexchange.signal_type.pdq.pdq_hasher import pdq_from_bytes
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type import signal_base
+from threatexchange.signal_type.signal_base import SimilarityLevel
 from threatexchange.signal_type.pdq.pdq_utils import (
+    BITS_IN_PDQ,
     simple_distance,
+    pdq_with_hamming_distance,
     PDQ_CONFIDENT_MATCH_THRESHOLD,
 )
 from threatexchange.exchanges.impl.fb_threatexchange_signal import (
@@ -23,10 +26,11 @@ from threatexchange.signal_type.pdq.pdq_index import PDQIndex
 
 
 class PdqSignal(
+    bytes,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
+    signal_base.CanGenerateSimilarSignal,
 ):
     """
     PDQ is an open source photo similarity algorithm.
@@ -40,13 +44,50 @@ class PdqSignal(
     Which distance to use can differ based on the type of content being
     searched for. While the PDQ documentation suggests certain thresholds,
     they can sometimes vary depending on what you are comparing against.
+
+    Instances are immutable 32-byte values without instance attributes or
+    weak references. Use ``fromStr`` to parse hex text and ``str`` to produce
+    canonical lowercase hex.
     """
+
+    # All supporting signal bases must be slotted for this value to have no dict.
+    __slots__ = ()
+
+    def __new__(cls, packed: bytes) -> t.Self:
+        """Construct from exactly 32 immutable packed bytes in hex display order."""
+        # Normalize bytes subclasses without invoking their conversion overrides.
+        packed = bytes.__bytes__(packed)
+        if len(packed) != BITS_IN_PDQ // 8:
+            raise ValueError("PDQ hash must be 32 bytes")
+        return super().__new__(cls, packed)
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Decode hex text with ``bytes.fromhex`` and require exactly 32 bytes.
+
+        Uppercase digits and ASCII whitespace between byte pairs are allowed.
+        """
+        return cls(bytes.fromhex(signal_str))
+
+    def __str__(self) -> str:
+        return self.hex()
 
     INDICATOR_TYPE = "HASH_PDQ"
 
     # This may need to be updated (TODO make more configurable)
     # Images with less than quality 50 are too unreliable to match on
     QUALITY_THRESHOLD = 50
+
+    # Hamming distance used by get_similar_signal() for each SimilarityLevel.
+    # For reference, two unrelated random hashes average 128 bits apart.
+    SIMILARITY_LEVEL_DISTANCES: t.ClassVar[t.Mapping[SimilarityLevel, int]] = {
+        SimilarityLevel.NEAR_DUPLICATE: 3,
+        SimilarityLevel.CLOSE: 8,
+        SimilarityLevel.MAX_DEFAULT_MATCH_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD,
+        SimilarityLevel.MIN_DEFAULT_NONMATCHING_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD + 1,
+        SimilarityLevel.FAR: 90,
+    }
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -83,9 +124,30 @@ class PdqSignal(
         return pdq_hash
 
     @classmethod
-    def get_random_signal(cls) -> str:
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
         # Generate a random hexadecimal string of length 64
-        return f"{random.randrange(16**64):064x}"
+        source = rng if rng is not None else random
+        return f"{source.randrange(16**64):064x}"
+
+    @classmethod
+    def get_similar_signal(
+        cls,
+        signal_str: str,
+        *,
+        similarity: SimilarityLevel = SimilarityLevel.CLOSE,
+        distance: int | None = None,
+    ) -> str:
+        """
+        Returns a random PDQ hash a fixed hamming distance from signal_str.
+
+        The distance comes from SIMILARITY_LEVEL_DISTANCES for `similarity`,
+        unless `distance` (an exact hamming distance, 0-256) is given, in
+        which case `similarity` is ignored.
+        """
+        cls.validate_signal_str(signal_str)
+        if distance is None:
+            distance = cls.SIMILARITY_LEVEL_DISTANCES[similarity]
+        return pdq_with_hamming_distance(signal_str, distance)
 
     @staticmethod
     def get_examples() -> t.List[str]:

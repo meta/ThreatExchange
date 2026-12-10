@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 import typing as t
 from threatexchange.extensions.vpdq.vpdq_util import VpdqCompactFeature
-from threatexchange.tests.hashing.utils import get_random_hash
+from threatexchange.signal_type.pdq.signal import PdqSignal
 
 
 def get_random_vpdq_features(
@@ -9,7 +9,9 @@ def get_random_vpdq_features(
 ) -> t.List[VpdqCompactFeature]:
     """Return a List which contains frame_count random VPDQ features with same quality and each feature's time stamp differs by seconds_per_frame"""
     return pdq_hashes_to_vpdq_features(
-        [get_random_hash() for _ in range(frame_count)], seconds_per_frame, quality
+        [PdqSignal.get_random_signal() for _ in range(frame_count)],
+        seconds_per_frame,
+        quality,
     )
 
 

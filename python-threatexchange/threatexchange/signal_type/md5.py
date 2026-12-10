@@ -24,7 +24,6 @@ class VideoMD5Signal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
-    signal_base.CanGenerateRandomSignal,
 ):
     """
     Simple signal type for Video MD5s.
@@ -72,8 +71,9 @@ class VideoMD5Signal(
         return bytes_hash.hexdigest()
 
     @classmethod
-    def get_random_signal(cls) -> str:
-        return f"{random.randrange(16**32):032x}"
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        source = rng if rng is not None else random
+        return f"{source.randrange(16**32):032x}"
 
     @staticmethod
     def get_examples() -> t.List[str]:

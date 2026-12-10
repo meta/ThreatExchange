@@ -6,6 +6,8 @@ Wrapper around the raw text signal type.
 """
 
 from dataclasses import dataclass
+import random
+import string
 import typing as t
 
 from weighted_levenshtein import lev
@@ -94,6 +96,18 @@ class RawTextSignal(
     @classmethod
     def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:
         return LevenshteinLinearSearch
+
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Generate eight space-separated groups of six lowercase ASCII letters.
+
+        These are synthetic strings for the ASCII-based matcher, not natural text.
+        """
+        source = rng if rng is not None else random
+        return " ".join(
+            "".join(source.choices(string.ascii_lowercase, k=6)) for _ in range(8)
+        )
 
     @staticmethod
     def get_examples() -> t.List[str]:

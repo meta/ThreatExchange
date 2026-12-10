@@ -65,7 +65,6 @@ from threatexchange.storage.interfaces import (
     BankConfig,
     FetchStatus,
     SignalTypeIndexBuildCheckpoint,
-    BankContentIterationItem,
     SignalExchangeAPIConfig,
 )
 from OpenMediaMatch.storage.interface import BankContentConfig
@@ -253,14 +252,6 @@ class ContentSignal(db.Model):  # type: ignore[name-defined]
             "incremental_index_build_idx", "signal_type", "create_time", "content_id"
         ),
     )
-
-    def as_iteration_item(self) -> BankContentIterationItem:
-        return BankContentIterationItem(
-            signal_type_name=self.signal_type,
-            signal_val=self.signal_val,
-            bank_content_id=self.content_id,
-            bank_content_timestamp=int(self.create_time.timestamp()),
-        )
 
 
 class ExchangeConfig(db.Model):  # type: ignore[name-defined]

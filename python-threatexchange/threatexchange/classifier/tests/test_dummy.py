@@ -47,6 +47,13 @@ def test_classify_with_vowels() -> None:
     assert str(result) == "vowel(0.83),consonant(0.17)"
 
 
+def test_classify_with_digits() -> None:
+    result = CLASSIFIER.classify_text("Room 12")
+    digit = result.labels["digit"]
+    assert digit.is_match
+    assert digit.weight == 2 / 7
+
+
 def test_classify_email() -> None:
     result = CLASSIFIER.classify_text("Contact us at test@example.com for help")
     assert result.has_match

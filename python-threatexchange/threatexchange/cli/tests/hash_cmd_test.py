@@ -113,6 +113,21 @@ def test_rotations_with_photo_content(hash_cli: ThreatExchangeCLIE2eHelper):
     )
 
 
+def test_rotations_with_small_png(
+    hash_cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    photo = tmp_path / "small.png"
+    pixels = bytes((17 * x + 29 * y) % 256 for y in range(64) for x in range(64))
+    Image.frombytes("L", (64, 64), pixels).save(photo)
+
+    plain_hash = hash_cli.cli_call("-S", "pdq", "photo", str(photo)).strip()
+    assert plain_hash.startswith("pdq ")
+    hash_cli.assert_cli_output(
+        ("--photo-preprocess=rotations", "-S", "pdq", "photo", str(photo)),
+        {0: f"ORIGINAL {plain_hash}"},
+    )
+
+
 def test_unletterbox_with_non_photo_content(
     hash_cli: ThreatExchangeCLIE2eHelper, tmp_file: pathlib.Path
 ):

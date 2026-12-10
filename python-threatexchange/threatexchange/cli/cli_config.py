@@ -11,11 +11,7 @@ a file (likely ~/.threatexchange)
 from dataclasses import dataclass, field
 import sys
 import typing as t
-import json
 import pathlib
-import logging
-
-from dacite import WrongTypeError
 
 from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
@@ -30,6 +26,8 @@ from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchan
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
+from threatexchange.cli.collab_config_store import FileCollaborationConfigStore
+from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.storage import interfaces as iface
 from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
@@ -49,7 +47,7 @@ class CLiConfig:
     # Every item needs a default for backwards compatibility
 
 
-class CliState(collab_config.CollaborationConfigStoreBase):
+class CliState(FileCollaborationConfigStore):
     """
     A wrapper around stateful information stored for the CLI.
 
@@ -61,14 +59,7 @@ class CliState(collab_config.CollaborationConfigStoreBase):
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
     ):
-        self._dir = dir.expanduser()
-
-        self._name_to_ctype = {ft.get_name(): ft.get_config_cls() for ft in fetch_types}
-
-        self._cache: t.Optional[t.Dict[str, collab_config.CollaborationConfigBase]] = (
-            None
-        )
-
+        super().__init__(fetch_types, dir)
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
@@ -80,10 +71,6 @@ class CliState(collab_config.CollaborationConfigStoreBase):
             cfg.write_text("{}")
 
     @property
-    def collab_dir(self) -> pathlib.Path:
-        return self._dir / "collab_configs/"
-
-    @property
     def fetched_state_dir(self) -> pathlib.Path:
         return self._dir / "fetched"
 
@@ -92,13 +79,12 @@ class CliState(collab_config.CollaborationConfigStoreBase):
         return self._dir / "index/"
 
     @property
+    def history_file(self) -> pathlib.Path:
+        return self._dir / "history.json"
+
+    @property
     def config_file(self) -> pathlib.Path:
         return self._dir / "config.json"
-
-    def path_for_collab_config(
-        self, config: collab_config.CollaborationConfigBase
-    ) -> pathlib.Path:
-        return self.collab_dir / f"{config.name}.json"
 
     def get_persistent_config(self) -> CLiConfig:
         return dataclass_json.dataclass_load_file(
@@ -113,55 +99,6 @@ class CliState(collab_config.CollaborationConfigStoreBase):
         api: t.Type[SignalExchangeAPI],
     ) -> pathlib.Path:
         return self.fetched_state_dir / f"{api.get_name()}/"
-
-    def get_collab_names_without_loading(self) -> t.List[str]:
-        if self._cache is not None:
-            return list(self._cache)
-        return [str(p) for p in self.collab_dir.glob("*.json")]
-
-    def get_all_collabs(self) -> t.List[collab_config.CollaborationConfigBase]:
-        """
-        Get all CollaborationConfigs, already resolved to the correct type
-        """
-        if self._cache is None:
-            collab_dir = self.collab_dir
-
-            ret = []
-            for f in collab_dir.glob("*.json"):
-                if not f.is_file():
-                    logging.warning("Ignoring strange file in collab dir: %s", f)
-                    continue
-                with f.open() as fp:
-                    try:
-                        content = json.load(fp)
-                    except json.JSONDecodeError:
-                        logging.exception("Failed to parse collab config: %s", f)
-                        continue
-                    ctype = None
-                    if isinstance(content, dict):
-                        ctype = self._name_to_ctype.get(
-                            content.get("api")  # type: ignore
-                        )
-                    if ctype is None:
-                        logging.warning("Ignoring collab config of unknown type: %s", f)
-                        continue
-                try:
-                    config = dataclass_json.dataclass_load_dict(content, ctype)
-                    ret.append(config)
-                except WrongTypeError:
-                    logging.exception("Failed to parse collab config: %s", f)
-            self._cache = {c.name: c for c in ret}
-        return list(self._cache.values())
-
-    def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
-        """Create or update a collaboration"""
-        assert collab.api, "didn't set API?"
-        path = self.path_for_collab_config(collab)
-        dataclass_json.dataclass_dump_file(path, collab)
-
-    def delete_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
-        """Delete a collaboration"""
-        self.path_for_collab_config(collab).unlink(missing_ok=True)
 
 
 @dataclass
@@ -229,6 +166,9 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self.index = CliIndexStore(cli_state.index_dir)
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
+        self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
+            cli_state.history_file, 1024
+        )
 
     def _create_or_update_signal_type_override(
         self, signal_type: str, enabled_ratio: float

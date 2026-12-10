@@ -5,7 +5,9 @@ Core abstractions for signal types.
 """
 
 import abc
+import enum
 import pathlib
+import random
 import typing as t
 
 from threatexchange import common
@@ -70,6 +72,8 @@ class SignalType(abc.ABC):
     uploading it to SignalAPIs is always straightforward.
     """
 
+    __slots__ = ()
+
     @classmethod
     def get_name(cls) -> str:
         """A compact name in lower_with_underscore style (used in filenames)"""
@@ -114,11 +118,28 @@ class SignalType(abc.ABC):
         """
         return []
 
+    @classmethod
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
+        """
+        Return a random value from get_examples().
+
+        Reuse a seeded Random for a reproducible sequence without changing the
+        module-level random state. Omitting rng or passing None uses that state.
+        The default raises ValueError if the signal type has no examples.
+        Override this method to generate synthetic signals instead of sampling.
+        """
+        examples = cls.get_examples()
+        if not examples:
+            raise ValueError(f"{cls.__name__} has no example signals to sample")
+        return random.choice(examples) if rng is None else rng.choice(examples)
+
 
 class FileHasher(abc.ABC):
     """
     This class can hash files.
     """
+
+    __slots__ = ()
 
     @classmethod
     @abc.abstractmethod
@@ -180,6 +201,8 @@ class BytesHasher(FileHasher):
     This class can hash bytes.
     """
 
+    __slots__ = ()
+
     @classmethod
     @abc.abstractmethod
     def hash_from_bytes(cls, bytes_: bytes) -> str:
@@ -201,6 +224,8 @@ class SimpleSignalType(SignalType):
 
     Assumes that the signal type can easily merge on a string.
     """
+
+    __slots__ = ()
 
     @classmethod
     def compare_hash(cls, hash1: str, hash2: str) -> SignalComparisonResult:
@@ -229,7 +254,26 @@ class TrivialSignalTypeIndex(index.SignalTypeIndex[index.T]):
         l.append(entry)
 
 
-class TrivialLinearSearchHashIndex(index.SignalTypeIndex[index.T]):
+class _LinearSearchIndex(index.SignalTypeIndex[index.T]):
+    def __init__(self) -> None:
+        self.state: t.List[t.Tuple[str, index.T]] = []
+
+    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
+        ret = []
+        for signal, payload in self.state:
+            res = self._compare_signal(signal, query_hash)
+            if res.match:
+                ret.append(index.IndexMatch(res.distance, payload))
+        return ret
+
+    def add(self, signal_str: str, entry: index.T) -> None:
+        self.state.append((signal_str, entry))
+
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        raise NotImplementedError
+
+
+class TrivialLinearSearchHashIndex(_LinearSearchIndex[index.T]):
     """
     Index that does a linear search and serializes with pickle
 
@@ -240,22 +284,11 @@ class TrivialLinearSearchHashIndex(index.SignalTypeIndex[index.T]):
     # If pickle would behave expectedly here
     _SIGNAL_TYPE: t.Type[FileHasher]
 
-    def __init__(self) -> None:
-        self.state: t.List[t.Tuple[str, index.T]] = []
-
-    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
-        ret = []
-        for hash, payload in self.state:
-            res = self._SIGNAL_TYPE.compare_hash(hash, query_hash)
-            if res.match:
-                ret.append(index.IndexMatch(res.distance, payload))
-        return ret
-
-    def add(self, signal_str: str, entry: index.T) -> None:
-        self.state.append((signal_str, entry))
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        return self._SIGNAL_TYPE.compare_hash(signal, query_hash)
 
 
-class TrivialLinearSearchMatchIndex(index.SignalTypeIndex[index.T]):
+class TrivialLinearSearchMatchIndex(_LinearSearchIndex[index.T]):
     """
     Index that does a linear search and serializes with pickle
 
@@ -266,34 +299,81 @@ class TrivialLinearSearchMatchIndex(index.SignalTypeIndex[index.T]):
     _SIGNAL_TYPE: t.Type[MatchesStr]
 
     def __init__(self) -> None:
-        self.state: t.List[t.Tuple[str, index.T]] = []
+        super().__init__()
         assert issubclass(self._SIGNAL_TYPE, MatchesStr)
 
-    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
-        ret = []
-        for signal, payload in self.state:
-            res = self._SIGNAL_TYPE.matches_str(signal, query_hash)
-            if res.match:
-                ret.append(index.IndexMatch(res.distance, payload))
-        return ret
-
-    def add(self, signal_str: str, entry: index.T) -> None:
-        self.state.append((signal_str, entry))
+    def _compare_signal(self, signal: str, query_hash: str) -> SignalComparisonResult:
+        return self._SIGNAL_TYPE.matches_str(signal, query_hash)
 
 
 class CanGenerateRandomSignal(metaclass=abc.ABCMeta):
     """
     A mixin for SignalTypes that can generate plausible fake data on demand.
+
+    This compatibility mixin will be removed in a future version.
     """
+
+    __slots__ = ()
 
     @classmethod
     @abc.abstractmethod
-    def get_random_signal(cls) -> str:
+    def get_random_signal(cls, rng: random.Random | None = None) -> str:
         """
         Generate a random valid signal for this SignalType.
 
-        Optionally take a random for seeding purposes.
+        Pass a seeded Random and reuse it across calls for a reproducible
+        sequence. The supplied generator's state advances without consuming
+        module-level randomness.
+        """
 
-        This is meant to help with loadtesting, though it's okay if this
-        implementation may return duplicates.
+
+class SimilarityLevel(enum.Enum):
+    """
+    How similar a generated signal should be to the signal it was derived from.
+
+    Each SignalType decides what concrete distance each level maps to, but the
+    levels are ordered from most similar to least similar, and the two
+    *_DEFAULT_* levels are defined relative to that SignalType's default match
+    threshold (e.g. the default for compare_hash()).
+    """
+
+    # Almost identical, e.g. a re-encode or tiny edit of the same content
+    NEAR_DUPLICATE = "near_duplicate"
+    # Clearly the same content, comfortably inside the default match threshold
+    CLOSE = "close"
+    # The furthest signal that still matches at the default threshold
+    MAX_DEFAULT_MATCH_DIST = "max_default_match_dist"
+    # The closest signal that does not match at the default threshold
+    MIN_DEFAULT_NONMATCHING_DIST = "min_default_nonmatching_dist"
+    # Well outside the default threshold, unlikely to be considered related
+    FAR = "far"
+
+
+class CanGenerateSimilarSignal(metaclass=abc.ABCMeta):
+    """
+    A mixin for SignalTypes that can generate a fake signal at a controlled
+    similarity to an existing signal.
+
+    Unlike SignalType.get_random_signal(), this method uses an existing signal
+    as the point of comparison when testing or benchmarking match thresholds.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    @abc.abstractmethod
+    def get_similar_signal(
+        cls,
+        signal_str: str,
+        *,
+        similarity: SimilarityLevel = SimilarityLevel.CLOSE,
+    ) -> str:
+        """
+        Generate a valid signal at the given similarity to signal_str.
+
+        signal_str must already be a valid signal for this SignalType
+        (i.e. it would pass validate_signal_str()).
+
+        Output is random, so repeated calls with the same arguments will
+        usually return different signals at the same similarity.
         """

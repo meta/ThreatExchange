@@ -32,22 +32,6 @@ def _brute_force_match(
     return matches
 
 
-def _generate_random_hash_with_distance(hash: str, distance: int) -> str:
-    if not (0 <= distance <= 256):
-        raise ValueError("Distance must be between 0 and 256")
-
-    hash_bits = bin(int(hash, 16))[2:].zfill(256)  # Convert hash to binary
-    bits = list(hash_bits)
-    positions = random.sample(
-        range(256), distance
-    )  # Randomly select unique positions to flip
-    for pos in positions:
-        bits[pos] = "0" if bits[pos] == "1" else "1"  # Flip selected bit positions
-    modified_hash = hex(int("".join(bits), 2))[2:].zfill(64)  # Convert back to hex
-
-    return modified_hash
-
-
 def test_pdq_index():
     get_random_hashes = _get_hash_generator()
     base_hashes = get_random_hashes(100)
@@ -97,7 +81,7 @@ def test_pdq_index_with_exact_distance():
         index = indexes[i]
 
         for dist in distances:
-            query_hash_w_dist = _generate_random_hash_with_distance(query_hash, dist)
+            query_hash_w_dist = PdqSignal.get_similar_signal(query_hash, distance=dist)
             results = index.query(query_hash_w_dist)
             result_indices = {result.similarity_info.distance for result in results}
             if dist <= thresholds[i]:
@@ -130,6 +114,31 @@ def test_empty_index_query():
     # Query should return empty list
     results = index.query(PdqSignal.get_random_signal())
     assert len(results) == 0
+    assert index.query2(PdqSignal.fromStr("00" * 32)) == []
+
+
+def test_typed_query_matches_text_query() -> None:
+    # Uneven bits catch bit or byte reversal when compared to the text index.
+    text = "008102a5" * 8
+    packed = int(text, 16)
+    at_threshold = f"{packed ^ ((1 << 31) - 1):064x}"
+    out_of_range = f"{packed ^ ((1 << 32) - 1):064x}"
+    index = PDQIndex2(
+        entries=[
+            (text, "first"),
+            (at_threshold, "boundary"),
+            (out_of_range, "outside"),
+            (text, "second"),
+        ]
+    )
+
+    results = index.query2(PdqSignal.fromStr(text))
+    assert results == index.query(text)
+    assert {result.metadata: result.similarity_info.distance for result in results} == {
+        "first": 0,
+        "second": 0,
+        "boundary": 31,
+    }
 
 
 def test_sample_set_no_match():
