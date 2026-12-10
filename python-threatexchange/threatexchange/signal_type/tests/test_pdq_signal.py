@@ -70,8 +70,11 @@ def test_pdq_value_construction_and_layout() -> None:
     with pytest.raises(TypeError):
         weakref.ref(value)
 
-    # Ordinary unslotted signal classes still get their own dict and weakrefs.
-    other = VideoMD5Signal()
+    # Unslotted subclasses still get their own dict and weakrefs.
+    class UnslottedVideoMD5Signal(VideoMD5Signal):
+        pass
+
+    other = UnslottedVideoMD5Signal("0" * 32)
     setattr(other, "extra", 1)
     assert vars(other) == {"extra": 1}
     assert weakref.ref(other)() is other

@@ -34,9 +34,25 @@ class VideoMD5Signal(
 
     Even a single pixel changes will generate a new MD5 - consider formats
     that are capable of some notion of similarity, such as TMK+PDQF.
+
+    Construct an instance from a 32-digit hex string. Leading/trailing whitespace
+    and uppercase hex are accepted; ``str(signal)`` returns lowercase hex.
     """
 
+    __slots__ = ("_hex",)
+
     INDICATOR_TYPE = {"HASH_VIDEO_MD5": None, "HASH_MD5": "media_type_video"}
+
+    def __init__(self, signal_str: str) -> None:
+        normalized = signal_str.strip().lower()
+        # Preserve the legacy $ anchor for str subclasses that override strip().
+        if not re.match("^[0-9a-f]{32}$", normalized):
+            raise ValueError(f"{signal_str!r} is not a valid MD5 hash")
+        self._hex = normalized
+
+    def __str__(self) -> str:
+        # The exact-match index already uses this string as its lookup key.
+        return self._hex
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -48,10 +64,7 @@ class VideoMD5Signal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        normalized = signal_str.strip().lower()
-        if not re.match("^[0-9a-f]{32}$", normalized):
-            raise ValueError(f"{signal_str!r} is not a valid MD5 hash")
-        return normalized
+        return str(cls(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path) -> str:
