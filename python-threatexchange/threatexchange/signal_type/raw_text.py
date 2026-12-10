@@ -62,10 +62,38 @@ class RawTextSignal(
     Unlike other formats like photos or videos, it is difficult to come
     up with non-reversable hashes of text information which are also effective
     at detecting similar content.
+
+    Instances hold the stripped text returned by legacy validation. A nonempty
+    whitespace-only input serializes to an empty string, which is not itself a
+    valid constructor input.
     """
+
+    __slots__ = ("_text",)
 
     INDICATOR_TYPE = "TEXT_STRING"
     DEFAULT_PCT_DIFF_THRESHOLD = 5.0
+
+    def __init__(self, signal_str: str) -> None:
+        if not isinstance(signal_str, str):
+            raise TypeError("raw text signal must be a str")
+        self._text = super().validate_signal_str(signal_str)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "_text" and hasattr(self, "_text"):
+            raise AttributeError("raw text signal is read-only")
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "_text":
+            raise AttributeError("raw text signal is read-only")
+        super().__delattr__(name)
+
+    def __str__(self) -> str:
+        return self._text
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

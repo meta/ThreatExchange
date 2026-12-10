@@ -20,6 +20,7 @@ class TestRawTextSignal(MatchesStrAutoTest):
         return [
             ("a", "a"),  # Normal case
             ("a ", "a"),  # Whitespace is trimmed
+            ("", ValueError),
         ]
 
     @pytest.mark.skip(
@@ -84,10 +85,37 @@ class TestRawTextSignal(MatchesStrAutoTest):
         [
             ("a", "a"),
             ("a ", "a"),
+            ("\t Café 東京 \u00a0", "Café 東京"),
+            (" \t\n", ""),
         ],
     )
     def test_validate_signal_str(self, input_val: str, expected_str: str) -> None:
-        validated = self.TYPE.validate_signal_str(input_val)
-        assert validated == expected_str, (
-            f"Expected {expected_str} for input {input_val}, but got " f"{validated}"
-        )
+        assert self.TYPE.validate_signal_str(input_val) == expected_str
+        assert str(RawTextSignal(input_val)) == expected_str
+        if expected_str:
+            assert str(RawTextSignal(expected_str)) == expected_str
+
+
+def test_raw_text_value_rejects_empty_input() -> None:
+    with pytest.raises(ValueError, match="empty hash"):
+        RawTextSignal("")
+
+
+def test_raw_text_value_cannot_be_reassigned() -> None:
+    text = "".join(("Café", " notes"))
+    signal = RawTextSignal(text)
+    with pytest.raises(AttributeError, match="read-only"):
+        signal._text = "other text"
+    with pytest.raises(AttributeError, match="read-only"):
+        del signal._text
+    with pytest.raises(AttributeError, match="read-only"):
+        RawTextSignal.__init__(signal, "other text")
+    assert str(signal) is text
+
+
+@pytest.mark.parametrize("text", ["\t Café 東京! \n", " \t\n"])
+def test_index_query_with_raw_text_value(text: str) -> None:
+    idx = LevenshteinLinearSearch.build([(text.strip(), "same"), ("garden", "other")])
+    results = idx.query(str(RawTextSignal(text)))
+    assert results == idx.query(text)
+    assert [m.metadata for m in results] == ["same"]
