@@ -16,6 +16,16 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 )
 
 
+def _as_plain_str(value: str) -> str:
+    # Preserve a plain str as-is, and use a subclass's text rather than its
+    # conversion or indexing overrides.
+    if type(value) is str:
+        return value
+    if not isinstance(value, str):
+        raise TypeError("URL signal must be a string")
+    return str.__str__(value)
+
+
 class URLSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
@@ -29,16 +39,27 @@ class URLSignal(
 
     __slots__ = ("_value",)
 
-    def __init__(self, signal_str: str) -> None:
+    def __init__(self, value: str) -> None:
+        """
+        Store an already-trimmed URL signal string without changing it.
+
+        Use fromStr() for raw input. An empty internal value is valid because
+        legacy validation trims nonempty whitespace-only input to an empty string.
+        """
+        value = _as_plain_str(value)
+        if value and (value[0].isspace() or value[-1].isspace()):
+            raise ValueError("URL signal value must already be trimmed")
+        self._value = value
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
         """
         Apply legacy string validation without parsing or normalizing the URL.
 
-        A whitespace-only input still serializes to an empty string. This is
-        the one legacy exception to round-tripping: empty input is rejected.
+        Raw empty input is rejected, even though nonempty whitespace-only input
+        still serializes to an empty string.
         """
-        if not isinstance(signal_str, str):
-            raise TypeError("URL signal must be a string")
-        self._value = super().validate_signal_str(signal_str)
+        return cls(cls.validate_signal_str(signal_str))
 
     def __setattr__(self, name: str, value: object) -> None:
         if name == "_value" and hasattr(self, "_value"):
@@ -55,7 +76,7 @@ class URLSignal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return super().validate_signal_str(_as_plain_str(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
