@@ -35,20 +35,25 @@ class VideoMD5Signal(
     Even a single pixel changes will generate a new MD5 - consider formats
     that are capable of some notion of similarity, such as TMK+PDQF.
 
-    Construct an instance from a 32-digit hex string. Leading/trailing whitespace
-    and uppercase hex are accepted; ``str(signal)`` returns lowercase hex.
+    Use ``fromStr`` to parse a 32-digit hex string with optional leading or
+    trailing whitespace and uppercase digits. The constructor takes the
+    normalized key, which ``str(signal)`` returns directly.
     """
 
     __slots__ = ("_hex",)
 
     INDICATOR_TYPE = {"HASH_VIDEO_MD5": None, "HASH_MD5": "media_type_video"}
 
-    def __init__(self, signal_str: str) -> None:
-        normalized = signal_str.strip().lower()
+    def __init__(self, normalized_hex: str) -> None:
         # Preserve the legacy $ anchor for str subclasses that override strip().
-        if not re.match("^[0-9a-f]{32}$", normalized):
-            raise ValueError(f"{signal_str!r} is not a valid MD5 hash")
-        self._hex = normalized
+        if not re.match("^[0-9a-f]{32}$", normalized_hex):
+            raise ValueError(f"{normalized_hex!r} is not a valid MD5 hash")
+        self._hex = normalized_hex
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Parse hex text using the legacy whitespace and case normalization."""
+        return cls(signal_str.strip().lower())
 
     def __str__(self) -> str:
         # The exact-match index already uses this string as its lookup key.
@@ -64,7 +69,7 @@ class VideoMD5Signal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path) -> str:
