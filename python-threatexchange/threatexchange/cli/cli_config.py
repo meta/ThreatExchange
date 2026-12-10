@@ -153,6 +153,7 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
         self.exchanges: iface.ISignalExchangeStore = cli_state
+        self.banks: iface.IBankStore = cli_state
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
