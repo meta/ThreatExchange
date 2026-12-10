@@ -62,8 +62,13 @@ class PdqOcrSignal(
         return self._signal_str
 
     @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Construct from a supplied signal string using legacy normalization."""
+        return cls(signal_str)
+
+    @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:

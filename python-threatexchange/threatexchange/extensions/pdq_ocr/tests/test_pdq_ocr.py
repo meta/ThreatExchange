@@ -1,5 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+from typing import Self
+
 import pytest
 
 from threatexchange.signal_type.signal_base import SignalType
@@ -32,19 +34,34 @@ class _StripTrailingPeriod(str):
 )
 def test_validation_preserves_legacy_output(value: str) -> None:
     expected = SignalType.validate_signal_str(value)
-    signal = pdq_ocr.PdqOcrSignal(value)
-    assert str(signal) == expected
-    assert str(pdq_ocr.PdqOcrSignal(str(signal))) == expected
-    assert pdq_ocr.PdqOcrSignal.validate_signal_str(value) == expected
+    signal = pdq_ocr.PdqOcrSignal.fromStr(value)
+    assert isinstance(signal, pdq_ocr.PdqOcrSignal)
+    assert pdq_ocr.PdqOcrSignal.validate_signal_str(value) == str(signal) == expected
+    assert str(pdq_ocr.PdqOcrSignal.fromStr(str(signal))) == expected
+
+
+def test_validation_and_factory_accept_the_empty_round_trip_value() -> None:
+    signal = pdq_ocr.PdqOcrSignal.fromStr("")
+    assert pdq_ocr.PdqOcrSignal.validate_signal_str("") == str(signal) == ""
+
+
+def test_validate_signal_str_uses_subclass_factory() -> None:
+    class CustomFactorySignal(pdq_ocr.PdqOcrSignal):
+        @classmethod
+        def fromStr(cls, signal_str: str) -> Self:
+            return super().fromStr(f"{signal_str} (from factory)")
+
+    assert CustomFactorySignal.validate_signal_str("picnic") == "picnic (from factory)"
 
 
 def test_validation_keeps_subclass_output_without_stripping_again() -> None:
     text = "  legacy subclass value .  "
     expected = SignalType.validate_signal_str(_StripTrailingPeriod(text))
     assert expected == "legacy subclass value "
-    assert str(pdq_ocr.PdqOcrSignal(_StripTrailingPeriod(text))) == expected
-    assert (
-        pdq_ocr.PdqOcrSignal.validate_signal_str(_StripTrailingPeriod(text)) == expected
+    signal = pdq_ocr.PdqOcrSignal.fromStr(_StripTrailingPeriod(text))
+    assert str(signal) == expected
+    assert pdq_ocr.PdqOcrSignal.validate_signal_str(_StripTrailingPeriod(text)) == str(
+        signal
     )
 
 
@@ -58,6 +75,7 @@ def test_constructing_signal_does_not_generate_ocr(
     monkeypatch.setattr(pdq_ocr, "text_from_image_file", unexpected_file_read)
     value = f"{'00' * 32},Picnic, bring a blanket"
     assert str(pdq_ocr.PdqOcrSignal(value)) == value
+    assert str(pdq_ocr.PdqOcrSignal.fromStr(value)) == value
 
 
 @pytest.mark.parametrize(
