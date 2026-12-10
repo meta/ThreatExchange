@@ -132,8 +132,8 @@ def test_typed_query_matches_text_query() -> None:
         ]
     )
 
-    # The legacy trailing newline is accepted at construction, not passed to FAISS.
-    signal = PdqSignal(text + "\n")
+    # The legacy trailing newline is accepted by the parser, not passed to FAISS.
+    signal = PdqSignal.fromStr(text + "\n")
     results = index.query2(signal)
     assert results == index.query(text)
     assert results == index.query(PdqSignal.validate_signal_str(text + "\n"))

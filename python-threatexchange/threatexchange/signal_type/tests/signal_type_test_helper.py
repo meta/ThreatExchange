@@ -30,6 +30,12 @@ class SignalTypeHashTest:
         expected = s if expected is None else expected
         validated = self.TYPE.validate_signal_str(s)
         assert expected == validated
+        # SignalTypeAutoTest uses this for both examples and valid fixture cases.
+        from_str: t.Callable[[str], SignalType] | None = getattr(
+            self.TYPE, "fromStr", None
+        )
+        if from_str is not None:
+            assert str(from_str(s)) == validated
 
     def assert_signal_str_invalid(
         self, s: str, expected_exception=Exception, *args, **kwargs
