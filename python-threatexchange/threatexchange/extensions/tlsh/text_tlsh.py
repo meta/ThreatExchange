@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Wrapper around the pdf signal type.
+Wrapper around the text TLSH signal type.
 """
 
 import re
@@ -9,7 +9,7 @@ import typing as t
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.text import TextContent
 
-from threatexchange.signal_type import signal_base
+from threatexchange.signal_type import index, signal_base
 from threatexchange.signal_type.raw_text import RawTextSignal
 
 import tlsh
@@ -25,7 +25,39 @@ class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
     Read about TLSH at https://github.com/trendmicro/tlsh
     """
 
+    __slots__ = ("_signal_str",)
+
     INDICATOR_TYPE = "HASH_TEXT_TLSH"
+    _SIGNAL_PATTERN = re.compile(r"^T1[0-9A-F]{70}$")
+
+    def __init__(self, signal_str: str) -> None:
+        """Verify the T1 text format without re-encoding the hash."""
+        if type(signal_str) is not str:
+            # Store the actual string, not a subclass's custom __str__ result.
+            signal_str = str.__str__(signal_str)
+        # Keep the legacy `$` behavior: one final newline is accepted and kept.
+        if not self._SIGNAL_PATTERN.match(signal_str):
+            raise ValueError("invalid TLSH hash")
+        self._signal_str = signal_str
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "_signal_str" and hasattr(self, name):
+            raise AttributeError("a verified TLSH hash cannot be replaced")
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name == "_signal_str":
+            raise AttributeError("a verified TLSH hash cannot be deleted")
+        super().__delattr__(name)
+
+    def __str__(self) -> str:
+        return self._signal_str
+
+    @classmethod
+    def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:
+        # Implement the abstract method to allow construction, but preserve the
+        # inherited stub's behavior: this extension has no default index.
+        return super().get_index_cls()
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -33,10 +65,8 @@ class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        """'T1' followed 70 hexidecimal characters. Total length 72 characters."""
-        if not re.match("^T1[0-9A-F]{70}$", signal_str):
-            raise ValueError("invalid TLSH hash")
-        return signal_str
+        """Verify and return the original T1 hash text."""
+        return str(cls(signal_str))
 
     @classmethod
     def hash_from_str(cls, text: str) -> str:
