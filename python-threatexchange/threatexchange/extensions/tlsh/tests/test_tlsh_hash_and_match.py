@@ -35,10 +35,11 @@ class TLSHHasherModuleUnitTest(unittest.TestCase):
     def test_verified_hash_preserves_legacy_output(self):
         for text in (_EXAMPLE_HASH, _EXAMPLE_HASH + "\n", "T1" + "00" * 35):
             with self.subTest(text=text):
-                signal = TextTLSHSignal(text)
+                signal = TextTLSHSignal.fromStr(text)
+                self.assertIsInstance(signal, TextTLSHSignal)
                 self.assertEqual(str(signal), text)
-                self.assertEqual(str(TextTLSHSignal(str(signal))), text)
-                self.assertEqual(TextTLSHSignal.validate_signal_str(text), text)
+                self.assertEqual(str(TextTLSHSignal.fromStr(str(signal))), text)
+                self.assertEqual(TextTLSHSignal.validate_signal_str(text), str(signal))
 
     def test_malformed_hashes_are_rejected(self):
         for text in (
@@ -57,6 +58,8 @@ class TLSHHasherModuleUnitTest(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaisesRegex(ValueError, "invalid TLSH hash"):
                     TextTLSHSignal(text)
+                with self.assertRaisesRegex(ValueError, "invalid TLSH hash"):
+                    TextTLSHSignal.fromStr(text)
                 with self.assertRaisesRegex(ValueError, "invalid TLSH hash"):
                     TextTLSHSignal.validate_signal_str(text)
 
@@ -89,7 +92,7 @@ class TLSHHasherModuleUnitTest(unittest.TestCase):
         )
         for query in (_EXAMPLE_HASH, _EXAMPLE_HASH + "\n", other_hash):
             with self.subTest(query=query):
-                signal = TextTLSHSignal(query)
+                signal = TextTLSHSignal.fromStr(query)
                 self.assertEqual(index.query(str(signal)), index.query(query))
                 expected = tlsh.diffxlen(_EXAMPLE_HASH, query)
                 result = TextTLSHSignal.compare_hash(_EXAMPLE_HASH, query)

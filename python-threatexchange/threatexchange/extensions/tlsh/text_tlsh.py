@@ -50,6 +50,11 @@ class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
             raise AttributeError("a verified TLSH hash cannot be deleted")
         super().__delattr__(name)
 
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Parse a T1 hash, preserving a single trailing newline if present."""
+        return cls(signal_str)
+
     def __str__(self) -> str:
         return self._signal_str
 
@@ -66,7 +71,7 @@ class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
         """Verify and return the original T1 hash text."""
-        return str(cls(signal_str))
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def hash_from_str(cls, text: str) -> str:
