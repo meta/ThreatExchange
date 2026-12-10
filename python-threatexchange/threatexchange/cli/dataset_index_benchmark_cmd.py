@@ -3,17 +3,18 @@
 import argparse
 from functools import partial
 from inspect import getattr_static
-from itertools import cycle
+from math import ceil
 import random
-from time import perf_counter
+from time import perf_counter, time_ns
 import typing as t
+import pickle
 
 from threatexchange import common
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.command_base import Command
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.signal_type.index import SignalTypeIndex
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType, SimilarityLevel
 
 _QUERY_BATCH_SIZE = 256
 
@@ -68,49 +69,65 @@ class IndexBenchmarkCommand(Command):
             self.signal_type, "get_random_signal"
         ) is not getattr_static(SignalType, "get_random_signal")
         generate = self.signal_type.get_random_signal
+        generate_similar = getattr(self.signal_type, "get_similar_signal", None)
         build_count = self.build_with_num_signals
-        if build_count is None:
-            index = settings.index.load(self.signal_type)
-            if index is None:
-                raise CommandError.user(f"No saved index for {name}")
-            index_source = "Saved"
-        else:
-            if build_count <= 0:
-                raise CommandError.user(
-                    "--build-with-num-signals must be a positive integer"
-                )
-            if not has_generator:
-                raise CommandError.user(
-                    f"{name} does not implement a random signal generator"
-                )
+        # Use provided seed, or fetch a value to use as the seed so it can be provided to the user
+        seed = self.seed
+        if self.seed is None:
+            seed = time_ns()
+            print("using random seed of ", seed)
+            print("use --seed ", seed, " to rerun with same random values")
+            print("")
 
-            # Keep the seeded build stream distinct from the query stream.
-            build_rng = random.Random(
-                None if self.seed is None else f"build:{self.seed}"
-            )
-            started = perf_counter()
-            index = self.signal_type.get_index_cls().build(
-                (generate(build_rng), i) for i in range(build_count)
-            )
-            build_elapsed = perf_counter() - started
-            index_source = "Synthetic"
+        rng = random.Random(seed)
 
-        next_query: t.Callable[[], str] = generate
+        # Build a dataset
+        dataset_size = max(self.num_queries, self.build_with_num_signals) if self.build_with_num_signals is not None else self.num_queries
+        next_hash: t.Callable[[], str] = generate
         source = "synthetic"
+
+        self.signal_type.get_content_types
+
         if not has_generator:
             examples = self.signal_type.get_examples()
             if not examples:
                 raise CommandError.user(f"{name} has no example signals to query")
             self.stderr(
                 f"Warning: {name} does not implement a random signal generator, "
-                f"querying using the {len(examples)} example signals."
+                f"querying based on the {len(examples)} example signals."
             )
-            next_query = cycle(examples).__next__
+            # scale example list to the desired dataset size
+            multi = ceil(dataset_size / len(examples))
+            dataset = (examples * multi)[:dataset_size]
             source = "repeated examples"
-        elif self.seed is not None:
-            next_query = partial(generate, random.Random(self.seed))
+        else:
+            next_hash = partial(generate, rng)
+            dataset = [next_hash() for _ in range(dataset_size)]
 
-        elapsed, returned = self._benchmark(index, next_query)
+        if build_count is None:
+            index = settings.index.load(self.signal_type)
+            if index is None:
+                raise CommandError.user(f"No saved index for {name}")
+            # Use the dataset as the query list
+            query_list = dataset[:self.num_queries]
+            index_source = "Saved"
+        else:
+            if build_count <= 0:
+                raise CommandError.user(
+                    "--build-with-num-signals must be a positive integer"
+                )
+            # Use the dataset to populate the index
+            started = perf_counter()
+            index_list = [(h, i) for i, h in enumerate(dataset[:build_count])]
+            index = self.signal_type.get_index_cls().build(index_list)
+            # If the signal type can generate similar hashes, do that, otherwise use a subset of the dataset
+            query_list = dataset[:self.num_queries]
+            query_list = query_list if generate_similar is None else [generate_similar(val, similarity=SimilarityLevel.CLOSE) for val in query_list]
+            build_elapsed = perf_counter() - started
+            index_source = "Synthetic"
+
+        elapsed, returned = self._benchmark(index, query_list)
+        serialized_index = pickle.dumps(index)
         print(
             f"{index_source} {name} index ({type(index).__name__}); queries: {source}"
         )
@@ -122,17 +139,22 @@ class IndexBenchmarkCommand(Command):
         print(f"Queries executed: {self.num_queries}")
         print(f"Total query time: {elapsed:.6f} s")
         print(f"Mean query time: {elapsed * 1000 / self.num_queries:.6f} ms/query")
-        print(f"Returned entries: {returned}")
+        if generate_similar is not None:
+            print(f"Returned entries: {returned}")
+            print(f"Match rate: {returned/self.num_queries:.2%}")
+        print(
+            f"Approximate index size: {len(serialized_index) // 1024:,d}KB"
+        )
 
     def _benchmark(
-        self, index: SignalTypeIndex[t.Any], next_query: t.Callable[[], str]
+        self, index: SignalTypeIndex[t.Any], query_list: list[str]
     ) -> tuple[float, int]:
         """Time queries and result consumption, excluding generation."""
         elapsed = 0.0
         returned = 0
         for offset in range(0, self.num_queries, _QUERY_BATCH_SIZE):
             size = min(_QUERY_BATCH_SIZE, self.num_queries - offset)
-            queries = [next_query() for _ in range(size)]
+            queries = query_list[offset:(offset+size)]
             started = perf_counter()
             for query in queries:
                 returned += sum(1 for _ in index.query(query))
