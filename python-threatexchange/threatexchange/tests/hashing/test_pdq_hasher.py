@@ -104,7 +104,7 @@ class PDQHasherModuleUnitTest(unittest.TestCase):
                         assert pdq_quality == test_data["expected_quality"]
 
     def test_pdq_from_file_large_image_matches_cpp_reference(self):
-        """Images over 512px are downsampled exactly like pdq-photo-hasher."""
+        """Images over 512px are resampled exactly like pdq-photo-hasher."""
         # sample-b.jpg is pdq/data/reg-test-input/dih/bridge-1-original.jpg;
         # expected values are from pdq/cpp/output-regtest/out
         path = pathlib.Path(__file__).parent / "resources/sample-b.jpg"
