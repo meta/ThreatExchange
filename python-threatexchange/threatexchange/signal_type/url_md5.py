@@ -26,9 +26,25 @@ class UrlMD5Signal(
 ):
     """
     Simple signal type for URL MD5s.
+
+    Instances keep the legacy text form: surrounding whitespace is stripped,
+    but case and non-hex content are preserved. Empty input is rejected before
+    stripping, so whitespace-only input still serializes as an empty string.
     """
 
+    __slots__ = ("_signal_str",)
+
     INDICATOR_TYPE = "HASH_URL_MD5"
+
+    def __init__(self, signal_str: str) -> None:
+        self._signal_str = super().validate_signal_str(signal_str)
+
+    def __str__(self) -> str:
+        return self._signal_str
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
