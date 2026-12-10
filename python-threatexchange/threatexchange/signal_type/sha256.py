@@ -18,6 +18,8 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 )
 from threatexchange.signal_type import signal_base
 
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
 
 class VideoSHA256Signal(
     signal_base.SimpleSignalType,
@@ -33,7 +35,19 @@ class VideoSHA256Signal(
     Two videos with the same SHA256 hash are very likely the same video pixel for pixel.
     """
 
+    __slots__ = ("_normalized",)
+
     INDICATOR_TYPE = {"HASH_VIDEO_SHA256": None, "HASH_SHA256": "media_type_video"}
+
+    def __init__(self, signal_str: str) -> None:
+        """Validate a SHA256 hex digest and retain its exact-match index key."""
+        normalized = signal_str.strip().lower()
+        if not _SHA256_HEX.match(normalized):
+            raise ValueError(f"{signal_str!r} is not a valid SHA256 hash")
+        self._normalized = normalized
+
+    def __str__(self) -> str:
+        return self._normalized
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -45,10 +59,7 @@ class VideoSHA256Signal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        normalized = signal_str.strip().lower()
-        if not re.match("^[0-9a-f]{64}$", normalized):
-            raise ValueError(f"{signal_str!r} is not a valid SHA256 hash")
-        return normalized
+        return str(cls(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path) -> str:
