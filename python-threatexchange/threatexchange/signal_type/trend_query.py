@@ -62,18 +62,34 @@ class TrendQuerySignal(
     They have high "recall" but potentially low "precision".
     """
 
+    __slots__ = ("_signal_str",)
+
     INDICATOR_TYPE = "TREND_QUERY"
+
+    def __init__(self, signal_str: str) -> None:
+        """
+        Validate a query using the same parser as the index, keeping its JSON text.
+        """
+        TrendQuery(json.loads(signal_str))
+        # The index compiles stored queries itself and looks them up by haystack
+        # text. Keeping a second parsed copy here would not speed up that lookup.
+        self._signal_str = signal_str
+
+    def __str__(self) -> str:
+        return self._signal_str
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
         return [TextContent]
 
     @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """Validate a Trend Query without rewriting its original JSON text."""
+        return cls(signal_str)
+
+    @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        tq = TrendQuery(
-            json.loads(signal_str)
-        )  # TODO - does this throw all the right exceptions?
-        return signal_str
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def matches_str(
