@@ -13,7 +13,7 @@ from threatexchange.content_type.photo import PhotoContent
 
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
-from threatexchange.signal_type import signal_base
+from threatexchange.signal_type import index, signal_base
 from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
 )
@@ -36,6 +36,39 @@ class PdqOcrSignal(
     Accuracy of matches will depend on quality of OCR implementations and selected thresholds.
     (ocr_utils uses the open source pytesseract wrapper of tesseract)
     """
+
+    __slots__ = ("_signal_str",)
+
+    def __init__(self, signal_str: str) -> None:
+        """
+        Normalize a supplied value with the same strip() call as the legacy validator.
+
+        This does not check that the value is usable by compare_hash or run OCR.
+        Plain strings also accept the empty form so whitespace-only inputs round-trip.
+        Subclasses use the inherited validator and keep its first-pass result as-is,
+        even when stripping that result again would change it.
+        """
+        if type(signal_str) is str:
+            self._signal_str = signal_str.strip()
+            return
+        if not isinstance(signal_str, str):
+            raise TypeError("PdqOcrSignal requires a string")
+        normalized = signal_base.SignalType.validate_signal_str(signal_str)
+        if not isinstance(normalized, str):
+            raise TypeError("PdqOcrSignal normalization must return a string")
+        self._signal_str = normalized
+
+    def __str__(self) -> str:
+        return self._signal_str
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls(signal_str))
+
+    @classmethod
+    def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:
+        """PDQ+OCR supports pairwise comparison but does not provide an index."""
+        raise NotImplementedError("PdqOcrSignal does not provide an index")
 
     INDICATOR_TYPE = "HASH_PDQ_OCR"
 
