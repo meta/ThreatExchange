@@ -60,7 +60,7 @@ class SignalType(abc.ABC):
     Core abstraction for different signal types.
 
     A signal type is an intermediate representation of content that can be used
-    to match against similar or identical content. Sometimes called a "hash" 
+    to match against similar or identical content. Sometimes called a "hash"
     depending on the underlying technology used.
 
     A signal can be used to tell if candidate piece of content is a "match" to
@@ -79,18 +79,18 @@ class SignalType(abc.ABC):
 
     Connection with different Exchange serializations:
       * Exchanges may use different serializations for how to send that signal
-        during upload. Most implementations use Meta's ThreatExchange 
+        during upload. Most implementations use Meta's ThreatExchange
         serialization.
       * There are a variety of strategies you can use when implementing a new
         interface - which one we recommend depends on whether the implementation
         is in this library (1P) or not (3P):
-          * [For 3P exchange on 1P signal types] Exchange knows about signal: 
+          * [For 3P exchange on 1P signal types] Exchange knows about signal:
             The interface imports SignalTypes, and special cases during export.
-          * [For 3P signals on 1P exchanges] Signal types know about exchanges: 
-            The exchange interface exposes a mixin helper to denote there is 
+          * [For 3P signals on 1P exchanges] Signal types know about exchanges:
+            The exchange interface exposes a mixin helper to denote there is
             an exchange specialization for this class.
 
-        For 3P exchanges, this means you probably want to both 1P specialize 
+        For 3P exchanges, this means you probably want to both 1P specialize
         and expose a mixin.
 
 
@@ -159,8 +159,7 @@ class SignalType(abc.ABC):
         """
         examples = cls.get_examples()
         if not examples:
-            raise ValueError(
-                f"{cls.__name__} has no example signals to sample")
+            raise ValueError(f"{cls.__name__} has no example signals to sample")
         return random.choice(examples) if rng is None else rng.choice(examples)
 
     # ==== Experimental Instance-based methods ====
