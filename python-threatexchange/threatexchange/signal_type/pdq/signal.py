@@ -4,8 +4,8 @@
 Wrapper around the Photo PDQ signal type.
 """
 
+from dataclasses import dataclass, field
 import typing as t
-import re
 import random
 
 from threatexchange.signal_type.pdq.pdq_hasher import pdq_from_bytes
@@ -25,8 +25,8 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 from threatexchange.signal_type.pdq.pdq_index import PDQIndex
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class PdqSignal(
-    bytes,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
@@ -44,22 +44,29 @@ class PdqSignal(
     Which distance to use can differ based on the type of content being
     searched for. While the PDQ documentation suggests certain thresholds,
     they can sometimes vary depending on what you are comparing against.
-
-    Instances are immutable 32-byte values without instance attributes or
-    weak references. Use ``fromStr`` to parse hex text and ``str`` to produce
-    canonical lowercase hex.
     """
 
-    # All supporting signal bases must be slotted for this value to have no dict.
-    __slots__ = ()
+    INDICATOR_TYPE: t.ClassVar[str] = "HASH_PDQ"
 
-    def __new__(cls, packed: bytes) -> t.Self:
-        """Construct from exactly 32 immutable packed bytes in hex display order."""
-        # Normalize bytes subclasses without invoking their conversion overrides.
-        packed = bytes.__bytes__(packed)
-        if len(packed) != BITS_IN_PDQ // 8:
+    # This may need to be updated (TODO make more configurable)
+    # Images with less than quality 50 are too unreliable to match on
+    QUALITY_THRESHOLD: t.ClassVar[int] = 50
+
+    # Hamming distance used by get_similar_signal() for each SimilarityLevel.
+    # For reference, two unrelated random hashes average 128 bits apart.
+    SIMILARITY_LEVEL_DISTANCES: t.ClassVar[t.Mapping[SimilarityLevel, int]] = {
+        SimilarityLevel.NEAR_DUPLICATE: 3,
+        SimilarityLevel.CLOSE: 8,
+        SimilarityLevel.MAX_DEFAULT_MATCH_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD,
+        SimilarityLevel.MIN_DEFAULT_NONMATCHING_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD + 1,
+        SimilarityLevel.FAR: 90,
+    }
+
+    as_bytes: bytes
+
+    def __post_init__(self) -> None:
+        if len(self.as_bytes) != BITS_IN_PDQ // 8:
             raise ValueError("PDQ hash must be 32 bytes")
-        return super().__new__(cls, packed)
 
     @classmethod
     def fromStr(cls, signal_str: str) -> t.Self:
@@ -71,23 +78,7 @@ class PdqSignal(
         return cls(bytes.fromhex(signal_str))
 
     def __str__(self) -> str:
-        return self.hex()
-
-    INDICATOR_TYPE = "HASH_PDQ"
-
-    # This may need to be updated (TODO make more configurable)
-    # Images with less than quality 50 are too unreliable to match on
-    QUALITY_THRESHOLD = 50
-
-    # Hamming distance used by get_similar_signal() for each SimilarityLevel.
-    # For reference, two unrelated random hashes average 128 bits apart.
-    SIMILARITY_LEVEL_DISTANCES: t.ClassVar[t.Mapping[SimilarityLevel, int]] = {
-        SimilarityLevel.NEAR_DUPLICATE: 3,
-        SimilarityLevel.CLOSE: 8,
-        SimilarityLevel.MAX_DEFAULT_MATCH_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD,
-        SimilarityLevel.MIN_DEFAULT_NONMATCHING_DIST: PDQ_CONFIDENT_MATCH_THRESHOLD + 1,
-        SimilarityLevel.FAR: 90,
-    }
+        return self.as_bytes.hex()
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -100,9 +91,7 @@ class PdqSignal(
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
         """PDQ hash contains 64 hexidecimal characters."""
-        if not re.match("^[0-9a-f]{64}$", signal_str):
-            raise ValueError("invalid PDQ hash")
-        return signal_str
+        return str(cls(bytes.fromhex(signal_str)))
 
     @classmethod
     def compare_hash(

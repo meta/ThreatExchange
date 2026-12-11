@@ -2,12 +2,22 @@
 
 import pytest
 
+from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.pdq.pdq_utils import (
     PDQ_CONFIDENT_MATCH_THRESHOLD,
     simple_distance,
 )
-from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.signal_base import SimilarityLevel
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "a" * 63, "a" * 65, "g" * 64, "0 0" + "aa" * 31, "aa" * 31, "aa" * 33],
+)
+def test_fromstr_rejects_invalid_hex_or_length(text: str) -> None:
+    with pytest.raises(ValueError):
+        PdqSignal.fromStr(text)
+
 
 ORIGINAL = PdqSignal.get_examples()[0]
 
