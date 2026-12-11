@@ -134,7 +134,7 @@ class _FetchStoreAccessor:
         return self.get_for_api(self._parent._mapping.exchange.api_by_name[collab.api])
 
 
-class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
+class CLISettings(iface.ISignalTypeConfigStore):
     """
     A God object for all miscellanious persisted state to make the CLI work.
 
@@ -171,9 +171,9 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         """Return all installed signal types, merged with any stored overrides."""
         return self._storage.get_signal_type_configs()
 
-    def get_content_type_configs(self) -> t.Mapping[str, iface.ContentTypeConfig]:
-        """Return all installed content types, merged with any stored overrides."""
-        return self._storage.get_content_type_configs()
+    @property
+    def content_types(self) -> iface.IContentTypeConfigStore:
+        return self._storage
 
     def get_content_type(self, name: str) -> t.Type[content_base.ContentType]:
         """Get a content type by name."""

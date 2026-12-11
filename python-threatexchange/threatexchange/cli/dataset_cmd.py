@@ -43,7 +43,7 @@ def _init_selectors(
         nargs="+",
         default=[],
         type=common.argparse_choices_pre_type(
-            choices=sorted(settings.get_content_type_configs().keys()),
+            choices=sorted(settings.content_types.get_content_type_configs().keys()),
             type=settings.get_content_type,
         ),
         metavar="CONTENT_TYPE",
