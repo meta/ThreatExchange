@@ -1,5 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import json
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,31 @@ def test_round_trip_and_retention(state_dir: Path) -> None:
     assert reopened.get(file.id) == file
     assert reopened.get(old.id) is None
     assert len({old.id, file.id, url.id}) == 3
+
+
+def test_reads_legacy_record_without_content_type(state_dir: Path) -> None:
+    legacy = {
+        "kind": "file",
+        "content_ref": "synthetic.mp4",
+        "signal_type_name_to_signal": {"video_md5": "a" * 32},
+        "id": "legacy-record",
+        "timestamp": 1234567890,
+    }
+    state_dir.mkdir()
+    (state_dir / "history.json").write_text(
+        json.dumps({"records": [legacy]}), encoding="utf-8"
+    )
+
+    assert FileHistoryStore.init().list() == [
+        SignalQueryHistoryRecord(
+            "file",
+            "synthetic.mp4",
+            {"video_md5": "a" * 32},
+            id="legacy-record",
+            timestamp=1234567890,
+            content_type_name=None,
+        )
+    ]
 
 
 def test_reappend_same_id_replaces(state_dir: Path) -> None:
