@@ -136,7 +136,9 @@ class _FetchStoreAccessor:
 
 class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
     """
-    A God object for all miscellanious persisted state to make the CLI work
+    A God object for all miscellanious persisted state to make the CLI work.
+
+    Passed into
     """
 
     def __init__(
