@@ -23,8 +23,9 @@ from threatexchange.content_type import content_base
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
-from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
+from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
@@ -99,12 +100,6 @@ class CliState:
     def update_persistent_config(self, config: CLiConfig):
         dataclass_json.dataclass_dump_file(self.config_file, config)
 
-    def dir_for_fetched_state(
-        self,
-        api: t.Type[SignalExchangeAPI],
-    ) -> pathlib.Path:
-        return self.fetched_state_dir / f"{api.get_name()}/"
-
 
 @dataclass
 class _SignalExchangeAccessor:
@@ -117,28 +112,6 @@ class _SignalExchangeAccessor:
 
     def __iter__(self) -> t.Iterator[TSignalExchangeAPICls]:
         yield from self.get_all()
-
-
-@dataclass
-class _FetchStoreAccessor:
-    """Convenience wrapper for operations on the state"""
-
-    _parent: "CLISettings"
-
-    def empty(self) -> bool:
-        """Return the collabs with stored state"""
-        collabs = get_collabs_with_sample(self._parent)
-        return not any(
-            collab for collab in collabs if self.get_for_collab(collab).exists(collab)
-        )
-
-    def get_for_api(self, api: t.Type[SignalExchangeAPI]) -> CliSimpleState:
-        return CliSimpleState(api, self._parent._state.dir_for_fetched_state(api))
-
-    def get_for_collab(
-        self, collab: collab_config.CollaborationConfigBase
-    ) -> CliSimpleState:
-        return self.get_for_api(self._parent._mapping.exchange.api_by_name[collab.api])
 
 
 class CLISettings(iface.ISignalTypeConfigStore):
@@ -161,7 +134,11 @@ class CLISettings(iface.ISignalTypeConfigStore):
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
-        self.fetched_state = _FetchStoreAccessor(self)
+        self.fetched_state = FetchStoreAccessor(
+            lambda: cli_state.fetched_state_dir,
+            mapping.exchange.api_by_name,
+            lambda: get_collabs_with_sample(self),
+        )
         self.apis = _SignalExchangeAccessor(self)
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
