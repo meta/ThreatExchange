@@ -32,7 +32,9 @@ def pdq_from_bytes(file_bytes: bytes) -> PDQOutput:
 
 
 def _pdq_from_numpy_array(array: np.ndarray) -> PDQOutput:
-    hash_vector, quality = pdqhash.compute(array)
+    # resample squashes images over 512px to 512x512 the way the C++
+    # reference (pdq/cpp/io/pdqio.cpp) does, so hashes agree with it
+    hash_vector, quality = pdqhash.compute(array, resample=True)
 
     bin_str = "".join([str(x) for x in hash_vector])
 
@@ -47,7 +49,7 @@ def _pdq_from_numpy_array(array: np.ndarray) -> PDQOutput:
 
 def _convert_image_to_correct_array_dimension(image: Image.Image) -> np.ndarray:
     """
-    Handle possible image format conversion or
+    Handle possible image format conversion.
     """
     if image.mode in ("LA", "I;16", "P", "1"):
         # LA images (luminance with alpha) return 3 dimensional ndarray
