@@ -67,7 +67,9 @@ def selected_data(tmp_path: Path) -> CLISettings:
     state = CliState(list(apis), tmp_path)
     settings = CLISettings(
         FunctionalityMapping(
-            original._mapping.signal_and_content, SignalExchangeAPIMapping(apis), state
+            original._mapping.signal_and_content,
+            SignalExchangeAPIMapping(apis),
+            state.collab_config_store,
         ),
         state,
         original._storage,

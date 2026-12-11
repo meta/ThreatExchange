@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from threatexchange.cli.cli_config import CliState
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.storage.interfaces import BankConfig
 
@@ -35,7 +37,9 @@ def test_bank_list_escapes_line_breaks_and_backslashes(
 ) -> None:
     name = "apple\r\norchard\\north"
     monkeypatch.setattr(
-        CliState, "get_banks", lambda self: {name: BankConfig(name, 1.0)}
+        FileCollaborationConfigStore,
+        "get_banks",
+        lambda self: {name: BankConfig(name, 1.0)},
     )
 
     assert te_cli.cli_call("bank", "list") == r"apple\r\norchard\\north" + "\n"
