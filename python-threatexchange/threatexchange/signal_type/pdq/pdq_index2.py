@@ -68,7 +68,7 @@ class PDQIndex2(SignalTypeIndex[IndexT]):
     def query2(self, signal: PdqSignal) -> t.Sequence[PDQIndexMatch[IndexT]]:
         """Look up a validated PDQ value with the same threshold and metadata as query."""
         # Expand in the same MSB-first order as the text path for float FAISS.
-        packed = np.frombuffer(signal, dtype=np.uint8)
+        packed = np.frombuffer(signal.as_bytes, dtype=np.uint8)
         vectors = np.unpackbits(packed, bitorder="big").reshape(1, BITS_IN_PDQ)
         return self._query_vectors(vectors)
 
@@ -97,7 +97,8 @@ class PDQIndex2(SignalTypeIndex[IndexT]):
             if existing_faiss_id is None:
                 self._index.add([h])
                 self._idx_to_entries.append([i])
-                next_id = len(self._deduper)  # Because faiss index starts from 0 up
+                # Because faiss index starts from 0 up
+                next_id = len(self._deduper)
                 self._deduper[h] = next_id
             else:
                 # Since this already exists, we don't add it to Faiss because Faiss cannot handle duplication
@@ -132,8 +133,8 @@ class _PDQFaissIndex:
 
         results: t.List[t.Tuple[int, int]] = []
         for i in range(query_array.shape[0]):
-            matches = [idx.item() for idx in indices[limits[i] : limits[i + 1]]]
-            dists = [dist for dist in distances[limits[i] : limits[i + 1]]]
+            matches = [idx.item() for idx in indices[limits[i]: limits[i + 1]]]
+            dists = [dist for dist in distances[limits[i]: limits[i + 1]]]
             for j in range(len(matches)):
                 results.append((matches[j], dists[j]))
         return results
