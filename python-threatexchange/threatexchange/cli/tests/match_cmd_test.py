@@ -5,6 +5,7 @@ import tempfile
 import os
 from unittest.mock import patch
 from PIL import Image
+from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     ThreatExchangeCLIE2eTest,
@@ -33,12 +34,23 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 ],
             )
 
+            (record,) = FileHistoryStore(self._state_dir / "history.json", None).list()
+            assert record.content_type_name == "video"
+            assert record.content_ref == str(pathlib.Path(fp.name).absolute())
+            assert record.signal_type_name_to_signal == {
+                "video_md5": "d41d8cd98f00b204e9800998ecf8427e",
+                "video_sha256": (
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                ),
+            }
+
     def test_hash(self):
         hash = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "--only-signal", "video_md5", "video", "--", hash),
             "video_md5 - (Sample Signals) INVESTIGATION_SEED",
         )
+        assert not (self._state_dir / "history.json").exists()
 
     def test_invalid_hash(self):
         not_hash = "this is not an md5"

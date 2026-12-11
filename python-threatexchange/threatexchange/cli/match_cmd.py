@@ -258,6 +258,7 @@ class MatchCommand(command_base.Command):
                             path, s_type, index, hist_record, rotations=self.rotations
                         )
                     ]
+                    hist_record.content_type_name = self.content_type.get_name()
                     history.append(hist_record)
 
                 seen = set()  # TODO - maybe take the highest certainty?

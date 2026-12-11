@@ -633,6 +633,7 @@ class SignalQueryHistoryRecord:
     timestamp: int = field(
         default_factory=lambda: int(time.time())
     )  # The time of the query
+    content_type_name: str | None = None
 
     def __str__(self) -> str:
         """Oneline string for logging"""
