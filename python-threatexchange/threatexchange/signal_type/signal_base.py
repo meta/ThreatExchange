@@ -57,19 +57,48 @@ class SignalComparisonResult(t.NamedTuple):
 
 class SignalType(abc.ABC):
     """
-    Abstraction for different signal types.
+    Core abstraction for different signal types.
 
     A signal type is an intermediate representation of content that can be used
-    to match against similar or identical content. Sometimes called a "hash"
-    type.
+    to match against similar or identical content. Sometimes called a "hash" 
+    depending on the underlying technology used.
+
+    A signal can be used to tell if candidate piece of content is a "match" to
+    the signal, which is the basis for known content matching in this library.
+
+    Requirements for implementations:
+      * Signal types must have a simple, short name that is globally unique in
+        a runtime
+      * All signal types must have a simple string serialization
+      * The signal may accept multiple string serializations, but should only
+        emit one form (e.g. a binary serialization may accept both octal and
+        hex, but should only emit hex)
+      * An instance of this class represents a validated instance of the signal,
+        but callers should not depend on any specific implementation, and should
+        prefer __str__/fromStr over pickle.
+
+    Connection with different Exchange serializations:
+      * Exchanges may use different serializations for how to send that signal
+        during upload. Most implementations use Meta's ThreatExchange 
+        serialization.
+      * There are a variety of strategies you can use when implementing a new
+        interface - which one we recommend depends on whether the implementation
+        is in this library (1P) or not (3P):
+          * [For 3P exchange on 1P signal types] Exchange knows about signal: 
+            The interface imports SignalTypes, and special cases during export.
+          * [For 3P signals on 1P exchanges] Signal types know about exchanges: 
+            The exchange interface exposes a mixin helper to denote there is 
+            an exchange specialization for this class.
+
+        For 3P exchanges, this means you probably want to both 1P specialize 
+        and expose a mixin.
+
 
     This class additionally helps translates ThreatDescriptors into the correct
     representation to do matching, as well as serialize that representation
     into a compact form.
 
-    # Why is `signal_str` str?
-    Forcing the type to always be serializable in str gives us the advantage that
-    uploading it to SignalAPIs is always straightforward.
+
     """
 
     __slots__ = ()
@@ -130,8 +159,22 @@ class SignalType(abc.ABC):
         """
         examples = cls.get_examples()
         if not examples:
-            raise ValueError(f"{cls.__name__} has no example signals to sample")
+            raise ValueError(
+                f"{cls.__name__} has no example signals to sample")
         return random.choice(examples) if rng is None else rng.choice(examples)
+
+    # ==== Experimental Instance-based methods ====
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        [EXPERIMENTAL] Get an instance of the class from a string serialization.
+
+        It must accept at least what validate_signal_str() returns.
+
+        This method will switch to being required in 2.x.x
+        """
+        raise NotImplementedError()
 
 
 class FileHasher(abc.ABC):
