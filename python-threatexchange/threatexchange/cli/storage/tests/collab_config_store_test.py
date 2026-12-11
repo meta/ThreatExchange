@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from threatexchange.cli.cli_config import CliState
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import NoCheckpointing
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
@@ -14,7 +16,8 @@ from threatexchange.storage.interfaces import BankConfig, IBankStore
 
 
 def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
-    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
     banks: IBankStore = state
     api = StaticSampleSignalExchangeAPI.get_name()
 
@@ -29,7 +32,8 @@ def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
 
 
 def test_cli_bank_creation_and_fetch_commit_are_unsupported(tmp_path: Path) -> None:
-    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
     with pytest.raises(NotImplementedError):
         state.bank_update(
             BankConfig("fixture", matching_enabled_ratio=1.0), create=True
@@ -43,12 +47,13 @@ def test_cli_bank_creation_and_fetch_commit_are_unsupported(tmp_path: Path) -> N
         state.exchange_commit_fetch(collab, None, {}, NoCheckpointing())
 
 
-def test_cli_state_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
-    class CustomPathState(CliState):
+def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
+    class CustomPathStore(FileCollaborationConfigStore):
         def path_for_collab_config(self, config: CollaborationConfigBase) -> Path:
             return self.collab_dir / f"custom-{config.name}.json"
 
-    state = CustomPathState([StaticSampleSignalExchangeAPI], tmp_path)
+    state = CustomPathStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
     collab = CollaborationConfigBase(
         "fixture", StaticSampleSignalExchangeAPI.get_name(), True
     )
@@ -63,7 +68,7 @@ def test_cli_state_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) 
 
     updated = replace(collab, enabled=False)
     state.exchange_update(updated)
-    reloaded = CustomPathState([StaticSampleSignalExchangeAPI], tmp_path)
+    reloaded = CustomPathStore([StaticSampleSignalExchangeAPI], tmp_path)
     assert reloaded.exchanges_get() == {collab.name: updated}
 
     state.exchange_delete(collab.name)
@@ -75,7 +80,8 @@ def test_cli_state_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) 
 
 
 def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
-    state = CliState([StaticSampleSignalExchangeAPI], tmp_path)
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
     collab = CollaborationConfigBase(
         "fixture", StaticSampleSignalExchangeAPI.get_name(), True
     )
@@ -90,18 +96,20 @@ def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("copy_state", [False, True])
-def test_cli_state_resolves_collab_dir_when_used(
-    tmp_path: Path, copy_state: bool
-) -> None:
-    class RedirectableState(CliState):
+def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -> None:
+    class RedirectableStore(FileCollaborationConfigStore):
         redirect: Path | None = None
 
         @property
         def collab_dir(self) -> Path:
             return self.redirect or super().collab_dir
 
-    original = RedirectableState([StaticSampleSignalExchangeAPI], tmp_path / "original")
-    other = CliState([StaticSampleSignalExchangeAPI], tmp_path / "other")
+    original = RedirectableStore([StaticSampleSignalExchangeAPI], tmp_path / "original")
+    other = FileCollaborationConfigStore(
+        [StaticSampleSignalExchangeAPI], tmp_path / "other"
+    )
+    original.collab_dir.mkdir(parents=True)
+    other.collab_dir.mkdir(parents=True)
     collab = CollaborationConfigBase(
         "fixture", StaticSampleSignalExchangeAPI.get_name(), True
     )
