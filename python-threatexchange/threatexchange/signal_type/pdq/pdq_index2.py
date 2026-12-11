@@ -133,8 +133,8 @@ class _PDQFaissIndex:
 
         results: t.List[t.Tuple[int, int]] = []
         for i in range(query_array.shape[0]):
-            matches = [idx.item() for idx in indices[limits[i]: limits[i + 1]]]
-            dists = [dist for dist in distances[limits[i]: limits[i + 1]]]
+            matches = [idx.item() for idx in indices[limits[i] : limits[i + 1]]]
+            dists = [dist for dist in distances[limits[i] : limits[i + 1]]]
             for j in range(len(matches)):
                 results.append((matches[j], dists[j]))
         return results
