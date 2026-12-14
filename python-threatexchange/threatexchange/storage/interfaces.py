@@ -628,6 +628,7 @@ class SignalQueryHistoryRecord:
     kind: str  # Some of the starting types: "file", "url", "raw_hash"
     content_ref: str  # The literal file or URL argument, or empty if raw hashes
     signal_type_name_to_signal: dict[str, str]
+    content_type_name: str = ""
 
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: int = field(

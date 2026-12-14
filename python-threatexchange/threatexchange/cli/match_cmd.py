@@ -270,6 +270,7 @@ class MatchCommand(command_base.Command):
                         )
                     if inp.record.signal_type_name_to_signal:
                         self.stderr(f"m{inp.record.id}")
+                        inp.record.content_type_name = inp.content_type.get_name()
                         history.append(inp.record)
 
                 seen = set()  # TODO - maybe take the highest certainty?
