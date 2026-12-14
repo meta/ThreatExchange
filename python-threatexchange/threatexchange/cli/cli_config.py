@@ -24,8 +24,10 @@ from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchan
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
-from threatexchange.cli.collab_config_store import FileCollaborationConfigStore
 from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
 from threatexchange.storage import interfaces as iface
 from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
@@ -45,7 +47,7 @@ class CLiConfig:
     # Every item needs a default for backwards compatibility
 
 
-class CliState(FileCollaborationConfigStore):
+class CliState:
     """
     A wrapper around stateful information stored for the CLI.
 
@@ -57,11 +59,16 @@ class CliState(FileCollaborationConfigStore):
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
     ):
-        super().__init__(fetch_types, dir)
+        self._dir = dir.expanduser()
+        self.collab_config_store = FileCollaborationConfigStore(fetch_types, dir)
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
-        for d in (self.collab_dir, self.index_dir, self.fetched_state_dir):
+        for d in (
+            self.collab_config_store.collab_dir,
+            self.index_dir,
+            self.fetched_state_dir,
+        ):
             if not d.is_dir():
                 d.mkdir(parents=True)
         cfg = self.config_file
@@ -134,9 +141,11 @@ class _FetchStoreAccessor:
         return self.get_for_api(self._parent._mapping.exchange.api_by_name[collab.api])
 
 
-class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
+class CLISettings(iface.ISignalTypeConfigStore):
     """
-    A God object for all miscellanious persisted state to make the CLI work
+    A God object for all miscellanious persisted state to make the CLI work.
+
+    Passed into
     """
 
     def __init__(
@@ -152,8 +161,6 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
-        self.exchanges: iface.ISignalExchangeStore = cli_state
-        self.banks: iface.IBankStore = cli_state
         self.fetched_state = _FetchStoreAccessor(self)
         self.apis = _SignalExchangeAccessor(self)
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
@@ -169,9 +176,17 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
         """Return all installed signal types, merged with any stored overrides."""
         return self._storage.get_signal_type_configs()
 
-    def get_content_type_configs(self) -> t.Mapping[str, iface.ContentTypeConfig]:
-        """Return all installed content types, merged with any stored overrides."""
-        return self._storage.get_content_type_configs()
+    @property
+    def exchanges(self) -> iface.ISignalExchangeStore:
+        return self._state.collab_config_store
+
+    @property
+    def banks(self) -> iface.IBankStore:
+        return self._state.collab_config_store
+
+    @property
+    def content_types(self) -> iface.IContentTypeConfigStore:
+        return self._storage
 
     def get_content_type(self, name: str) -> t.Type[content_base.ContentType]:
         """Get a content type by name."""

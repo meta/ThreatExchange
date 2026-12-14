@@ -14,8 +14,55 @@ import shutil
 import sys
 import tempfile
 import typing as t
+import urllib.parse
 
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
+
+
+def restore_dashdash(args: t.Sequence[str]) -> list[str]:
+    """
+    Put back a leading `--` that argparse sometimes eats from a REMAINDER arg
+    """
+    ret = list(args)
+    if ret and "--" in sys.argv and sys.argv[-len(ret) - 1] == "--":
+        ret.insert(0, "--")
+    return ret
+
+
+def read_flex_input(arg: str, rest: t.Sequence[str]) -> tuple[pathlib.Path, str] | None:
+    """
+    Turn one command line input into a local file, and say what kind it was
+
+    Returns None if `arg` is not stdin (`-`), text (`--`), a URL or a file,
+    so the caller can decide what else it might be. For `--`, everything in
+    `rest` is joined into the text, and the caller should stop.
+
+    Kinds: "stdin", "raw_text", "url" or "file"
+    """
+    if arg.strip() == "-":
+        with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
+            logging.debug("Writing stdin to %s", tmp.name)
+            shutil.copyfileobj(sys.stdin.buffer, tmp)
+        return pathlib.Path(tmp.name), "stdin"
+    if arg.strip() == "--":
+        # We could also just open this as a series of streams and seek() them
+        with tempfile.NamedTemporaryFile("w", delete=False) as tmp2:
+            logging.debug("Writing -- to %s", tmp2.name)
+            tmp2.write(" ".join(rest))
+        return pathlib.Path(tmp2.name), "raw_text"
+    if arg.startswith(("http://", "https://")):
+        resp = requests.get(arg, allow_redirects=True)
+        resp.raise_for_status()
+        # Keep the extension, so the content type can be inferred from it
+        suffix = pathlib.PurePosixPath(urllib.parse.urlparse(arg).path).suffix
+        with tempfile.NamedTemporaryFile("wb", suffix=suffix, delete=False) as tmp:
+            logging.debug("Writing %s to %s", arg, tmp.name)
+            tmp.write(resp.content)
+        return pathlib.Path(tmp.name), "url"
+    path = pathlib.Path(arg)
+    if path.is_file():
+        return path, "file"
+    return None
 
 
 class FlexInputAction(argparse.Action):
@@ -26,13 +73,13 @@ class FlexInputAction(argparse.Action):
       1. Filename
       2. URL to static resource
       3. If `--` is passed in, the remainder is interpreted as text
-      4. If empty, reads from stidin.
+      4. If `-`, reads from stdin.
 
     Use with nargs=argparse.REMAINDER for best results, which gives you
     equivalence between:
 
     $ echo "Some text" > file.txt; cmd file.txt
-    $ echo "Some text" | cmd
+    $ echo "Some text" | cmd -
     $ cmd -- Some text
     """
 
@@ -43,44 +90,17 @@ class FlexInputAction(argparse.Action):
         values: str | t.Sequence[t.Any] | None,
         _option_string: str | None = None,
     ) -> None:
-        args: list[str] = list(values or [])
+        args = restore_dashdash(values or [])
         if not args:
             raise argparse.ArgumentError(self, "this argument is required")
-        # We have special behavior for -- but argparse sometimes eats it during parsing...
-        if "--" in sys.argv and sys.argv[-len(args) - 1] == "--":
-            args.insert(0, "--")
         ret: list[tuple[pathlib.Path, SignalQueryHistoryRecord]] = []
-        last = False
-        for i, filename in enumerate(args):
-            if filename.strip() == "-":
-                with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
-                    logging.debug("Writing stdin to %s", tmp.name)
-                    shutil.copyfileobj(sys.stdin.buffer, tmp)
-                filename = tmp.name
-                kind = "stdin"
-            elif filename.strip() == "--":
-                # We could also just open this as a series of streams and seek() them
-                with tempfile.NamedTemporaryFile("w", delete=False) as tmp2:
-                    logging.debug("Writing -- to %s", tmp2.name)
-                    tmp2.write(" ".join(args[i + 1 :]))
-                filename = tmp2.name
-                kind = "raw_text"
-                last = True
-            elif filename.startswith(("http://", "https://")):
-                resp = requests.get(filename, allow_redirects=True)
-                resp.raise_for_status()
-                with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
-                    logging.debug("Writing -- to %s", tmp.name)
-                    tmp.write(resp.content)
-                filename = tmp.name
-                kind = "url"
-            else:
-                kind = "file"
-            path = pathlib.Path(filename)
-            if not path.is_file():
-                raise argparse.ArgumentError(self, f"no such file {path}")
+        for i, arg in enumerate(args):
+            read = read_flex_input(arg, args[i + 1 :])
+            if read is None:
+                raise argparse.ArgumentError(self, f"no such file {arg}")
+            path, kind = read
             ret.append((path, SignalQueryHistoryRecord(kind, str(path.absolute()), {})))
-            if last:
+            if kind == "raw_text":
                 break
 
         setattr(namespace, self.dest, self._coerce_return(ret))

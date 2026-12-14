@@ -90,7 +90,7 @@ class LabelCommand(command_base.Command):
         ap.add_argument(
             "content_type",
             type=common.argparse_choices_pre_type(
-                sorted(settings.get_content_type_configs().keys()),
+                sorted(settings.content_types.get_content_type_configs().keys()),
                 settings.get_content_type,
             ),
             help="the type of what you are labeling",
