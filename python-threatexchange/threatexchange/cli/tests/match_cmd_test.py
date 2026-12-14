@@ -12,12 +12,18 @@ from threatexchange.cli.tests.e2e_test_helper import (
 from threatexchange.content_type.content_base import RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 
 
 class MatchCommandTest(ThreatExchangeCLIE2eTest):
     COMMON_CALL_ARGS = ("match",)
+    PHOTO = str(
+        pathlib.Path(
+            __file__, "../../../../../pdq/data/bridge-mods/aaa-orig.jpg"
+        ).resolve()
+    )
 
     def test_file_noexst(self):
         self.assert_cli_usage_error(("text", "doesnt_exist.txt"))
@@ -191,6 +197,85 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 "video_md5 - (Sample Signals) INVESTIGATION_SEED\n"
                 "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
             )
+
+    def test_content_type_inferred_from_extension(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as fp:
+            self.assert_cli_output(
+                (fp.name,),
+                [
+                    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+                    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                ],
+            )
+        self.assert_cli_output(
+            ("file", self.PHOTO), "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+        )
+        self.assert_cli_output(
+            (self.PHOTO,), "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+        )
+
+    def test_content_type_inferred_from_contents(self):
+        with open(self.PHOTO) as stdin, patch("sys.stdin", stdin):
+            self.assert_cli_output(("-",), "pdq 16 (Sample Signals) INVESTIGATION_SEED")
+        self.assert_cli_output(
+            ("--", RawTextSignal.get_examples()[0]),
+            "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+        )
+        with tempfile.NamedTemporaryFile(suffix=".bin") as fp:
+            fp.write(bytes(range(256)))
+            fp.flush()
+            self.assert_cli_usage_error((fp.name,), "Can't tell what kind of content")
+
+    def test_hash_output_piped_without_flags(self):
+        hash_output = self.cli_call("tx", "hash", "photo", self.PHOTO)
+        for args in ((), ("-",), ("-S", "pdq")):
+            with self.subTest(args=args), tempfile.TemporaryFile("w+t") as stdin:
+                stdin.write(hash_output)
+                stdin.seek(0)
+                with patch("sys.stdin", stdin):
+                    self.assert_cli_output(
+                        args, "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+                    )
+
+    def test_no_input_on_terminal(self):
+        with patch("sys.stdin.isatty", return_value=True):
+            self.assert_cli_usage_error((), "Nothing to match")
+
+    def test_signal_values_as_arguments(self):
+        md5 = VideoMD5Signal.get_examples()[0]
+        expected = "video_md5 - (Sample Signals) INVESTIGATION_SEED"
+        self.assert_cli_output(("video_md5", md5), expected)
+        self.assert_cli_output(("-S", "video_md5", md5), expected)
+        self.assert_cli_output(("-S", "video_md5", "video_md5", md5), expected)
+        # Text is not content for video_md5, so it must be its values
+        self.assert_cli_output(("-S", "video_md5", "--", md5), expected)
+        self.assert_cli_usage_error((md5,), "No such file.*-S pdq")
+        self.assert_cli_usage_error(("video", md5), "No such file")
+        self.assert_cli_usage_error(
+            ("-S", "pdq", "video_md5", md5), "conflicts with video_md5"
+        )
+        self.assert_cli_usage_error(
+            ("video_md5", "not an md5"), "is not a valid hash for video_md5"
+        )
+
+    def test_type_name_wins_over_file_of_same_name(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                pathlib.Path("video").write_bytes(b"")
+                # "video" is read as the content type, so there is no input
+                with patch("sys.stdin.isatty", return_value=True):
+                    self.assert_cli_usage_error(("video",), "Nothing to match")
+                self.assert_cli_output(
+                    ("video", "./video"),
+                    [
+                        "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+                        "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                    ],
+                )
+            finally:
+                os.chdir(old_cwd)
 
     def test_non_photo_match_with_rotations(self):
         with tempfile.NamedTemporaryFile() as f:
