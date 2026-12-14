@@ -59,7 +59,7 @@ def test_reads_legacy_record_without_content_type(state_dir: Path) -> None:
             {"video_md5": "a" * 32},
             id="legacy-record",
             timestamp=1234567890,
-            content_type_name=None,
+            content_type_name="",
         )
     ]
 
