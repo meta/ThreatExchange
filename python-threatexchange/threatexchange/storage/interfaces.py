@@ -129,7 +129,8 @@ class ClassifierTypeConfig:
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.enabled_ratio <= 1.0:
-            raise ValueError("Classifier enabled ratio must be between 0.0 and 1.0")
+            raise ValueError(
+                "Classifier enabled ratio must be between 0.0 and 1.0")
 
 
 class IClassifierTypeConfigStore(metaclass=abc.ABCMeta):
@@ -278,7 +279,8 @@ class SignalExchangeAPIConfig:
 
     def set_credentials_from_json_dict(self, d: dict[str, t.Any]) -> None:
         if not self.supports_auth:
-            raise ValueError(f"{self.api_cls.get_name()} does not support credentials")
+            raise ValueError(
+                f"{self.api_cls.get_name()} does not support credentials")
         cred_cls = t.cast(
             auth.SignalExchangeWithAuth, self.api_cls
         ).get_credential_cls()
@@ -628,16 +630,17 @@ class SignalQueryHistoryRecord:
     kind: str  # Some of the starting types: "file", "url", "raw_hash"
     content_ref: str  # The literal file or URL argument, or empty if raw hashes
     signal_type_name_to_signal: dict[str, str]
+    content_type_name: str = ""
 
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: int = field(
         default_factory=lambda: int(time.time())
     )  # The time of the query
-    content_type_name: str | None = None
 
     def __str__(self) -> str:
         """Oneline string for logging"""
-        dt = datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %I:%M%p")
+        dt = datetime.fromtimestamp(
+            self.timestamp).strftime("%Y-%m-%d %I:%M%p")
         return f"m{self.id} {dt} {self.kind} {self.content_ref}"
 
     def pretty_str(self) -> str:
