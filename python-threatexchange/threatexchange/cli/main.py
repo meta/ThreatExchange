@@ -43,6 +43,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     from threatexchange.signal_type.pdq import signal
 
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.cli.exceptions import CommandError
 from threatexchange import interface_validation
 from threatexchange.content_type.content_base import ContentType
@@ -223,6 +224,7 @@ class _ExtendedTypes(t.NamedTuple):
     content_types: t.List[t.Type[ContentType]]
     signal_types: t.List[t.Type[SignalType]]
     api_types: t.List[t.Type[SignalExchangeAPI]]
+    classifier_types: t.List[t.Type[Classifier]]
     load_failures: t.List[str]
 
     def assert_no_errors(self) -> None:
@@ -238,7 +240,7 @@ class _ExtendedTypes(t.NamedTuple):
 
 
 def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
-    ret = _ExtendedTypes([], [], [], [])
+    ret = _ExtendedTypes([], [], [], [], [])
     for extension in config.extensions:
         logging.debug("Loading extension %s", extension)
         try:
@@ -249,6 +251,7 @@ def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
             ret.signal_types.extend(manifest.signal_types)
             ret.content_types.extend(manifest.content_types)
             ret.api_types.extend(manifest.apis)
+            ret.classifier_types.extend(manifest.classifiers)
     return ret
 
 
@@ -298,6 +301,7 @@ def _get_settings(
             ),
             state,
             storage,
+            classifier_types=extensions.classifier_types,
         ),
         extensions,
     )
