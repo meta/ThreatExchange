@@ -24,7 +24,6 @@ from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPICls,
 )
-from threatexchange.storage.interfaces import ISignalExchangeStore
 
 
 class SignalTypeMapping:
@@ -69,7 +68,6 @@ class FunctionalityMapping:
 
     signal_and_content: SignalTypeMapping
     exchange: SignalExchangeAPIMapping
-    collabs: ISignalExchangeStore
 
 
 def _validate_signal_apis(apis: t.Iterable[TSignalExchangeAPICls]):
