@@ -14,7 +14,10 @@ from threatexchange.exchanges.signal_exchange_api import (
 
 @dataclass
 class FetchStoreAccessor:
-    """Open CLI fetched-state stores on demand for each API."""
+    """Open CLI fetched-state stores on demand for each API.
+
+    Temporary until the CLI switches to the unified ISignalExchangeStore interface.
+    """
 
     _get_fetched_state_dir: t.Callable[[], pathlib.Path]
     _api_by_name: t.Mapping[str, TSignalExchangeAPICls]
