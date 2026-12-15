@@ -141,15 +141,15 @@ class HashCommand(command_base.Command):
         self.inputs = _restore_dashdash(inputs)
 
     def execute(self, settings: CLISettings) -> None:
-        tmpdir = Path(tempfile.mkdtemp(prefix="tx_hash_"))
+        tmpdir = _LazyTempDir()
         try:
             self._execute(settings, tmpdir)
         finally:
             # Keep downloads if their preprocessed copies were saved beside them
             if not self.save_preprocess:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                tmpdir.cleanup()
 
-    def _execute(self, settings: CLISettings, tmpdir: Path) -> None:
+    def _execute(self, settings: CLISettings, tmpdir: "_LazyTempDir") -> None:
         names = set(settings.content_types.get_content_type_configs())
         if self.inputs:
             token_lists = [self.inputs]
@@ -265,6 +265,27 @@ class HashCommand(command_base.Command):
                     print(f"Processed image saved to: {output_path}")
 
 
+class _LazyTempDir:
+    """
+    A temporary directory, only created the first time it's needed
+
+    Most inputs are local files, which need no temporary copies.
+    """
+
+    def __init__(self) -> None:
+        self._path: t.Optional[Path] = None
+
+    def __call__(self) -> Path:
+        if self._path is None:
+            self._path = Path(tempfile.mkdtemp(prefix="tx_hash_"))
+        return self._path
+
+    def cleanup(self) -> None:
+        if self._path is not None:
+            shutil.rmtree(self._path, ignore_errors=True)
+            self._path = None
+
+
 def _restore_dashdash(inputs: t.List[str]) -> t.List[str]:
     """
     Put back a "--" that argparse removed, if it did (see FlexInputAction).
@@ -299,7 +320,7 @@ def _resolve(
     tokens: t.List[str],
     names: t.Collection[str],
     settings: CLISettings,
-    tmpdir: Path,
+    tmpdir: "_LazyTempDir",
 ) -> t.Iterator[t.Tuple[t.Type[ContentType], Path]]:
     """
     Turn "[content_type] <inputs...>" into (content type, file to hash) pairs.
@@ -340,13 +361,15 @@ def _resolve(
             )
 
 
-def _write_text(text: str, tmpdir: Path) -> Path:
-    with tempfile.NamedTemporaryFile("w", dir=tmpdir, suffix=".txt", delete=False) as f:
+def _write_text(text: str, tmpdir: "_LazyTempDir") -> Path:
+    with tempfile.NamedTemporaryFile(
+        "w", dir=tmpdir(), suffix=".txt", delete=False
+    ) as f:
         f.write(text)
     return Path(f.name)
 
 
-def _download(url: str, tmpdir: Path) -> Path:
+def _download(url: str, tmpdir: "_LazyTempDir") -> Path:
     """
     Download a URL, keeping the extension from the URL, else from its Content-Type
     """
@@ -359,7 +382,7 @@ def _download(url: str, tmpdir: Path) -> Path:
     suffix = PurePosixPath(urlparse(url).path).suffix
     suffix = suffix or mimetypes.guess_extension(mime) or ""
     with tempfile.NamedTemporaryFile(
-        "wb", dir=tmpdir, suffix=suffix, delete=False
+        "wb", dir=tmpdir(), suffix=suffix, delete=False
     ) as f:
         f.write(resp.content)
     return Path(f.name)

@@ -390,3 +390,23 @@ def test_file_content(hash_cli: ThreatExchangeCLIE2eHelper):
             ("file", tmp_unsupported_file.name),
             msg_regex="Unsupported file type: .txt",
         )
+
+
+def test_tmpdir_only_when_needed(
+    hash_cli: ThreatExchangeCLIE2eHelper, monkeypatch: pytest.MonkeyPatch
+):
+    made: t.List[pathlib.Path] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def mkdtemp(*args: t.Any, **kwargs: t.Any) -> str:
+        made.append(pathlib.Path(real_mkdtemp(*args, **kwargs)))
+        return str(made[-1])
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+
+    hash_cli.assert_cli_output((str(RESOURCES / "sample-b.jpg"),), SAMPLE_B_PDQ)
+    assert made == []
+
+    hash_cli.assert_cli_output(("url", "http://evil.com", "fb.com"), {0: EVIL_URL_MD5})
+    assert len(made) == 1
+    assert not made[0].exists()
