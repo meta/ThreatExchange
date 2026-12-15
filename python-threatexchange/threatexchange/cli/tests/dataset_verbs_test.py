@@ -397,7 +397,7 @@ def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) ->
     te_cli.cli_call("fetch")  # Uses the shared helper, not DatasetCommand startup.
     te_cli.assert_cli_output(
         ("match", "text", "--", RawTextSignal.get_examples()[0]),
-        "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+        "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
     )
     assert "INVESTIGATION_SEED" in te_cli.cli_call("dataset", "print", "-s", "url")
     assert te_cli.cli_call("dataset", "csv", "-s", "url").startswith(

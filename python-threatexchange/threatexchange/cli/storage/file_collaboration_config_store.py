@@ -1,8 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+from dataclasses import dataclass, field
+import dbm
 import json
 import logging
 import pathlib
+import time
 import typing as t
 
 from dacite import WrongTypeError
@@ -21,6 +24,23 @@ from threatexchange.exchanges.signal_exchange_api import (
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
+
+# Reserved keys in the bank content db. Content keys are decimal ids,
+# so they never start with "_".
+_NEXT_ID_KEY = "_next_id"
+_BANKS_KEY = "_banks"
+
+
+@dataclass
+class _StoredBankContent:
+    """One bank content item, stored under its id in the bank content db."""
+
+    bank: str
+    signals: t.Dict[str, str]  # signal type name -> signal value
+    created_ts: int  # for index build checkpoints
+    disable_until_ts: int = iface.BankContentConfig.ENABLED
+    collab_metadata: t.Dict[str, t.List[str]] = field(default_factory=dict)
+    original_media_uri: t.Optional[str] = None
 
 
 class FileCollaborationConfigStore(
@@ -47,6 +67,11 @@ class FileCollaborationConfigStore(
     @property
     def collab_dir(self) -> pathlib.Path:
         return self._dir / "collab_configs/"
+
+    @property
+    def bank_content_db_path(self) -> pathlib.Path:
+        """Base path of the dbm holding all stored bank content (dbm may add a suffix)."""
+        return self._dir / "bank_content"
 
     def path_for_collab_config(
         self, config: collab_config.CollaborationConfigBase
@@ -94,6 +119,8 @@ class FileCollaborationConfigStore(
         exists = self.exchange_get(cfg.name) is not None
         if create and exists:
             raise ValueError(f"Collaboration {cfg.name!r} already exists")
+        if create and cfg.name in self._stored_bank_names():
+            raise ValueError(f"A bank named {cfg.name!r} already exists")
         if not create and not exists:
             raise ValueError(f"Collaboration {cfg.name!r} does not exist")
         self.update_collab(cfg)
@@ -152,12 +179,44 @@ class FileCollaborationConfigStore(
     ) -> FetchedSignalMetadata:
         raise NotImplementedError
 
+    # IBankStore
+    #
+    # Each collaboration is exposed as a bank of its fetched content, which
+    # is not stored here and can't be edited through these methods.
+    # Other banks and their content live in one dbm, keyed by content id,
+    # with the next content id and the bank names under reserved keys.
+    # Each bank name maps to the first id it could hold, so content left
+    # from an earlier bank with the same name is never mistaken for its own.
+    # Bank configs aren't stored: every bank has matching_enabled_ratio=1.0.
+
+    def _open_bank_db(self) -> t.Any:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        return dbm.open(str(self.bank_content_db_path), "c")
+
+    @staticmethod
+    def _db_banks(db: t.Any) -> t.Dict[str, int]:
+        return json.loads(db.get(_BANKS_KEY, b"{}"))
+
+    @classmethod
+    def _db_get_content(
+        cls, db: t.Any, content_id: int
+    ) -> t.Optional[_StoredBankContent]:
+        """Get content by id, or None if missing or left over from a deleted bank."""
+        raw = db.get(str(content_id))
+        if raw is None:
+            return None
+        stored = dataclass_json.dataclass_loads(raw.decode(), _StoredBankContent)
+        if content_id < cls._db_banks(db).get(stored.bank, content_id + 1):
+            return None
+        return stored
+
+    def _stored_bank_names(self) -> t.List[str]:
+        with self._open_bank_db() as db:
+            return list(self._db_banks(db))
+
     def get_banks(self) -> t.Mapping[str, iface.BankConfig]:
-        """Expose persisted collaborations as banks without storing bank configs."""
-        return {
-            name: iface.BankConfig(name=name, matching_enabled_ratio=1.0)
-            for name in self.exchanges_get()
-        }
+        names = [*self.exchanges_get(), *self._stored_bank_names()]
+        return {n: iface.BankConfig(name=n, matching_enabled_ratio=1.0) for n in names}
 
     def bank_update(
         self,
@@ -166,23 +225,94 @@ class FileCollaborationConfigStore(
         create: bool = False,
         rename_from: t.Optional[str] = None,
     ) -> None:
-        raise NotImplementedError("CLI banks are managed through collaborations")
+        """Create a bank. Updates are no-ops, since bank configs aren't stored."""
+        if rename_from is not None:
+            raise NotImplementedError("CLI banks can't be renamed")
+        collab_names = self.exchanges_get()
+        with self._open_bank_db() as db:
+            banks = self._db_banks(db)
+            exists = bank.name in banks or bank.name in collab_names
+            if create and exists:
+                raise ValueError(f"Bank {bank.name!r} already exists")
+            if not create and not exists:
+                raise ValueError(f"Bank {bank.name!r} does not exist")
+            if create:
+                banks[bank.name] = int(db.get(_NEXT_ID_KEY, b"1"))
+                db[_BANKS_KEY] = json.dumps(banks)
 
     def bank_delete(self, name: str) -> None:
-        raise NotImplementedError
+        """
+        Delete a stored bank and its content.
+
+        The bank is removed first, so if this is interrupted, the leftover
+        content is ignored, and deleting a bank with that name removes it.
+        Collaboration banks are not affected.
+        """
+        with self._open_bank_db() as db:
+            banks = self._db_banks(db)
+            if banks.pop(name, None) is not None:
+                db[_BANKS_KEY] = json.dumps(banks)
+            # Collect first: deleting keys while iterating is unsafe in some dbms
+            to_delete = [
+                k
+                for k in db.keys()
+                if not k.startswith(b"_")
+                and dataclass_json.dataclass_loads(
+                    db[k].decode(), _StoredBankContent
+                ).bank
+                == name
+            ]
+            for k in to_delete:
+                del db[k]
 
     def bank_content_get(
         self, id: t.Iterable[int]
     ) -> t.Sequence[iface.BankContentConfig]:
-        raise NotImplementedError
+        ret = []
+        with self._open_bank_db() as db:
+            for content_id in id:
+                stored = self._db_get_content(db, content_id)
+                if stored is None:
+                    continue
+                ret.append(
+                    iface.BankContentConfig(
+                        id=content_id,
+                        disable_until_ts=stored.disable_until_ts,
+                        collab_metadata=stored.collab_metadata,
+                        original_media_uri=stored.original_media_uri,
+                        bank=iface.BankConfig(stored.bank, matching_enabled_ratio=1.0),
+                    )
+                )
+        return ret
 
     def bank_content_get_signals(
         self, id: t.Iterable[int]
     ) -> t.Dict[int, t.Dict[str, str]]:
-        raise NotImplementedError
+        ret = {}
+        with self._open_bank_db() as db:
+            for content_id in id:
+                stored = self._db_get_content(db, content_id)
+                if stored is not None:
+                    ret[content_id] = stored.signals
+        return ret
 
     def bank_content_update(self, val: iface.BankContentConfig) -> None:
-        raise NotImplementedError
+        """Update content metadata. Signals and bank membership can't change."""
+        with self._open_bank_db() as db:
+            stored = self._db_get_content(db, val.id)
+            if stored is None:
+                raise KeyError(f"No bank content with id {val.id}")
+            if stored.bank != val.bank.name:
+                raise ValueError(
+                    f"Bank content {val.id} is in bank {stored.bank!r}, "
+                    f"and can't be moved to {val.bank.name!r}"
+                )
+            stored.disable_until_ts = val.disable_until_ts
+            stored.collab_metadata = {
+                k: list(v) for k, v in val.collab_metadata.items()
+            }
+            stored.original_media_uri = val.original_media_uri
+            db[str(val.id)] = dataclass_json.dataclass_dumps(stored)
 
     def bank_add_content(
         self,
@@ -190,10 +320,34 @@ class FileCollaborationConfigStore(
         content_signals: t.Dict[t.Type[SignalType], str],
         config: t.Optional[iface.BankContentConfig] = None,
     ) -> int:
-        raise NotImplementedError
+        """Add content to a stored bank, returning its new sequential id."""
+        with self._open_bank_db() as db:
+            if bank_name not in self._db_banks(db):
+                raise KeyError(f"No such bank that can take content: {bank_name!r}")
+            content_id = int(db.get(_NEXT_ID_KEY, b"1"))
+            db[_NEXT_ID_KEY] = str(content_id + 1)
+            stored = _StoredBankContent(
+                bank=bank_name,
+                signals={st.get_name(): val for st, val in content_signals.items()},
+                created_ts=int(time.time()),
+            )
+            if config is not None:
+                stored.disable_until_ts = config.disable_until_ts
+                stored.collab_metadata = {
+                    k: list(v) for k, v in config.collab_metadata.items()
+                }
+                stored.original_media_uri = config.original_media_uri
+            db[str(content_id)] = dataclass_json.dataclass_dumps(stored)
+        return content_id
 
     def bank_remove_content(self, bank_name: str, content_id: int) -> int:
-        raise NotImplementedError
+        """Remove content by id, returning 1 if removed, or 0 if not in the bank."""
+        with self._open_bank_db() as db:
+            stored = self._db_get_content(db, content_id)
+            if stored is None or stored.bank != bank_name:
+                return 0
+            del db[str(content_id)]
+        return 1
 
     def get_current_index_build_target(
         self, signal_type: t.Type[SignalType]

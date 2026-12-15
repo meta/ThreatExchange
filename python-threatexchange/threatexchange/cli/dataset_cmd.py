@@ -413,7 +413,7 @@ class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands)
     """Inspect fetched data and manage match indexes.
 
     Put selectors after the verb, for example:
-      threatexchange dataset stats -c 'Sample Signals'
+      threatexchange dataset stats -c SAMPLE_SIGNALS
       threatexchange dataset csv -s url > collab.csv
       threatexchange dataset print -s url -S
       threatexchange dataset rebuild-indices --clear -s url

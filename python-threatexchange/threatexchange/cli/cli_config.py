@@ -214,7 +214,7 @@ class CLISettings(iface.ISignalTypeConfigStore):
             )
             self._sample_message_printed = True
         return collab_config.CollaborationConfigBase(
-            "Sample Signals", StaticSampleSignalExchangeAPI.get_name(), enabled=True
+            "SAMPLE_SIGNALS", StaticSampleSignalExchangeAPI.get_name(), enabled=True
         )
 
 

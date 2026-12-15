@@ -22,7 +22,7 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
         """The classic first use of the CLI"""
         self.assert_cli_output(
             ("match", "text", "--", self.MATCHES_ONE),
-            "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+            "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_sequential_to_match(self):
@@ -31,7 +31,7 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
         self.cli_call("dataset", "rebuild-indices")
         self.assert_cli_output(
             ("match", "text", "--", self.MATCHES_ONE),
-            "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+            "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_multiple_match(self):
@@ -40,15 +40,15 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
             ("match", "text", "--", self.MATCHES_TWO),
             "\n".join(
                 (
-                    "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
-                    "trend_query - (Sample Signals) INVESTIGATION_SEED",
+                    "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    "trend_query - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 ),
             ),
         )
 
     def test_no_labeling(self):
         """You can't label the sample dataset"""
-        self.assert_cli_usage_error(("label", "Sample Signals", "text", "foo"))
+        self.assert_cli_usage_error(("label", "SAMPLE_SIGNALS", "text", "foo"))
 
 
 def test_sample_is_only_announced_when_used(
@@ -56,7 +56,7 @@ def test_sample_is_only_announced_when_used(
 ) -> None:
     notice = "so using the sample one against sample data"
     te_cli.assert_cli_output(("config", "collab", "list"), "")
-    te_cli.assert_cli_usage_error(("config", "collab", "print", "Sample Signals"))
+    te_cli.assert_cli_usage_error(("config", "collab", "print", "SAMPLE_SIGNALS"))
     assert notice not in capsys.readouterr().err
 
     # Dataset stats checks fetched state, auto-fetches, then reads the sample.

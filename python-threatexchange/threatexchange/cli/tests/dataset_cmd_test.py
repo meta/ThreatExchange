@@ -48,18 +48,18 @@ class DatasetCommandTest(ThreatExchangeCLIE2eTest):
         assert (
             "url "
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/ "
-            "'Sample Signals' "
+            "'SAMPLE_SIGNALS' "
             "INVESTIGATION_SEED"
         ) in output
         # The filters change the print output
         self.assert_cli_output(
             ("dataset", "-P", "-s", "url"),
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/ "
-            "'Sample Signals' "
+            "'SAMPLE_SIGNALS' "
             "INVESTIGATION_SEED",
         )
         self.assert_cli_output(
-            ("dataset", "-P", "-s", "url", "-c", "Sample Signals"),
+            ("dataset", "-P", "-s", "url", "-c", "SAMPLE_SIGNALS"),
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/ "
             "INVESTIGATION_SEED",
         )
@@ -73,7 +73,7 @@ class DatasetCommandTest(ThreatExchangeCLIE2eTest):
         assert (
             "url,"
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/,"
-            "Sample Signals,"
+            "SAMPLE_SIGNALS,"
             "INVESTIGATION_SEED,"
         ) in output
         # Repeat same filters - however, these don't change the output format except -S\
@@ -82,13 +82,13 @@ class DatasetCommandTest(ThreatExchangeCLIE2eTest):
             ("dataset", "-P", "--csv", "-s", "url"),
             csv_header + "url,"
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/,"
-            "Sample Signals,INVESTIGATION_SEED,",
+            "SAMPLE_SIGNALS,INVESTIGATION_SEED,",
         )
         self.assert_cli_output(
-            ("dataset", "-P", "--csv", "-s", "url", "-c", "Sample Signals"),
+            ("dataset", "-P", "--csv", "-s", "url", "-c", "SAMPLE_SIGNALS"),
             csv_header + "url,"
             "https://developers.facebook.com/docs/threat-exchange/reference/apis/,"
-            "Sample Signals,INVESTIGATION_SEED,",
+            "SAMPLE_SIGNALS,INVESTIGATION_SEED,",
         )
         # --csv and -S not combinable
         self.assert_cli_usage_error(("dataset", "-P", "--csv", "-S"))

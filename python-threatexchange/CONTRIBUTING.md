@@ -165,7 +165,7 @@ Once you've set up a local install, let's test our changes in the terminal.
 ```
 $ threatexchange fetch
 $ threatexchange match text -- 'hello world'
-raw_text - (Sample Signals) INVESTIGATION_SEED
+raw_text - (SAMPLE_SIGNALS) INVESTIGATION_SEED
 ```
 If you don't see 'hello world' in the matching set, you may need to debug! Instructions are below.
 

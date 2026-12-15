@@ -40,8 +40,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             self.assert_cli_output(
                 ("video", fp.name),
                 [
-                    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-                    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 ],
             )
 
@@ -59,7 +59,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         hash = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "--only-signal", "video_md5", "video", "--", hash),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
         assert not (self._state_dir / "history.json").exists()
 
@@ -75,7 +75,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         hash = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "--only-signal", "video_md5", "video", "--", f"video_md5 {hash}"),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_hash_with_mismatched_prefix(self):
@@ -99,7 +99,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
     def test_bare_hash_when_only_one_type_applies(self):
         self.assert_cli_output(
             ("-H", "url", "--", UrlMD5Signal.get_examples()[0]),
-            "url_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "url_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_multiple_types_require_applicable_prefix_with_value(self):
@@ -120,8 +120,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         md5, other_md5 = VideoMD5Signal.get_examples()[:2]
         rows = f"\nvideo_md5\t{md5}\nvideo_sha256 {sha256}  \nvideo_md5 {other_md5}\n"
         expected = [
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-            "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         ]
         with tempfile.TemporaryFile(mode="w+t") as stdin:
             stdin.write(rows)
@@ -141,7 +141,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         ) as validate:
             self.assert_cli_output(
                 ("-H", "video", "--", f"video_md5 {value}"),
-                "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+                "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             )
         validate.assert_called_once_with(value)
 
@@ -153,7 +153,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         md5 = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "video", "--", f"video_sha256 not-used\nvideo_md5 {md5}"),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
         self.assert_cli_usage_error(
             ("-H", "video", "--", md5), "expected '<signal_type> <signal_value>'"
@@ -194,7 +194,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             # --all so that each of the three hashes is reported
             self.assert_cli_output(
                 ("-H", "-A", "--only-signal", "video_md5", "video", str(hashes_file)),
-                ["video_md5 - (Sample Signals) INVESTIGATION_SEED"] * 3,
+                ["video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED"] * 3,
             )
 
     def test_hash_command_output_can_be_matched(self):
@@ -211,8 +211,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             hashes_file.write_text(hash_output)
             self.assert_cli_output(
                 ("-H", "video", str(hashes_file)),
-                "video_md5 - (Sample Signals) INVESTIGATION_SEED\n"
-                "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED\n"
+                "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             )
 
     def test_content_type_inferred_from_extension(self):
@@ -220,23 +220,23 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             self.assert_cli_output(
                 (fp.name,),
                 [
-                    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-                    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 ],
             )
         self.assert_cli_output(
-            ("file", self.PHOTO), "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+            ("file", self.PHOTO), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
         )
         self.assert_cli_output(
-            (self.PHOTO,), "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+            (self.PHOTO,), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
         )
 
     def test_content_type_inferred_from_contents(self):
         with open(self.PHOTO) as stdin, patch("sys.stdin", stdin):
-            self.assert_cli_output(("-",), "pdq 16 (Sample Signals) INVESTIGATION_SEED")
+            self.assert_cli_output(("-",), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED")
         self.assert_cli_output(
             ("--", RawTextSignal.get_examples()[0]),
-            "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+            "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
         with tempfile.NamedTemporaryFile(suffix=".bin") as fp:
             fp.write(bytes(range(256)))
@@ -251,7 +251,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 stdin.seek(0)
                 with patch("sys.stdin", stdin):
                     self.assert_cli_output(
-                        args, "pdq 16 (Sample Signals) INVESTIGATION_SEED"
+                        args, "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
                     )
 
     def test_no_input_on_terminal(self):
@@ -260,7 +260,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
 
     def test_signal_values_as_arguments(self):
         md5 = VideoMD5Signal.get_examples()[0]
-        expected = "video_md5 - (Sample Signals) INVESTIGATION_SEED"
+        expected = "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED"
         self.assert_cli_output(("video_md5", md5), expected)
         self.assert_cli_output(("-S", "video_md5", md5), expected)
         self.assert_cli_output(("-S", "video_md5", "video_md5", md5), expected)
@@ -287,8 +287,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 self.assert_cli_output(
                     ("video", "./video"),
                     [
-                        "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-                        "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                        "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                        "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                     ],
                 )
             finally:
@@ -320,7 +320,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
 
                 self.assert_cli_output(
                     ("--rotations", "photo", tmp_file.name),
-                    f"pdq {rotation.name} 16 (Sample Signals) INVESTIGATION_SEED",
+                    f"pdq {rotation.name} 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 )
 
     def test_photo_match_low_quality(self):
@@ -335,8 +335,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
 
 
 _EMPTY_VIDEO_MATCHES = [
-    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
 ]
 _UNKNOWN_ID = "m00000000-0000-4000-8000-000000000000"
 
