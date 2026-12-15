@@ -40,12 +40,12 @@ def test_classifier_ratio_persists_and_is_used_for_eligibility(
     assert store.get_enabled_classifier_types(seed=3) == {}
     assert not state.classifier_config_file.exists()
 
-    for value, ratio, expected in (
-        ("--enable", 1.0, (True, True)),
-        ("0.5", 0.5, (False, True)),
-        ("--disable", 0.0, (False, False)),
+    for args, ratio, expected in (
+        (("--enable",), 1.0, (True, True)),
+        (("--enabled-ratio", "0.5"), 0.5, (False, True)),
+        (("--disable",), 0.0, (False, False)),
     ):
-        te_cli.cli_call(*_EDIT, _NAME, value)
+        te_cli.cli_call(*_EDIT, _NAME, *args)
         assert json.loads(state.classifier_config_file.read_text()) == {_NAME: ratio}
         assert state.config_file.read_bytes() == registered_classifier
         store = reload_settings()
@@ -63,9 +63,11 @@ def test_classifier_ratio_persists_and_is_used_for_eligibility(
     [
         (),
         ("--enable", "--disable"),
-        ("0.5", "--enable"),
-        ("--disable", "0.5"),
-        ("not-a-ratio",),
+        ("--enabled-ratio", "0.5", "--enable"),
+        ("--disable", "--enabled-ratio", "0.5"),
+        ("--enabled-ratio", "not-a-ratio"),
+        ("--enabled-ratio",),
+        ("0.5",),
     ],
 )
 def test_edit_requires_exactly_one_ratio_or_shortcut(
@@ -86,7 +88,9 @@ def test_invalid_ratio_does_not_write(
     registered_classifier: bytes,
     ratio: str,
 ) -> None:
-    te_cli.assert_cli_usage_error((*_EDIT, _NAME, ratio), "enabled ratio")
+    te_cli.assert_cli_usage_error(
+        (*_EDIT, _NAME, "--enabled-ratio", ratio), "enabled ratio"
+    )
     assert not (tmp_path / "classifier_config.json").exists()
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
 
@@ -94,7 +98,9 @@ def test_invalid_ratio_does_not_write(
 def test_classifier_not_registered_with_cli(
     te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path
 ) -> None:
-    te_cli.assert_cli_usage_error((*_EDIT, _NAME, "1"), "Unknown classifier name")
+    te_cli.assert_cli_usage_error(
+        (*_EDIT, _NAME, "--enable"), "Unknown classifier name"
+    )
     assert not (tmp_path / "classifier_config.json").exists()
 
 
@@ -112,7 +118,9 @@ def test_duplicate_name_errors_only_in_classifier_config(
     monkeypatch.setattr(
         TX_MANIFEST, "classifiers", (SyntheticClassifier, DuplicateClassifier)
     )
-    te_cli.assert_cli_usage_error((*_EDIT, _NAME, "1"), "Duplicate classifier name")
+    te_cli.assert_cli_usage_error(
+        (*_EDIT, _NAME, "--enable"), "Duplicate classifier name"
+    )
     assert not (tmp_path / "classifier_config.json").exists()
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
     assert "raw_text " in te_cli.cli_call("config", "signal", "list")
@@ -124,6 +132,6 @@ def test_invalid_saved_ratio_is_not_overwritten(
     classifier_config = tmp_path / "classifier_config.json"
     original = json.dumps({_NAME: True})
     classifier_config.write_text(original)
-    te_cli.assert_cli_usage_error((*_EDIT, _NAME, "1"), "Invalid enabled ratio")
+    te_cli.assert_cli_usage_error((*_EDIT, _NAME, "--enable"), "Invalid enabled ratio")
     assert classifier_config.read_text() == original
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
