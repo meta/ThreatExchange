@@ -3,8 +3,12 @@
 import pathlib
 import tempfile
 import os
+import typing as t
 from unittest.mock import patch
 from PIL import Image
+import pytest
+
+from threatexchange.cli.helpers import parse_match_history_id
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
@@ -16,6 +20,7 @@ from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
+from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 
 class MatchCommandTest(ThreatExchangeCLIE2eTest):
@@ -327,3 +332,151 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 ("--rotations", "photo", tmp_file.name),
             ]:
                 self.assert_cli_output(args, "")
+
+
+_EMPTY_VIDEO_MATCHES = [
+    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+]
+_UNKNOWN_ID = "m00000000-0000-4000-8000-000000000000"
+
+
+@pytest.mark.parametrize(
+    ("arg", "expected"),
+    [
+        (
+            "m244083ed-f3e3-4468-8104-cc0b9add7f36",
+            "244083ed-f3e3-4468-8104-cc0b9add7f36",
+        ),
+        (
+            "m244083ED-F3E3-4468-8104-CC0B9ADD7F36",
+            "244083ed-f3e3-4468-8104-cc0b9add7f36",
+        ),
+        # The m prefix is required
+        ("244083ed-f3e3-4468-8104-cc0b9add7f36", None),
+        ("M244083ed-f3e3-4468-8104-cc0b9add7f36", None),
+        # Only the canonical hyphenated form
+        ("m244083edf3e344688104cc0b9add7f36", None),
+        ("m{244083ed-f3e3-4468-8104-cc0b9add7f36}", None),
+        ("m244083ed-f3e3-4468-8104-cc0b9add7f36 ", None),
+        ("m244083ed-f3e3-4468-8104-cc0b9add7f3", None),
+        ("mfoo", None),
+        ("m", None),
+    ],
+)
+def test_parse_match_history_id(arg: str, expected: t.Optional[str]) -> None:
+    assert parse_match_history_id(arg) == expected
+
+
+class MatchHistoryInputTest(ThreatExchangeCLIE2eTest):
+    COMMON_CALL_ARGS = ("match",)
+
+    def history(self) -> FileHistoryStore:
+        return FileHistoryStore(self._state_dir / "history.json", 1024)
+
+    def add_record(self, signals: t.Dict[str, str]) -> str:
+        return "m" + self.history().append(
+            SignalQueryHistoryRecord("file", "/some/file", signals)
+        )
+
+    def match_empty_video_file(self) -> str:
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_output(("video", fp.name), _EMPTY_VIDEO_MATCHES)
+        (record,) = self.history().list()
+        return f"m{record.id}"
+
+    def test_match_history_id_replays_signals(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES)
+        # A replay is not recorded again
+        assert len(self.history().list()) == 1
+
+    def test_match_history_id_any_case(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(
+            ("video", "m" + match_id[1:].upper()), _EMPTY_VIDEO_MATCHES
+        )
+
+    def test_unknown_match_history_id(self):
+        self.assert_cli_usage_error(
+            ("video", _UNKNOWN_ID), f"No such match history id {_UNKNOWN_ID}"
+        )
+
+    def test_unknown_id_fails_before_matching_other_inputs(self):
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_usage_error(("video", fp.name, _UNKNOWN_ID))
+        # History is flushed even on error, so the file was never matched
+        assert self.history().list() == []
+
+    def test_match_history_id_wins_over_file(self):
+        match_id = self.match_empty_video_file()
+        with tempfile.TemporaryDirectory() as tmp:
+            # This file would not match anything
+            (pathlib.Path(tmp) / _UNKNOWN_ID).write_text("not empty")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assert_cli_usage_error(("video", _UNKNOWN_ID), "No such match")
+                (pathlib.Path(tmp) / match_id).write_text("not empty")
+                self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES)
+            finally:
+                os.chdir(cwd)
+
+    def test_without_prefix_is_a_file(self):
+        self.assert_cli_usage_error(
+            ("video", _UNKNOWN_ID[1:]), f"No such file '{_UNKNOWN_ID[1:]}'"
+        )
+
+    def test_mixed_files_and_ids(self):
+        match_id = self.match_empty_video_file()
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_output(
+                ("video", match_id, fp.name, match_id), _EMPTY_VIDEO_MATCHES * 3
+            )
+        # Only the file is recorded
+        assert len(self.history().list()) == 2
+
+    def test_without_content_type(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output((match_id,), _EMPTY_VIDEO_MATCHES)
+
+    def test_leading_signal_type_limits_signals(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(("video_md5", match_id), _EMPTY_VIDEO_MATCHES[0])
+
+    def test_only_signal(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(
+            ("-S", "video_md5", "video", match_id), _EMPTY_VIDEO_MATCHES[0]
+        )
+
+    def test_signals_that_dont_apply_are_skipped(self):
+        match_id = self.add_record(
+            {
+                UrlMD5Signal.get_name(): UrlMD5Signal.get_examples()[0],
+                VideoMD5Signal.get_name(): VideoMD5Signal.get_examples()[0],
+            }
+        )
+        self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES[0])
+        self.assert_cli_output(("text", match_id), "")
+
+    def test_empty_record(self):
+        self.assert_cli_output(("video", self.add_record({})), "")
+
+    def test_invalid_recorded_signal(self):
+        match_id = self.add_record({VideoMD5Signal.get_name(): "not an md5"})
+        self.assert_cli_usage_error(
+            ("video", match_id),
+            f"'not an md5' from {match_id} is not a valid hash for video_md5",
+        )
+
+    def test_rotations_rejected(self):
+        self.assert_cli_usage_error(
+            ("--rotations", "photo", self.add_record({})),
+            "--rotations can't be used",
+        )
+
+    def test_other_commands_dont_accept_ids(self):
+        self.assert_cli_usage_error(
+            ("tx", "hash", "video", _UNKNOWN_ID), f"(?i)no such file {_UNKNOWN_ID}"
+        )

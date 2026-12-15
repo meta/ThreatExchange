@@ -9,6 +9,7 @@ Could have been called "common.py"
 import argparse
 import logging
 import pathlib
+import re
 import requests
 import shutil
 import sys
@@ -17,6 +18,21 @@ import typing as t
 import urllib.parse
 
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
+
+_MATCH_HISTORY_ID_RE = re.compile(
+    r"m([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+
+def parse_match_history_id(arg: str) -> str | None:
+    """
+    Return the record id if arg is a match history id ("m" + UUID), else None.
+
+    Only the canonical hyphenated UUID form counts. The id is lowercased to
+    match how records are stored, so "mABC..." finds "abc...".
+    """
+    found = _MATCH_HISTORY_ID_RE.fullmatch(arg)
+    return found.group(1).lower() if found else None
 
 
 def restore_dashdash(args: t.Sequence[str]) -> list[str]:
