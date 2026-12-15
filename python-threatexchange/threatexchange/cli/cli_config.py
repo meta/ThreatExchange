@@ -135,9 +135,7 @@ class CLISettings(iface.ISignalTypeConfigStore):
         cli_state: CliState,
         storage: DBMStore,
         *,
-        get_classifier_types: t.Callable[
-            [], t.Iterable[t.Type[Classifier]]
-        ] = lambda: (),
+        classifier_types: t.Sequence[t.Type[Classifier]] = (),
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
@@ -153,7 +151,7 @@ class CLISettings(iface.ISignalTypeConfigStore):
         )
         self.apis = _SignalExchangeAccessor(self)
         self.classifiers: FileClassifierTypeConfigStore = FileClassifierTypeConfigStore(
-            cli_state.classifier_config_file, get_classifier_types
+            cli_state.classifier_config_file, classifier_types
         )
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024

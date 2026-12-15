@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -22,14 +22,14 @@ class FileClassifierTypeConfigStore(IClassifierTypeConfigStore):
     """
 
     def __init__(
-        self, path: Path, get_classifier_types: Callable[[], Iterable[type[Classifier]]]
+        self, path: Path, classifier_types: Iterable[type[Classifier]]
     ) -> None:
         self._path = path
-        self._get_classifier_types = get_classifier_types
+        self._classifier_types = tuple(classifier_types)
 
     def _types_by_name(self) -> dict[str, type[Classifier]]:
         types: dict[str, type[Classifier]] = {}
-        for classifier_type in self._get_classifier_types():
+        for classifier_type in self._classifier_types:
             name = classifier_type.get_name()
             if name in types:
                 raise ValueError(f"Duplicate classifier name: {name!r}")

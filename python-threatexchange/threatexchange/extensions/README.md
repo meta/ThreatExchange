@@ -122,12 +122,4 @@ $ threatexchange config extensions remove threatexchangecontributions.myproject
 $ rm ~/.threatexchange  # factory reset
 ```
 
-To save the enabled ratio of a classifier from an extension already registered with the CLI, use its `get_name()` value:
-
-```shell
-tx config classifier set my 0.5
-```
-
-Unconfigured classifiers default to `0.0` (off). Use `1.0` for always eligible, or a value between `0.0` and `1.0` for seeded eligibility. These settings are saved locally and do not change what `tx classify` runs today. Run one classifier configuration update at a time to avoid overwriting another update.
-
 There is also a helper for testing new implementations of SignalType in `/threatexchange/signal_type/tests/signal_type_test_helper.py`. We strongly recommend you use this test to prove your SignalType implementation works as expected.

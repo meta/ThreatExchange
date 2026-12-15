@@ -224,23 +224,8 @@ class _ExtendedTypes(t.NamedTuple):
     content_types: t.List[t.Type[ContentType]]
     signal_types: t.List[t.Type[SignalType]]
     api_types: t.List[t.Type[SignalExchangeAPI]]
-    classifier_manifests: t.Dict[str, ThreatExchangeExtensionManifest]
+    classifier_types: t.List[t.Type[Classifier]]
     load_failures: t.List[str]
-
-    def get_classifier_types(self) -> t.Iterator[t.Type[Classifier]]:
-        """Validate extension declarations only when accessing classifier config."""
-        for name, manifest in self.classifier_manifests.items():
-            classifiers: object = manifest.classifiers
-            if not isinstance(classifiers, tuple):
-                raise ValueError(
-                    f"Expected a tuple of classifier classes in extension {name!r}"
-                )
-            for classifier in classifiers:
-                if not isinstance(classifier, type) or not issubclass(
-                    classifier, Classifier
-                ):
-                    raise ValueError(f"Invalid classifier class in extension {name!r}")
-                yield classifier
 
     def assert_no_errors(self) -> None:
         if not self.load_failures:
@@ -255,7 +240,7 @@ class _ExtendedTypes(t.NamedTuple):
 
 
 def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
-    ret = _ExtendedTypes([], [], [], {}, [])
+    ret = _ExtendedTypes([], [], [], [], [])
     for extension in config.extensions:
         logging.debug("Loading extension %s", extension)
         try:
@@ -266,7 +251,7 @@ def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
             ret.signal_types.extend(manifest.signal_types)
             ret.content_types.extend(manifest.content_types)
             ret.api_types.extend(manifest.apis)
-            ret.classifier_manifests[extension] = manifest
+            ret.classifier_types.extend(manifest.classifiers)
     return ret
 
 
@@ -316,7 +301,7 @@ def _get_settings(
             ),
             state,
             storage,
-            get_classifier_types=extensions.get_classifier_types,
+            classifier_types=extensions.classifier_types,
         ),
         extensions,
     )

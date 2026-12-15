@@ -708,25 +708,43 @@ class ConfigAPICommand(command_base.CommandWithSubcommands):
             print(name)
 
 
-class ConfigClassifierSetCommand(command_base.Command):
-    """Set the enabled ratio of an installed classifier."""
+class ConfigClassifierEditCommand(command_base.Command):
+    """Edit the enabled ratio of an installed classifier."""
 
     @classmethod
     def get_name(cls) -> str:
-        return "set"
+        return "edit"
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
+        ap.usage = "%(prog)s [-h] NAME (ENABLED_RATIO | --enable | --disable)"
         ap.add_argument(
             "name", metavar="NAME", help="classifier name from its extension"
         )
-        ap.add_argument(
+        ratio = ap.add_mutually_exclusive_group(required=True)
+        # An omitted positional argument must not replace a shortcut's value.
+        ratio.add_argument(
             "enabled_ratio",
+            nargs="?",
             type=float,
+            default=argparse.SUPPRESS,
             metavar="ENABLED_RATIO",
             help="0.0 for off, 1.0 for on, or an intermediate ratio for seeded eligibility",
         )
-        ap.epilog = "This setting does not change what tx classify runs today."
+        ratio.add_argument(
+            "--enable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=1.0,
+            help="set the enabled ratio to 1.0",
+        )
+        ratio.add_argument(
+            "--disable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=0.0,
+            help="set the enabled ratio to 0.0",
+        )
 
     def __init__(self, name: str, enabled_ratio: float) -> None:
         self.name = name
@@ -746,7 +764,7 @@ class ConfigClassifierSetCommand(command_base.Command):
 class ConfigClassifierCommand(command_base.CommandWithSubcommands):
     """Configure classifiers declared by installed extensions."""
 
-    _SUBCOMMANDS = [ConfigClassifierSetCommand]
+    _SUBCOMMANDS = [ConfigClassifierEditCommand]
 
     @classmethod
     def get_name(cls) -> str:
