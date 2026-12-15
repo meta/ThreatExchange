@@ -124,7 +124,7 @@ def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -
     expected_path = other.collab_dir / "fixture.json"
     assert state.path_for_collab_config(collab) == expected_path
     assert state.get_collab_names_without_loading() == [str(expected_path)]
-    assert state.get_all_collabs() == [redirected_collab]
+    assert state.exchanges_get() == {"fixture": redirected_collab}
     state.delete_collab(collab)
     assert not expected_path.exists()
     assert original_path.is_file()
