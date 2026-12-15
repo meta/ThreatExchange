@@ -23,9 +23,13 @@ from threatexchange.content_type import content_base
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
+from threatexchange.cli.storage.file_classifier_type_config_store import (
+    FileClassifierTypeConfigStore,
+)
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
@@ -92,6 +96,10 @@ class CliState:
     def config_file(self) -> pathlib.Path:
         return self._dir / "config.json"
 
+    @property
+    def classifier_config_file(self) -> pathlib.Path:
+        return self._dir / "classifier_config.json"
+
     def get_persistent_config(self) -> CLiConfig:
         return dataclass_json.dataclass_load_file(
             self.config_file, CLiConfig, default=CLiConfig()
@@ -126,6 +134,10 @@ class CLISettings(iface.ISignalTypeConfigStore):
         mapping: FunctionalityMapping,
         cli_state: CliState,
         storage: DBMStore,
+        *,
+        get_classifier_types: t.Callable[
+            [], t.Iterable[t.Type[Classifier]]
+        ] = lambda: (),
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
@@ -140,6 +152,9 @@ class CLISettings(iface.ISignalTypeConfigStore):
             lambda: get_collabs_with_sample(self),
         )
         self.apis = _SignalExchangeAccessor(self)
+        self.classifiers: FileClassifierTypeConfigStore = FileClassifierTypeConfigStore(
+            cli_state.classifier_config_file, get_classifier_types
+        )
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
         )

@@ -708,6 +708,51 @@ class ConfigAPICommand(command_base.CommandWithSubcommands):
             print(name)
 
 
+class ConfigClassifierSetCommand(command_base.Command):
+    """Set the enabled ratio of an installed classifier."""
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "set"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
+        ap.add_argument(
+            "name", metavar="NAME", help="classifier name from its extension"
+        )
+        ap.add_argument(
+            "enabled_ratio",
+            type=float,
+            metavar="ENABLED_RATIO",
+            help="0.0 for off, 1.0 for on, or an intermediate ratio for seeded eligibility",
+        )
+        ap.epilog = "This setting does not change what tx classify runs today."
+
+    def __init__(self, name: str, enabled_ratio: float) -> None:
+        self.name = name
+        self.enabled_ratio = enabled_ratio
+
+    def execute(self, settings: CLISettings) -> None:
+        try:
+            settings.classifiers.set_enabled_ratio(self.name, self.enabled_ratio)
+        except ValueError as exc:
+            raise CommandError.user(str(exc)) from exc
+        except OSError as exc:
+            raise CommandError(
+                f"Could not update classifier configuration: {exc}"
+            ) from exc
+
+
+class ConfigClassifierCommand(command_base.CommandWithSubcommands):
+    """Configure classifiers declared by installed extensions."""
+
+    _SUBCOMMANDS = [ConfigClassifierSetCommand]
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "classifier"
+
+
 class ConfigCommand(command_base.CommandWithSubcommands):
     """Configure the CLI"""
 
@@ -717,6 +762,7 @@ class ConfigCommand(command_base.CommandWithSubcommands):
         ConfigContentCommand,
         ConfigAPICommand,
         ConfigExtensionsCommand,
+        ConfigClassifierCommand,
     ]
 
 
