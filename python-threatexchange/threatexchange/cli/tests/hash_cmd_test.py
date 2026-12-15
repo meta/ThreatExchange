@@ -3,12 +3,15 @@
 import io
 import pathlib
 import tempfile
+import typing as t
+
 import pytest
 from PIL import Image, ImageSequence
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
 )
+from threatexchange.cli.hash_cmd import _restore_dashdash
 from threatexchange.content_type.file import FileContent
 from threatexchange.signal_type.pdq.pdq_hasher import pdq_from_bytes
 
@@ -27,57 +30,150 @@ def tmp_file():
         yield pathlib.Path(f.name)
 
 
-def test_file(hash_cli: ThreatExchangeCLIE2eHelper, tmp_file: pathlib.Path):
-    tmp_file.write_text("http://evil.com")
-    hash_cli.assert_cli_output(
-        ("url", str(tmp_file)),
-        "url_md5 6d3af727a4e7b025fd59a5469b3a9c57",
-    )
+RESOURCES = pathlib.Path(__file__).parent.parent.parent / "tests/hashing/resources"
+SAMPLE_B_PDQ = "pdq f8f8f0cee0f4a84f06370a22038f63f0b36e2ed596621e1d33e6b39c4e9c9b22"
+EMPTY_VIDEO = [
+    "video_md5 d41d8cd98f00b204e9800998ecf8427e",
+    "video_sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+]
+EVIL_URL_MD5 = "url_md5 6d3af727a4e7b025fd59a5469b3a9c57"
 
-    hash_cli.assert_cli_usage_error(("url", "blah.txt"))
+
+def test_url(hash_cli: ThreatExchangeCLIE2eHelper):
+    # With the url content type, inputs are the URLs themselves: no download
+    hash_cli.assert_cli_output(("url", "http://evil.com"), EVIL_URL_MD5)
+    hash_cli.assert_cli_output(
+        ("url", "http://evil.com", "fb.com"),
+        [EVIL_URL_MD5, "url_md5 fb8191ebebc85f9eb6fd21e198f20979"],
+    )
 
 
 def test_dashdash(hash_cli: ThreatExchangeCLIE2eHelper):
-    hash_cli.assert_cli_output(
-        ("url", "--", "http://evil.com"),
-        "url_md5 6d3af727a4e7b025fd59a5469b3a9c57",
+    hash_cli.assert_cli_output(("url", "--", "http://evil.com"), EVIL_URL_MD5)
+    hash_cli.assert_cli_usage_error(
+        ("photo", "--", "not", "a", "photo"), msg_regex="-- is for text, not photo"
     )
+    hash_cli.assert_cli_usage_error(("video", "--", "x"), msg_regex="not video")
+    hash_cli.assert_cli_usage_error(("file", "--", "x"), msg_regex="not file")
+    # Without an extension like tlsh, nothing can hash text
+    hash_cli.assert_cli_usage_error(
+        ("--", "some", "text"), msg_regex="no signal type can hash text"
+    )
+    hash_cli.assert_cli_usage_error(
+        ("text", "--", "some", "text"), msg_regex="no signal type can hash text"
+    )
+
+
+def test_detect_content_type(
+    hash_cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+):
+    video = tmp_path / "a.mp4"
+    video.touch()
+    hash_cli.assert_cli_output(
+        (str(RESOURCES / "sample-b.jpg"), str(video)), [SAMPLE_B_PDQ, *EMPTY_VIDEO]
+    )
+
+    ambiguous = tmp_path / "sample.abc"
+    ambiguous.write_bytes((RESOURCES / "sample-b.jpg").read_bytes())
+    hash_cli.assert_cli_usage_error(
+        (str(ambiguous),), msg_regex="Unsupported file type: .abc"
+    )
+    hash_cli.assert_cli_output(("photo", str(ambiguous)), SAMPLE_B_PDQ)
+    hash_cli.assert_cli_usage_error(
+        (str(tmp_path / "missing.jpg"),), msg_regex="no such file"
+    )
+
+
+class _FakeResponse:
+    def __init__(self, content: bytes, content_type: str) -> None:
+        self.content = content
+        self.headers = {"Content-Type": content_type}
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+def test_download(
+    hash_cli: ThreatExchangeCLIE2eHelper, monkeypatch: pytest.MonkeyPatch
+):
+    jpg = (RESOURCES / "sample-b.jpg").read_bytes()
+    responses = {
+        # The URL's extension wins
+        "https://example.com/a.jpg": _FakeResponse(jpg, "application/octet-stream"),
+        # Without one, the Content-Type is used
+        "https://example.com/img?id=1": _FakeResponse(jpg, "image/jpeg; q=1"),
+        "https://example.com/vid": _FakeResponse(b"", "video/mp4"),
+        "https://example.com/unknown": _FakeResponse(b"", "text/html"),
+    }
+    monkeypatch.setattr(
+        "threatexchange.cli.hash_cmd.requests.get",
+        lambda url, **_kwargs: responses[url],
+    )
+    hash_cli.assert_cli_output(
+        (
+            "https://example.com/a.jpg",
+            "https://example.com/img?id=1",
+            "https://example.com/vid",
+        ),
+        [SAMPLE_B_PDQ, SAMPLE_B_PDQ, *EMPTY_VIDEO],
+    )
+    hash_cli.assert_cli_usage_error(
+        ("https://example.com/unknown",), msg_regex="Unsupported file type"
+    )
+    hash_cli.assert_cli_output(("photo", "https://example.com/img?id=1"), SAMPLE_B_PDQ)
 
 
 def test_stdin(
     hash_cli: ThreatExchangeCLIE2eHelper,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_file: pathlib.Path,
+    tmp_path: pathlib.Path,
 ):
-    tmp_file.write_text("http://evil.com")
-
-    with tmp_file.open() as fake_stin:
-        monkeypatch.setattr("sys.stdin", fake_stin)
-        hash_cli.assert_cli_output(
-            ("url", "-"),
-            "url_md5 6d3af727a4e7b025fd59a5469b3a9c57",
-        )
-
-
-def test_mixed(hash_cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path):
-    a = tmp_path / "a"
-    b = tmp_path / "b"
-    a.write_text("http://evil.com", None)
-    b.touch()
-
+    video = tmp_path / "foo bar.abc"
+    video.touch()
+    lines = [
+        str(RESOURCES / "sample-b.jpg"),
+        "",
+        f"video {video}",
+        "url http://evil.com",
+        "url -- fb.com",
+    ]
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(lines) + "\n"))
     hash_cli.assert_cli_output(
-        ("url", str(a), str(b), "--", "fb.com"),
+        (),
         [
-            "url_md5 6d3af727a4e7b025fd59a5469b3a9c57",
-            "url_md5 d41d8cd98f00b204e9800998ecf8427e",
+            SAMPLE_B_PDQ,
+            *EMPTY_VIDEO,
+            EVIL_URL_MD5,
             "url_md5 fb8191ebebc85f9eb6fd21e198f20979",
         ],
     )
 
 
-def test_missing(hash_cli: ThreatExchangeCLIE2eHelper):
-    hash_cli.assert_cli_usage_error(())
-    hash_cli.assert_cli_usage_error(("photo",))
+def test_missing(hash_cli: ThreatExchangeCLIE2eHelper, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    hash_cli.assert_cli_usage_error((), msg_regex="no inputs given")
+    hash_cli.assert_cli_usage_error(("photo",), msg_regex="no inputs given after photo")
+
+
+@pytest.mark.parametrize(
+    "argv,inputs,expected",
+    [
+        # argparse kept the --
+        (["tx", "hash", "--", "a"], ["--", "a"], ["--", "a"]),
+        # argparse dropped it
+        (["tx", "hash", "--", "a", "b"], ["a", "b"], ["--", "a", "b"]),
+        (["tx", "hash", "text", "--", "a"], ["text", "a"], ["text", "--", "a"]),
+        (["tx", "hash", "photo", "a.jpg"], ["photo", "a.jpg"], ["photo", "a.jpg"]),
+    ],
+)
+def test_restore_dashdash(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: t.List[str],
+    inputs: t.List[str],
+    expected: t.List[str],
+):
+    monkeypatch.setattr("sys.argv", argv)
+    assert _restore_dashdash(inputs) == expected
 
 
 def test_rotations_with_non_photo_content(
@@ -294,3 +390,23 @@ def test_file_content(hash_cli: ThreatExchangeCLIE2eHelper):
             ("file", tmp_unsupported_file.name),
             msg_regex="Unsupported file type: .txt",
         )
+
+
+def test_tmpdir_only_when_needed(
+    hash_cli: ThreatExchangeCLIE2eHelper, monkeypatch: pytest.MonkeyPatch
+):
+    made: t.List[pathlib.Path] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def mkdtemp(*args: t.Any, **kwargs: t.Any) -> str:
+        made.append(pathlib.Path(real_mkdtemp(*args, **kwargs)))
+        return str(made[-1])
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+
+    hash_cli.assert_cli_output((str(RESOURCES / "sample-b.jpg"),), SAMPLE_B_PDQ)
+    assert made == []
+
+    hash_cli.assert_cli_output(("url", "http://evil.com", "fb.com"), {0: EVIL_URL_MD5})
+    assert len(made) == 1
+    assert not made[0].exists()
