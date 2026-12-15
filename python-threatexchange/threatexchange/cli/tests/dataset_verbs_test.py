@@ -69,7 +69,6 @@ def selected_data(tmp_path: Path) -> CLISettings:
         FunctionalityMapping(
             original._mapping.signal_and_content,
             SignalExchangeAPIMapping(apis),
-            state.collab_config_store,
         ),
         state,
         original._storage,

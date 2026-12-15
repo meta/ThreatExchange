@@ -24,7 +24,6 @@ from threatexchange.utils import dataclass_json
 
 
 class FileCollaborationConfigStore(
-    collab_config.CollaborationConfigStoreBase,
     iface.ISignalExchangeStore,
     iface.IBankStore,
 ):
@@ -58,9 +57,6 @@ class FileCollaborationConfigStore(
         if self._cache is not None:
             return list(self._cache)
         return [str(p) for p in self.collab_dir.glob("*.json")]
-
-    def get_all_collabs(self) -> t.List[collab_config.CollaborationConfigBase]:
-        return list(self.exchanges_get().values())
 
     def exchanges_get(self) -> t.Mapping[str, collab_config.CollaborationConfigBase]:
         """Load only persisted configurations using their registered API types."""

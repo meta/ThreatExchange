@@ -296,9 +296,7 @@ def _get_settings(
 
     return (
         CLISettings(
-            interface_validation.FunctionalityMapping(
-                signals, apis, state.collab_config_store
-            ),
+            interface_validation.FunctionalityMapping(signals, apis),
             state,
             storage,
             classifier_types=extensions.classifier_types,
