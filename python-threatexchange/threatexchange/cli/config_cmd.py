@@ -717,18 +717,14 @@ class ConfigClassifierEditCommand(command_base.Command):
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
-        ap.usage = "%(prog)s [-h] NAME (ENABLED_RATIO | --enable | --disable)"
         ap.add_argument(
             "name", metavar="NAME", help="classifier name from its extension"
         )
         ratio = ap.add_mutually_exclusive_group(required=True)
-        # An omitted positional argument must not replace a shortcut's value.
         ratio.add_argument(
-            "enabled_ratio",
-            nargs="?",
+            "--enabled-ratio",
             type=float,
-            default=argparse.SUPPRESS,
-            metavar="ENABLED_RATIO",
+            metavar="RATIO",
             help="0.0 for off, 1.0 for on, or an intermediate ratio for seeded eligibility",
         )
         ratio.add_argument(
