@@ -139,8 +139,8 @@ $ threatexchange dataset rebuild-indices
 
 # Step 4: You can match a variety of content and formats
 $ threatexchange match text -- 'bball now?'
-raw_text - (Sample Signals) INVESTIGATION_SEED
-trend_query - (Sample Signals) INVESTIGATION_SEED
+raw_text - (SAMPLE_SIGNALS) INVESTIGATION_SEED
+trend_query - (SAMPLE_SIGNALS) INVESTIGATION_SEED
 # You can also debug matching by looking at what hashes are generated:
 $ threatexchange hash video example.mp4
 video_md5 f09791b743c21f26a189c33b798b8e46
@@ -160,7 +160,7 @@ with its aggregate category and space-joined tags. Diagnostics go to stderr.
 $ threatexchange dataset stats
 $ threatexchange dataset stats -z                         # include zero counts
 $ threatexchange dataset print -s url -S                  # signals only
-$ threatexchange dataset csv -c 'Sample Signals' > out.csv
+$ threatexchange dataset csv -c SAMPLE_SIGNALS > out.csv
 $ threatexchange dataset csv -C text -t example
 ```
 

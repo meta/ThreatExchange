@@ -328,16 +328,16 @@ def test_collab_resolves_to_privacy_group(te_cli, graph):  # noqa: F811
         "edit",
         "fb_threatexchange",
         "--create",
-        "Marc",
+        "MARC",
         "--privacy-group",
         str(PG),
     )
-    rows = _query(te_cli, "-c", "Marc", "--tags", "photo")
+    rows = _query(te_cli, "-c", "MARC", "--tags", "photo")
     assert graph.queries[0]["privacy_groups"] == str(PG)
     assert _indicators(rows) == ["aaa", "ccc"]
 
     # Combined with explicit groups, deduped
-    _query(te_cli, "-c", "Marc", "-g", str(PG), "222")
+    _query(te_cli, "-c", "MARC", "-g", str(PG), "222")
     assert graph.queries[1]["privacy_groups"] == f"{PG},222"
 
 

@@ -90,5 +90,5 @@ def test_extensions_in_other_cmds(cli: ThreatExchangeCLIE2eHelper) -> None:
     )
     cli.assert_cli_output(
         ["tx", "match", "--only-signal=fake", "fake", "--", "lolol"],
-        "fake - (Sample Signals) INVESTIGATION_SEED",
+        "fake - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
     )

@@ -18,7 +18,7 @@ def test_bank_list_empty(te_cli: ThreatExchangeCLIE2eHelper) -> None:
 def test_bank_list_prints_names(
     te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path
 ) -> None:
-    for name in ("zebra", "apple orchard"):
+    for name in ("ZEBRA", "APPLE_ORCHARD"):
         te_cli.cli_call(
             "config",
             "collab",
@@ -29,7 +29,7 @@ def test_bank_list_prints_names(
             f"--filename={tmp_path / 'unused.txt'}",
         )
 
-    assert te_cli.cli_call("bank", "list") == "apple orchard\nzebra\n"
+    assert te_cli.cli_call("bank", "list") == "APPLE_ORCHARD\nZEBRA\n"
 
 
 def test_bank_list_escapes_line_breaks_and_backslashes(

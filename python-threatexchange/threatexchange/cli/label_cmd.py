@@ -41,7 +41,7 @@ class LabelCommand(command_base.Command):
 
     Examples:
     ```
-    $ threatexchange label "Sample Collab" text -l example,foo -- Some text I'm labeling
+    $ threatexchange label SAMPLE_SIGNALS text -l example,foo -- Some text I'm labeling
     ```
     """
 

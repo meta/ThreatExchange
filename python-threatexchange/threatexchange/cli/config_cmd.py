@@ -18,7 +18,7 @@ from threatexchange.exchanges.clients.fb_threatexchange.api import ThreatExchang
 from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
 from threatexchange import common, interface_validation
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli import command_base
+from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeCollabConfig,
@@ -278,6 +278,10 @@ class _UpdateCollabCommand(command_base.Command):
                 setattr(existing, name, val)
             settings.exchanges.exchange_update(existing)
         elif self.create:
+            try:
+                bank_names.validate_exchange_name(self.collab_name)
+            except ValueError as e:
+                raise CommandError(str(e), 2)
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
             settings.exchanges.exchange_update(to_create, create=True)
