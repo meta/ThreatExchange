@@ -20,7 +20,11 @@ from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import read_flex_input, restore_dashdash
+from threatexchange.cli.helpers import (
+    parse_match_history_id,
+    read_flex_input,
+    restore_dashdash,
+)
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
@@ -65,9 +69,11 @@ class _MatchInput:
 
     Either content_type is set, and the input is content of that type,
     or it is None, and the input is rows of signal values (see _match_hashes).
+    If path is None, the input is a match history id, and its signals are
+    in record. Only those of hash_types are matched.
     """
 
-    path: pathlib.Path
+    path: t.Optional[pathlib.Path]
     record: SignalQueryHistoryRecord
     content_type: t.Optional[t.Type[ContentType]] = None
     hash_types: t.Sequence[t.Type[SignalType]] = ()
@@ -103,6 +109,9 @@ class MatchCommand(command_base.Command):
     # Signal values, by naming the signal type
     $ threatexchange match pdq <hash>
     $ threatexchange match -S pdq <hash>
+
+    # The signals from an earlier match, by the id it printed
+    $ threatexchange match m244083ed-f3e3-4468-8104-cc0b9add7f36
     ```
 
     Without a content type, files and URLs are matched by their extension,
@@ -110,6 +119,11 @@ class MatchCommand(command_base.Command):
     looks like "<signal type> <value>" (as the hash command prints) is matched
     as signal values. Anything that is not a file, URL, `-` or `--` is a
     signal value, which needs --only-signal (-S) or a leading signal type.
+
+    A match history id is "m" followed by a UUID, and is read as one even if
+    a file with the same name exists. A leading content type or signal type
+    limits which of its signals are matched. Matching one doesn't record a
+    new id. See `threatexchange dataset history`.
 
     # Output
     The output of this command is in the following format:
@@ -167,7 +181,8 @@ class MatchCommand(command_base.Command):
             help=(
                 f"optional content type ({', '.join(content_types)}) or signal type,"
                 " then files, URLs, - for stdin, -- to interpret the remainder as"
-                " text, or signal values. With no inputs, reads stdin."
+                " text, match history ids (m<uuid>), or signal values."
+                " With no inputs, reads stdin."
             ),
         )
 
@@ -237,7 +252,11 @@ class MatchCommand(command_base.Command):
             for inp in inputs:
                 results: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]
 
-                if inp.content_type is None:
+                if inp.path is None:
+                    results = _match_history_record(
+                        inp.record, inp.hash_types, get_index
+                    )
+                elif inp.content_type is None:
                     results = _match_hashes(
                         inp.path,
                         inp.hash_types,
@@ -343,6 +362,14 @@ class MatchCommand(command_base.Command):
 
         ret: t.List[_MatchInput] = []
         for i, arg in enumerate(args):
+            history_id = parse_match_history_id(arg)
+            if history_id is not None:
+                ret.append(
+                    self._history_input(
+                        settings, history_id, content_type, prefix_signal
+                    )
+                )
+                continue
             read = read_flex_input(arg, args[i + 1 :])
             if read is None:
                 if value_type is None:
@@ -375,6 +402,11 @@ class MatchCommand(command_base.Command):
                 break
 
         for inp in ret:
+            if inp.path is None and self.rotations:
+                raise CommandError.user(
+                    "--rotations can't be used with match history ids, "
+                    "since the hashes of rotations are not recorded"
+                )
             if inp.content_type is None:
                 continue
             if self.only_signal and inp.content_type not in (
@@ -390,6 +422,29 @@ class MatchCommand(command_base.Command):
                     "--rotations flag is only available for Photo content type", 2
                 )
         return ret
+
+    def _history_input(
+        self,
+        settings: CLISettings,
+        history_id: str,
+        content_type: t.Optional[t.Type[ContentType]],
+        prefix_signal: t.Optional[t.Type[SignalType]],
+    ) -> _MatchInput:
+        record = settings.history.get(history_id)
+        if record is None:
+            raise CommandError.user(
+                f"No such match history id m{history_id}"
+                " - a limited number of ids are retained, and ids can be lost"
+                " when running multiple instances of the process in parallel."
+            )
+        hash_types: t.Sequence[t.Type[SignalType]]
+        if content_type is not None:
+            hash_types = self._signal_types_for_content(settings, content_type)
+        elif prefix_signal is not None:
+            hash_types = [prefix_signal]
+        else:
+            hash_types = settings.get_all_signal_types()
+        return _MatchInput(None, record, hash_types=hash_types)
 
     def _classify(
         self,
@@ -486,6 +541,36 @@ def _sniff_image_type(path: pathlib.Path) -> t.Optional[t.Type[ContentType]]:
             return PhotoContent
     except (OSError, ValueError):
         return None
+
+
+def _match_history_record(
+    record: SignalQueryHistoryRecord,
+    hash_types: t.Sequence[t.Type[SignalType]],
+    get_index: TGetIndex,
+) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    """
+    Match the signals recorded by an earlier match.
+
+    Signals of other types, or without an index, are skipped.
+    """
+    types_by_name = {s_type.get_name(): s_type for s_type in hash_types}
+    ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
+    matched_any_type = False
+    for st_name, signal in record.signal_type_name_to_signal.items():
+        s_type = types_by_name.get(st_name)
+        index = None if s_type is None else get_index(s_type)
+        if s_type is None or index is None:
+            logging.info(
+                "Skipping %s from m%s, which doesn't apply", st_name, record.id
+            )
+            continue
+        matched_any_type = True
+        ret.extend(_query_signal(s_type, index, signal, f"m{record.id}"))
+    if not matched_any_type:
+        MatchCommand.stderr(
+            f"m{record.id} has no signals that apply, so nothing was matched"
+        )
+    return ret
 
 
 def _match_file(
@@ -607,17 +692,25 @@ def _match_hashes(
         index = get_index(s_type)
         if index is None:
             continue
-        try:
-            hash = s_type.validate_signal_str(hash)
-        except Exception:
-            logging.exception("%s failed verification on %s", s_type.get_name(), hash)
-            hash_repr = repr(hash)
-            if len(hash_repr) > 50:
-                hash_repr = hash_repr[:47] + "..."
-            raise CommandError(
-                f"{hash_repr} from {path} is not a valid hash for {s_type.get_name()}",
-                2,
-            )
-        matches = index.query(hash)
-        ret.extend((s_type, _IndexMatchWithRotation(match=match)) for match in matches)
+        ret.extend(_query_signal(s_type, index, hash, str(path)))
     return ret
+
+
+def _query_signal(
+    s_type: t.Type[SignalType], index: SignalTypeIndex, signal: str, source: str
+) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    """Validate a signal from source (for error messages), then query it"""
+    try:
+        signal = s_type.validate_signal_str(signal)
+    except Exception:
+        logging.exception("%s failed verification on %s", s_type.get_name(), signal)
+        signal_repr = repr(signal)
+        if len(signal_repr) > 50:
+            signal_repr = signal_repr[:47] + "..."
+        raise CommandError(
+            f"{signal_repr} from {source} is not a valid hash for {s_type.get_name()}",
+            2,
+        )
+    return [
+        (s_type, _IndexMatchWithRotation(match=match)) for match in index.query(signal)
+    ]
