@@ -359,7 +359,32 @@ class FileCollaborationConfigStore(
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
     ) -> t.Iterator[iface.BankContentIterationItem]:
-        raise NotImplementedError
+        """
+        Yield the signals of all stored bank content, in id order.
+
+        Disabled content is included. The db is closed between batches, so
+        it can be used while iterating. Content added meanwhile isn't yielded.
+        """
+        signal_type_name = None if signal_type is None else signal_type.get_name()
+        with self._open_bank_db() as db:
+            ids = sorted(int(k) for k in db.keys() if not k.startswith(b"_"))
+        for start in range(0, len(ids), batch_size):
+            with self._open_bank_db() as db:
+                batch = [
+                    (i, self._db_get_content(db, i))
+                    for i in ids[start : start + batch_size]
+                ]
+            for content_id, stored in batch:
+                if stored is None:
+                    continue
+                for name, val in stored.signals.items():
+                    if signal_type_name in (None, name):
+                        yield iface.BankContentIterationItem(
+                            signal_type_name=name,
+                            signal_val=val,
+                            bank_content_id=content_id,
+                            bank_content_timestamp=stored.created_ts,
+                        )
 
     def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
         """Create or update a collaboration at its configured path."""
