@@ -27,14 +27,11 @@ from threatexchange.classifier.classifier import Classifier
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
-from threatexchange.cli.storage.file_classifier_type_config_store import (
-    FileClassifierTypeConfigStore,
-)
+from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
 from threatexchange.storage import interfaces as iface
-from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
 
 CONFIG_FILENAME = "config.json"
@@ -97,8 +94,8 @@ class CliState:
         return self._dir / "config.json"
 
     @property
-    def classifier_config_file(self) -> pathlib.Path:
-        return self._dir / "classifier_config.json"
+    def core_iface_configs_file(self) -> pathlib.Path:
+        return self._dir / "core_iface_configs.json"
 
     def get_persistent_config(self) -> CLiConfig:
         return dataclass_json.dataclass_load_file(
@@ -122,7 +119,7 @@ class _SignalExchangeAccessor:
         yield from self.get_all()
 
 
-class CLISettings(iface.ISignalTypeConfigStore):
+class CLISettings:
     """
     A God object for all miscellanious persisted state to make the CLI work.
 
@@ -133,14 +130,11 @@ class CLISettings(iface.ISignalTypeConfigStore):
         self,
         mapping: FunctionalityMapping,
         cli_state: CliState,
-        storage: DBMStore,
         *,
         classifier_types: t.Sequence[t.Type[Classifier]] = (),
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
-        # TODO: switch to a unified store once DBMStore covers all CLI storage needs
-        self._storage = storage
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
@@ -150,21 +144,15 @@ class CLISettings(iface.ISignalTypeConfigStore):
             lambda: get_collabs_with_sample(self),
         )
         self.apis = _SignalExchangeAccessor(self)
-        self.classifiers: FileClassifierTypeConfigStore = FileClassifierTypeConfigStore(
-            cli_state.classifier_config_file, classifier_types
+        self.core_iface_configs = CoreIfaceConfigs(
+            cli_state.core_iface_configs_file,
+            signal_types=mapping.signal_and_content.signal_type_by_name.values(),
+            content_types=mapping.signal_and_content.content_by_name.values(),
+            classifier_types=classifier_types,
         )
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
         )
-
-    def _create_or_update_signal_type_override(
-        self, signal_type: str, enabled_ratio: float
-    ) -> None:
-        self._storage._create_or_update_signal_type_override(signal_type, enabled_ratio)
-
-    def get_signal_type_configs(self) -> t.Mapping[str, iface.SignalTypeConfig]:
-        """Return all installed signal types, merged with any stored overrides."""
-        return self._storage.get_signal_type_configs()
 
     @property
     def exchanges(self) -> iface.ISignalExchangeStore:
@@ -175,8 +163,16 @@ class CLISettings(iface.ISignalTypeConfigStore):
         return self._state.collab_config_store
 
     @property
+    def signal_types(self) -> iface.ISignalTypeConfigStore:
+        return self.core_iface_configs
+
+    @property
     def content_types(self) -> iface.IContentTypeConfigStore:
-        return self._storage
+        return self.core_iface_configs
+
+    @property
+    def classifiers(self) -> iface.IClassifierTypeConfigStore:
+        return self.core_iface_configs
 
     def get_content_type(self, name: str) -> t.Type[content_base.ContentType]:
         """Get a content type by name."""

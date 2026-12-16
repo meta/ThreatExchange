@@ -38,7 +38,7 @@ def test_classifier_ratio_persists_and_is_used_for_eligibility(
     store = reload_settings()
     assert store.get_classifier_type_configs()[_NAME].enabled_ratio == 0.0
     assert store.get_enabled_classifier_types(seed=3) == {}
-    assert not state.classifier_config_file.exists()
+    assert not state.core_iface_configs_file.exists()
 
     for args, ratio, expected in (
         (("--enable",), 1.0, (True, True)),
@@ -46,7 +46,9 @@ def test_classifier_ratio_persists_and_is_used_for_eligibility(
         (("--disable",), 0.0, (False, False)),
     ):
         te_cli.cli_call(*_EDIT, _NAME, *args)
-        assert json.loads(state.classifier_config_file.read_text()) == {_NAME: ratio}
+        assert json.loads(state.core_iface_configs_file.read_text()) == {
+            "classifiers": {_NAME: ratio}
+        }
         assert state.config_file.read_bytes() == registered_classifier
         store = reload_settings()
         config = store.get_classifier_type_configs()[_NAME]
@@ -77,7 +79,7 @@ def test_edit_requires_exactly_one_ratio_or_shortcut(
     values: tuple[str, ...],
 ) -> None:
     te_cli.assert_cli_usage_error((*_EDIT, _NAME, *values))
-    assert not (tmp_path / "classifier_config.json").exists()
+    assert not (tmp_path / "core_iface_configs.json").exists()
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
 
 
@@ -91,7 +93,7 @@ def test_invalid_ratio_does_not_write(
     te_cli.assert_cli_usage_error(
         (*_EDIT, _NAME, "--enabled-ratio", ratio), "enabled ratio"
     )
-    assert not (tmp_path / "classifier_config.json").exists()
+    assert not (tmp_path / "core_iface_configs.json").exists()
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
 
 
@@ -101,7 +103,7 @@ def test_classifier_not_registered_with_cli(
     te_cli.assert_cli_usage_error(
         (*_EDIT, _NAME, "--enable"), "Unknown classifier name"
     )
-    assert not (tmp_path / "classifier_config.json").exists()
+    assert not (tmp_path / "core_iface_configs.json").exists()
 
 
 def test_duplicate_name_errors_only_in_classifier_config(
@@ -121,7 +123,7 @@ def test_duplicate_name_errors_only_in_classifier_config(
     te_cli.assert_cli_usage_error(
         (*_EDIT, _NAME, "--enable"), "Duplicate classifier name"
     )
-    assert not (tmp_path / "classifier_config.json").exists()
+    assert not (tmp_path / "core_iface_configs.json").exists()
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
     assert "raw_text " in te_cli.cli_call("config", "signal", "list")
 
@@ -129,8 +131,8 @@ def test_duplicate_name_errors_only_in_classifier_config(
 def test_invalid_saved_ratio_is_not_overwritten(
     te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path, registered_classifier: bytes
 ) -> None:
-    classifier_config = tmp_path / "classifier_config.json"
-    original = json.dumps({_NAME: True})
+    classifier_config = tmp_path / "core_iface_configs.json"
+    original = json.dumps({"classifiers": {_NAME: True}})
     classifier_config.write_text(original)
     te_cli.assert_cli_usage_error((*_EDIT, _NAME, "--enable"), "Invalid enabled ratio")
     assert classifier_config.read_text() == original
