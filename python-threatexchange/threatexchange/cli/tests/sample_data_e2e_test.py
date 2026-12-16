@@ -7,6 +7,7 @@ from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eTest,
     te_cli,
 )
+from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
 
 
@@ -47,8 +48,13 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
         )
 
     def test_no_labeling(self):
-        """You can't label the sample dataset"""
-        self.assert_cli_usage_error(("label", "SAMPLE_SIGNALS", "text", "foo"))
+        """You can't label for the sample, which isn't a configured exchange"""
+        self.cli_call("fetch")
+        sample_pdq = PdqSignal.get_examples()[0]
+        assert "(SAMPLE_SIGNALS)" in self.cli_call("match", "pdq", sample_pdq)
+        self.assert_cli_usage_error(
+            ("label", "confirmed", "--bank", "pdq", sample_pdq), "No exchange matches"
+        )
 
 
 def test_sample_is_only_announced_when_used(

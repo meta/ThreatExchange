@@ -1,5 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,10 @@ import pytest
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
+from threatexchange.cli.bank_cmd import _iter_content
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
+from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.storage.interfaces import BankConfig
 
 
@@ -43,3 +47,38 @@ def test_bank_list_escapes_line_breaks_and_backslashes(
     )
 
     assert te_cli.cli_call("bank", "list") == r"apple\r\norchard\\north" + "\n"
+
+
+def test_bank_content(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
+    store = FileCollaborationConfigStore([], tmp_path)
+    for name in ("A", "B"):
+        store.bank_update(BankConfig(name, 1.0), create=True)
+    a = store.bank_add_content("A", {PdqSignal: "a" * 64, VideoMD5Signal: "f" * 32})
+    b = store.bank_add_content("B", {PdqSignal: "b" * 64})
+    (a_cfg,) = store.bank_content_get([a])
+    store.bank_content_update(replace(a_cfg, disable_until_ts=0))
+
+    all_content = [
+        f"{a} A pdq {'a' * 64} (disabled)",
+        f"{a} A video_md5 {'f' * 32} (disabled)",
+        f"{b} B pdq {'b' * 64}",
+    ]
+    assert te_cli.cli_call("bank", "content").splitlines() == all_content
+    assert te_cli.cli_call("bank", "content", "A").splitlines() == all_content[:2]
+    assert te_cli.cli_call("bank", "content", "B").splitlines() == all_content[2:]
+    assert te_cli.cli_call("bank", "content", str(a)) == (
+        f"pdq {'a' * 64}\nvideo_md5 {'f' * 32}\n"
+    )
+    te_cli.assert_cli_usage_error(("bank", "content", "99"), "No bank content")
+    te_cli.assert_cli_usage_error(("bank", "content", "C"), "No such bank")
+
+
+def test_bank_content_lists_in_batches(tmp_path: Path) -> None:
+    store = FileCollaborationConfigStore([], tmp_path)
+    store.bank_update(BankConfig("A", 1.0), create=True)
+    ids = [
+        store.bank_add_content("A", {PdqSignal: f"{i:064x}", VideoMD5Signal: "f" * 32})
+        for i in range(5)
+    ]
+    listed = [(cfg.id, len(items)) for cfg, items in _iter_content(store, 2)]
+    assert listed == [(i, 2) for i in ids]

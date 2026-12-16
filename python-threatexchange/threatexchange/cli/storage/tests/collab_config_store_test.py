@@ -266,3 +266,39 @@ def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -
     state.delete_collab(collab)
     assert not expected_path.exists()
     assert original_path.is_file()
+
+
+def test_bank_yield_content(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    for name in ("A", "B"):
+        state.bank_update(BankConfig(name, 1.0), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a", RawTextSignal: "text"})
+    b = state.bank_add_content("B", {VideoMD5Signal: "b"})
+    c = state.bank_add_content("A", {RawTextSignal: "c"})
+    state.bank_content_update(
+        replace(state.bank_content_get([c])[0], disable_until_ts=0)
+    )
+    gone = state.bank_add_content("B", {VideoMD5Signal: "gone"})
+    state.bank_remove_content("B", gone)
+
+    def items(**kwargs) -> list:
+        return [
+            (i.bank_content_id, i.signal_type_name, i.signal_val)
+            for i in state.bank_yield_content(**kwargs)
+        ]
+
+    everything = [
+        (a, "video_md5", "a"),
+        (a, "raw_text", "text"),
+        (b, "video_md5", "b"),
+        (c, "raw_text", "c"),  # Disabled content is included
+    ]
+    assert items() == everything
+    assert items(batch_size=1) == everything
+    assert items(signal_type=VideoMD5Signal) == [everything[0], everything[2]]
+
+    # Can be written to while iterating
+    for item in state.bank_yield_content(batch_size=1):
+        state.bank_add_content("A", {VideoMD5Signal: item.signal_val})
+    state.bank_delete("B")
+    assert [i for i, *_ in items()] == [a, a, c, 5, 6, 7, 8]
