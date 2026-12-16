@@ -71,7 +71,6 @@ def selected_data(tmp_path: Path) -> CLISettings:
             SignalExchangeAPIMapping(apis),
         ),
         state,
-        original._storage,
     )
     for name, enabled, updates in [
         (

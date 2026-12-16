@@ -54,7 +54,8 @@ def test_benchmark_missing_index_uses_normal_startup(
     te_cli.assert_cli_usage_error((*ARGS, "pdq"), "No saved index for pdq")
     assert (tmp_path / "config.json").is_file()
     assert (tmp_path / "collab_configs").is_dir()
-    assert list(tmp_path.glob("content_type*"))
+    assert (tmp_path / "index").is_dir()
+    assert (tmp_path / "fetched").is_dir()
     assert not list((tmp_path / "fetched").iterdir())
     assert not list((tmp_path / "index").iterdir())
 

@@ -752,7 +752,9 @@ class ConfigClassifierEditCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         try:
-            settings.classifiers.set_enabled_ratio(self.name, self.enabled_ratio)
+            settings.core_iface_configs.set_classifier_enabled_ratio(
+                self.name, self.enabled_ratio
+            )
         except ValueError as exc:
             raise CommandError.user(str(exc)) from exc
         except OSError as exc:
