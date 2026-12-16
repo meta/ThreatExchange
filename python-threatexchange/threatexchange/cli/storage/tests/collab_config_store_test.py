@@ -11,7 +11,6 @@ from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.fetch_state import NoCheckpointing
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
@@ -32,16 +31,6 @@ def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
 
     state.exchange_delete("first")
     assert set(banks.get_banks()) == {"second"}
-
-
-def test_fetch_commit_is_unsupported(tmp_path: Path) -> None:
-    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
-    state.collab_dir.mkdir()
-    api = StaticSampleSignalExchangeAPI.get_name()
-    collab = CollaborationConfigBase("fixture", api, True)
-    state.exchange_update(collab, create=True)
-    with pytest.raises(NotImplementedError):
-        state.exchange_commit_fetch(collab, None, {}, NoCheckpointing())
 
 
 def _store(tmp_path: Path) -> FileCollaborationConfigStore:
@@ -158,7 +147,8 @@ def test_bank_delete(tmp_path: Path) -> None:
 
     state.bank_delete("A")
     state.bank_delete("A")
-    state.bank_delete("C")  # Collab banks aren't stored here
+    with pytest.raises(ValueError, match="fetched for the collaboration"):
+        state.bank_delete("C")  # Only deleting the exchange deletes its bank
     assert set(state.get_banks()) == {"B", "C"}
     assert set(state.bank_content_get_signals([a, b])) == {b}
 

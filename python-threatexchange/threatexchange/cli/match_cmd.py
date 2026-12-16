@@ -212,7 +212,7 @@ class MatchCommand(command_base.Command):
         inputs = self._resolve_inputs(settings)
 
         if not settings.index.list():
-            if settings.exchanges.exchanges_get():
+            if settings.has_configured_exchanges():
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)

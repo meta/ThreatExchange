@@ -1,12 +1,20 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import pathlib
+
 import pytest
 
+from threatexchange.cli.demo_mode import make_demo_collab
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     ThreatExchangeCLIE2eTest,
     te_cli,
 )
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
 
@@ -47,25 +55,65 @@ class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
             ),
         )
 
-    def test_no_labeling(self):
-        """You can't label for the sample, which isn't a configured exchange"""
-        self.cli_call("fetch")
-        sample_pdq = PdqSignal.get_examples()[0]
-        assert "(SAMPLE_SIGNALS)" in self.cli_call("match", "pdq", sample_pdq)
-        self.assert_cli_usage_error(
-            ("label", "confirmed", "--bank", "pdq", sample_pdq), "No exchange matches"
-        )
 
-
-def test_sample_is_only_announced_when_used(
-    te_cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
+def test_demo_mode(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    notice = "so using the sample one against sample data"
+    """Without collaborations, the sample is configured, until a real one is"""
+    entering = "entering demo mode"
+    in_demo = "In demo mode"
+    leaving = "Leaving demo mode"
+    sample_pdq = PdqSignal.get_examples()[0]
+    demo_collab = f"{StaticSampleSignalExchangeAPI.get_name()} SAMPLE_SIGNALS"
+
+    # Only commands that need a collaboration enter demo mode
     te_cli.assert_cli_output(("config", "collab", "list"), "")
     te_cli.assert_cli_usage_error(("config", "collab", "print", "SAMPLE_SIGNALS"))
-    assert notice not in capsys.readouterr().err
+    assert entering not in capsys.readouterr().err
 
     # Dataset stats checks fetched state, auto-fetches, then reads the sample.
-    for _ in range(2):
-        assert "url: 1" in te_cli.cli_call("dataset", "stats")
-        assert capsys.readouterr().err.count(notice) == 1
+    assert "url: 1" in te_cli.cli_call("dataset", "stats")
+    assert capsys.readouterr().err.count(entering) == 1
+    te_cli.assert_cli_output(("config", "collab", "list"), demo_collab)
+    assert "url: 1" in te_cli.cli_call("dataset", "stats")
+    assert capsys.readouterr().err.count(in_demo) == 1
+
+    # The sample is a real exchange, with a bank of what was fetched, and labels
+    assert te_cli.cli_call("bank", "list") == "SAMPLE_SIGNALS\n"
+    assert f"SAMPLE_SIGNALS pdq {sample_pdq}" in te_cli.cli_call("bank", "content")
+    assert "(SAMPLE_SIGNALS)" in te_cli.cli_call("match", "pdq", sample_pdq)
+    assert te_cli.cli_call(
+        "label", "confirmed", "--bank", "pdq", sample_pdq
+    ).startswith("SAMPLE_SIGNALS-CONFIRMED ")
+    te_cli.cli_call("label", "ignore", "--global", "pdq", sample_pdq)
+    capsys.readouterr()
+
+    # Creating a collaboration leaves demo mode, and deletes the sample's data
+    file = tmp_path / "signals.txt"
+    file.write_text(f"pdq {'a' * 64}\n")
+    te_cli.cli_call(
+        "config", "collab", "edit", "local_file", "-C", "REAL", f"--file={file}"
+    )
+    assert capsys.readouterr().err.count(leaving) == 1
+    te_cli.assert_cli_output(("config", "collab", "list"), "local_file REAL")
+    assert te_cli.cli_call("bank", "list") == "GLOBAL-IGNORE\nREAL\n"
+    te_cli.cli_call("fetch")
+    err = capsys.readouterr().err
+    assert entering not in err and in_demo not in err
+    assert "SAMPLE_SIGNALS" not in te_cli.cli_call("bank", "content")
+
+
+def test_demo_collab_blocks_creating_others(tmp_path: pathlib.Path) -> None:
+    """Exchanges can't be made beside the demo one, it has to be deleted first"""
+    store = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    store.collab_dir.mkdir()
+    store.exchange_update(make_demo_collab(), create=True)
+    other = CollaborationConfigBase(
+        "OTHER", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+    with pytest.raises(ValueError, match="demo mode"):
+        store.exchange_update(other, create=True)
+    store.exchange_delete(make_demo_collab().name)
+    store.exchange_update(other, create=True)

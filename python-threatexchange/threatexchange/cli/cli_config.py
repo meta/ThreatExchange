@@ -9,6 +9,7 @@ a file (likely ~/.threatexchange)
 """
 
 from dataclasses import dataclass, field
+import logging
 import sys
 import typing as t
 import pathlib
@@ -20,10 +21,15 @@ from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPICls,
 )
 from threatexchange.content_type import content_base
-from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.classifier.classifier import Classifier
+from threatexchange.cli import bank_names
+from threatexchange.cli.demo_mode import (
+    DEMO_COLLAB_NAME,
+    is_demo_collab,
+    make_demo_collab,
+)
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
@@ -60,9 +66,13 @@ class CliState:
         self,
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
+        *,
+        signal_types: t.Iterable[t.Type[signal_base.SignalType]] = (),
     ):
         self._dir = dir.expanduser()
-        self.collab_config_store = FileCollaborationConfigStore(fetch_types, dir)
+        self.collab_config_store = FileCollaborationConfigStore(
+            fetch_types, dir, signal_types=signal_types
+        )
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
@@ -135,13 +145,13 @@ class CLISettings:
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
-        self._sample_message_printed = False
+        self._demo_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
         self.fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,
-            lambda: get_collabs_with_sample(self),
+            self.get_collabs_or_enter_demo_mode,
         )
         self.apis = _SignalExchangeAccessor(self)
         self.core_iface_configs = CoreIfaceConfigs(
@@ -153,6 +163,11 @@ class CLISettings:
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
         )
+
+    @property
+    def collab_config_store(self) -> FileCollaborationConfigStore:
+        """The store behind exchanges and banks, for what their interfaces lack"""
+        return self._state.collab_config_store
 
     @property
     def exchanges(self) -> iface.ISignalExchangeStore:
@@ -198,26 +213,81 @@ class CLISettings:
     ) -> t.List[t.Type[signal_base.SignalType]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
-    def get_sample_collab(self) -> collab_config.CollaborationConfigBase:
-        """Return the demo collaboration, announcing it once per CLI session."""
-        if not self._sample_message_printed:
-            print(
-                (
-                    "Looks like you haven't set up a collaboration config, "
-                    "so using the sample one against sample data"
-                ),
-                file=sys.stderr,
-            )
-            self._sample_message_printed = True
-        return collab_config.CollaborationConfigBase(
-            "SAMPLE_SIGNALS", StaticSampleSignalExchangeAPI.get_name(), enabled=True
+    # Demo mode: see demo_mode.py
+
+    def in_demo_mode(self) -> bool:
+        return any(is_demo_collab(c) for c in self.exchanges.exchanges_get().values())
+
+    def has_configured_exchanges(self) -> bool:
+        """Whether the user has configured any collaboration (the demo one doesn't count)"""
+        return any(
+            not is_demo_collab(c) for c in self.exchanges.exchanges_get().values()
         )
 
+    def get_collabs_or_enter_demo_mode(
+        self,
+    ) -> t.List[collab_config.CollaborationConfigBase]:
+        """
+        All collaborations, for commands that need some.
 
-def get_collabs_with_sample(
-    settings: CLISettings,
-) -> t.List[collab_config.CollaborationConfigBase]:
-    """Select the sample for fetch and dataset commands, not for config lookups."""
-    return list(settings.exchanges.exchanges_get().values()) or [
-        settings.get_sample_collab()
-    ]
+        If there are none, enters demo mode by creating the demo collaboration.
+        """
+        collabs = list(self.exchanges.exchanges_get().values())
+        if not collabs:
+            demo = make_demo_collab()
+            self.exchanges.exchange_update(demo, create=True)
+            self._print_demo_message(
+                "You haven't configured a collaboration, so entering demo mode, "
+                f"with sample data in the {DEMO_COLLAB_NAME} collaboration"
+            )
+            return [demo]
+        if any(is_demo_collab(c) for c in collabs):
+            self._print_demo_message(
+                f"In demo mode, using sample data from {DEMO_COLLAB_NAME}"
+            )
+        return collabs
+
+    def _print_demo_message(self, msg: str) -> None:
+        if self._demo_message_printed:
+            return
+        self._demo_message_printed = True
+        print(
+            f"{msg}. Configure a collaboration with "
+            "`threatexchange config collab edit` to leave it.",
+            file=sys.stderr,
+        )
+
+    def create_exchange(self, cfg: collab_config.CollaborationConfigBase) -> None:
+        """Create a collaboration, leaving demo mode first if needed."""
+        if self.in_demo_mode():
+            print(
+                f"Leaving demo mode: deleting {DEMO_COLLAB_NAME} "
+                "and everything fetched and labeled for it",
+                file=sys.stderr,
+            )
+            self.delete_exchange(DEMO_COLLAB_NAME)
+        self.exchanges.exchange_update(cfg, create=True)
+
+    def delete_exchange(self, name: str) -> None:
+        """
+        Delete a collaboration and everything fetched for it.
+
+        For the demo collaboration, its label banks go too, since they only
+        hold sample data.
+        """
+        cfg = self.exchanges.exchange_get(name)
+        if cfg is None:
+            return
+        if is_demo_collab(cfg):
+            for bank in (
+                bank_names.confirmed_bank_name(cfg),
+                bank_names.ignore_bank_name(cfg),
+            ):
+                if self.banks.get_bank(bank) is not None:
+                    self.banks.bank_delete(bank)
+        # TODO(stage 5): remove with the legacy fetched state
+        legacy_store = self.fetched_state.get_for_collab(cfg)
+        if legacy_store.exists(cfg):
+            logging.info("Clearing legacy fetched state for %s", name)
+            legacy_store.clear(cfg)
+        self.exchanges.exchange_delete(name)

@@ -1,16 +1,14 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import collections
-import logging
 import datetime
 import logging
 import time
 import typing as t
 
-from threatexchange.cli.cli_config import CLISettings, get_collabs_with_sample
+from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.impl.ncmec_api import NCMECCheckpoint
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
     TSignalExchangeAPICls,
@@ -46,8 +44,8 @@ class FetchCommand(command_base.Command):
         ap.add_argument(
             "--clear",
             action="store_true",
-            help="delete fetched state and checkpoints "
-            "(you almost never need to do this)",
+            help="fetch everything again on the next fetch, "
+            "deleting what's no longer there (you almost never need to do this)",
         )
         ap.add_argument(
             "--skip-index-rebuild",
@@ -126,7 +124,7 @@ class FetchCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         # Verify collab arguments
-        self.collabs = get_collabs_with_sample(settings)
+        self.collabs = settings.get_collabs_or_enter_demo_mode()
         if self.only_collab:
             self.collabs = [c for c in self.collabs if c.name == self.only_collab]
             if not self.collabs:
@@ -139,14 +137,12 @@ class FetchCommand(command_base.Command):
 
         # Do work
         if self.clear:
-            self.stderr("Clearing fetched state")
-            for api in settings.apis:
-                store = settings.fetched_state.get_for_api(api)
-                for collab in self.collabs:
-                    if self.only_collab not in (None, collab.name):
-                        continue
-                    logging.info("Clearing %s - %s", api.get_name(), collab.name)
-                    store.clear(collab)
+            self.stderr("Clearing fetched state, the next fetch will start over")
+            for collab in self.collabs:
+                logging.info("Clearing %s - %s", collab.api, collab.name)
+                settings.collab_config_store.exchange_request_full_refetch(collab.name)
+                # TODO(stage 5): remove with the legacy fetched state
+                settings.fetched_state.get_for_collab(collab).clear(collab)
             return
 
         all_succeeded = True
@@ -187,14 +183,34 @@ class FetchCommand(command_base.Command):
         collab: CollaborationConfigBase,
     ) -> bool:
         api = settings.exchanges.exchange_get_client(collab)
+        # TODO(stage 5): remove with the legacy fetched state
         store = settings.fetched_state.get_for_api(api.__class__)
-        checkpoint = self._verify_store_and_checkpoint(store, collab)
+        checkpoint = self._verify_store_and_checkpoint(settings, store, collab)
 
         self.progress_fetched_count = 0
         self.current_collab = collab.name
         self.current_api = api.get_name()
         completed = False
+        hit_limits = False
+        exception = True
 
+        # Updates not yet committed, and the checkpoint after them
+        pending: t.Dict[t.Any, t.Any] = {}
+        pending_checkpoint: t.Optional[FetchCheckpointBase] = None
+        committed_checkpoint = checkpoint
+
+        def commit() -> None:
+            nonlocal committed_checkpoint, pending
+            store.flush()
+            if pending_checkpoint is None:
+                return
+            settings.exchanges.exchange_commit_fetch(
+                collab, committed_checkpoint, pending, pending_checkpoint
+            )
+            committed_checkpoint = pending_checkpoint
+            pending = {}
+
+        settings.exchanges.exchange_start_fetch(collab.name)
         try:
             it = api.fetch_iter(settings.get_all_signal_types(), checkpoint)
             delta: FetchDeltaTyped
@@ -223,14 +239,19 @@ class FetchCommand(command_base.Command):
                 checkpoint = next_checkpoint  # Only used for the rewind check
 
                 store.merge(collab, delta)
+                # Later updates to a key replace earlier ones, as in HMA's fetcher
+                pending.update(delta.updates)
+                pending_checkpoint = next_checkpoint
                 if self.has_hit_limits():
                     self.stderr("Hit limits, checkpointing")
+                    hit_limits = True
                     break
                 if self.should_checkpoint():
                     self._print_progress(checkpoint=True)
-                    store.flush()
+                    commit()
                     self.last_checkpoint_time = time.time()
             completed = True
+            exception = False
         except Exception:
             self._stderr_current("failed to fetch!")
             logging.exception("Failed to fetch %s", collab.name)
@@ -239,21 +260,46 @@ class FetchCommand(command_base.Command):
             self._stderr_current("Interrupted, writing a checkpoint...")
             raise
         finally:
-            store.flush()
+            try:
+                commit()
+            finally:
+                settings.exchanges.exchange_complete_fetch(
+                    collab.name,
+                    is_up_to_date=completed and not hit_limits,
+                    exception=exception,
+                )
 
-        self._print_progress(done=completed)
+        self._print_progress(done=completed and not hit_limits)
         return True
 
     def _verify_store_and_checkpoint(
-        self, store: FetchedStateStoreBase, collab: CollaborationConfigBase
+        self,
+        settings: CLISettings,
+        store: FetchedStateStoreBase,
+        collab: CollaborationConfigBase,
     ) -> t.Optional[FetchCheckpointBase]:
-        checkpoint = store.get_checkpoint(collab)
+        """
+        The checkpoint to resume from, or None to fetch everything again.
 
+        Fetching everything again keeps stored records until it's done (see
+        exchange_request_full_refetch), but clears the legacy fetched state.
+        """
+        checkpoint = settings.exchanges.exchange_get_fetch_checkpoint(collab.name)
         if checkpoint is not None and checkpoint.is_stale():
-            logging.info("checkpoint stale for %s, clearing", collab.name)
+            logging.info("checkpoint stale for %s, fetching everything", collab.name)
+            checkpoint = None
+        # TODO(stage 5): remove with the legacy fetched state. Both stores are
+        # written by one fetch, so they need the same checkpoint. If they
+        # don't have it (e.g. the first fetch since upgrading), start over.
+        if checkpoint is None or checkpoint != store.get_checkpoint(collab):
+            if checkpoint is not None:
+                logging.info(
+                    "legacy checkpoint differs for %s, fetching everything",
+                    collab.name,
+                )
+            settings.collab_config_store.exchange_request_full_refetch(collab.name)
             store.clear(collab)
             return None
-
         return checkpoint
 
     def _fetch_progress(self, batch_size: int, checkpoint: FetchCheckpointBase) -> None:
