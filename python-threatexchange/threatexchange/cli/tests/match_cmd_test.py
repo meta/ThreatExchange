@@ -4,7 +4,7 @@ import pathlib
 import tempfile
 import os
 import typing as t
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PIL import Image
 import pytest
 
@@ -19,6 +19,7 @@ from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
+from threatexchange.signal_type.url import URLSignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
@@ -293,6 +294,64 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 )
             finally:
                 os.chdir(old_cwd)
+
+    def test_url_content_is_the_url_not_its_download(self):
+        url = URLSignal.get_examples()[0]
+        expected = [
+            "url - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            "url_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+        ]
+        page = MagicMock(content=b"<html>Not a URL</html>")
+        with patch("threatexchange.cli.helpers.requests.get", return_value=page) as get:
+            self.assert_cli_output(("url", url), expected)
+            # Also with the same content type and signal type name
+            self.assert_cli_output(("url", "-S", "url", url), expected[:1])
+            # A URL without a scheme isn't a file, but is still a URL
+            self.assert_cli_output(("url", "example.invalid/no-match"), "")
+            self.assert_cli_output(("url", "--", url), expected)
+            get.assert_not_called()
+
+        records = FileHistoryStore(self._state_dir / "history.json", None).list()
+        record = next(r for r in records if r.content_ref == url)
+        assert record.kind == "url"
+        assert record.content_type_name == "url"
+        assert record.signal_type_name_to_signal == {
+            "url_md5": UrlMD5Signal.get_examples()[0]
+        }
+
+    def test_url_content_from_stdin(self):
+        url = URLSignal.get_examples()[0]
+        with tempfile.TemporaryFile(mode="w+t") as stdin:
+            stdin.write(url)
+            stdin.seek(0)
+            with patch("sys.stdin", stdin):
+                self.assert_cli_output(
+                    ("url", "-"),
+                    [
+                        "url - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                        "url_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    ],
+                )
+
+    def test_url_is_downloaded_for_other_content_types(self):
+        # The page holds the sample text, so only a download can match it
+        page = MagicMock(content=RawTextSignal.get_examples()[0].encode())
+        with patch("threatexchange.cli.helpers.requests.get", return_value=page) as get:
+            self.assert_cli_output(
+                ("text", "https://example.invalid/page.txt"),
+                "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            )
+            get.assert_called_once()
+
+    def test_url_hashes_are_still_signal_values(self):
+        self.assert_cli_output(
+            ("-H", "url", "--", UrlMD5Signal.get_examples()[0]),
+            "url_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+        )
+        self.assert_cli_usage_error(
+            ("-H", "url", "--", URLSignal.get_examples()[0]),
+            "is not a valid hash for url_md5",
+        )
 
     def test_non_photo_match_with_rotations(self):
         with tempfile.NamedTemporaryFile() as f:

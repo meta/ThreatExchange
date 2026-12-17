@@ -94,6 +94,10 @@ class MatchCommand(command_base.Command):
     $ threatexchange match m244083ed-f3e3-4468-8104-cc0b9add7f36
     ```
 
+    URLs are downloaded and their contents matched, except with the url
+    content type, where each input is the URL to match, as in
+    `threatexchange match url https://example.com/page`.
+
     Without a content type, files and URLs are matched by their extension,
     or by their contents if the extension is unknown. Input where every line
     looks like "<signal type> <value>" (as the hash command prints) is matched
