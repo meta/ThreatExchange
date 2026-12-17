@@ -6,6 +6,7 @@ and the bank content each exchange gets from its records.
 """
 
 from dataclasses import replace
+import json
 import pathlib
 import time
 import typing as t
@@ -21,8 +22,20 @@ from threatexchange.cli.storage.file_collaboration_config_store import (
     record_key_to_str,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
+from threatexchange.exchanges.clients.stopncii.api import (
+    StopNCIICSPFeedback,
+    StopNCIICSPFeedbackValue,
+)
+from threatexchange.exchanges.fetch_state import (
+    FetchedSignalMetadata,
+    SignalOpinionCategory,
+)
+from threatexchange.exchanges.impl.fb_threatexchange_api import (
+    FBThreatExchangeIndicatorRecord,
+    FBThreatExchangeOpinion,
+)
 from threatexchange.exchanges.impl.ncmec_api import NCMECSignalMetadata
+from threatexchange.exchanges.impl.stop_ncii_api import StopNCIISignalMetadata
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.exchanges.tests.fake_exchange import (
     FakeCheckpoint,
@@ -109,11 +122,36 @@ def test_record_key_roundtrip() -> None:
         assert record_key_from_str(as_str) == key
 
 
-def test_record_roundtrip_without_json() -> None:
-    """NCMEC records have int dict keys, which JSON can't round trip"""
-    value = NCMECSignalMetadata({1: {"a", "b"}, 2: set()})
+@pytest.mark.parametrize(
+    "value",
+    [
+        FetchedSignalMetadata(),
+        # int dict keys, which JSON turns into str
+        NCMECSignalMetadata({1: {"a", "b"}, 2: set()}),
+        StopNCIISignalMetadata(
+            [StopNCIICSPFeedback(StopNCIICSPFeedbackValue.Blocked, {"t"}, "csp")]
+        ),
+        FBThreatExchangeIndicatorRecord(
+            [
+                FBThreatExchangeOpinion(
+                    False, SignalOpinionCategory.POSITIVE_CLASS, {"t"}, 1, 2
+                ),
+                FBThreatExchangeOpinion(
+                    True, SignalOpinionCategory.NEGATIVE_CLASS, set(), 3, None
+                ),
+            ]
+        ),
+        FakeIdRecord(owner=1, tags=["a", "b"], md5=MD5_A, pdq=PDQ_A),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_record_json_roundtrip(value: FetchedSignalMetadata) -> None:
+    """Every API's record class must load back from JSON unchanged"""
     record = fccs._ExchangeDataRecord(value, 3, RecordLocalState(opinion="x"))
-    assert fccs._load_record(fccs._dump_record(record)) == record
+    raw = fccs._dump_record(record)
+    assert fccs._load_record(raw, type(value)) == record
+    # Stored as JSON, not pickle
+    json.loads(raw)
 
 
 def test_exchange_create_makes_bank(tmp_path: pathlib.Path) -> None:
@@ -256,7 +294,9 @@ def _record_local(
     store: FileCollaborationConfigStore, name: str, key: t.Any
 ) -> RecordLocalState:
     with store._open_exchange_data(name) as db:
-        return fccs._load_record(db[record_key_to_str(key).encode()]).local
+        return fccs._load_record(
+            db[record_key_to_str(key).encode()], FakeIdRecord
+        ).local
 
 
 def _set_record_local(
@@ -264,7 +304,7 @@ def _set_record_local(
 ) -> None:
     db_key = record_key_to_str(key).encode()
     with store._open_exchange_data(name) as db:
-        record = fccs._load_record(db[db_key])
+        record = fccs._load_record(db[db_key], FakeIdRecord)
         record.local = replace(record.local, **kwargs)
         db[db_key] = fccs._dump_record(record)
 

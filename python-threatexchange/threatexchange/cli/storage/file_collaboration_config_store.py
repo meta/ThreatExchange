@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import pathlib
-import pickle
 import tempfile
 import time
 import typing as t
@@ -97,28 +96,34 @@ class _ExchangeDataRecord:
     local: RecordLocalState
 
 
+@dataclass
+class _StoredRecord:
+    """How an _ExchangeDataRecord is stored: the value as its JSON dict"""
+
+    value: t.Dict[str, t.Any]
+    bank_content_id: t.Optional[int]
+    local: RecordLocalState
+
+
 def _dump_record(record: _ExchangeDataRecord) -> bytes:
-    # Record values are pickled, as HMA does, because not every API's record
-    # class survives a JSON round trip (e.g. NCMEC's has int dict keys).
-    # The wrapper is a plain dict, so its class can be renamed or moved.
-    # TODO: store these as JSON instead. That needs dataclass_json to round
-    # trip non-str dict keys (in general, or at worst by converting them to
-    # and from str), and a check that every API's record class round trips.
-    return pickle.dumps(
-        {
-            "value": record.value,
-            "bank_content_id": record.bank_content_id,
-            "local": asdict(record.local),
-        }
+    # dataclass_dump_dict checks that the value loads back unchanged, so a
+    # record class that can't be stored as JSON fails here, not on load.
+    stored = _StoredRecord(
+        dataclass_json.dataclass_dump_dict(record.value),
+        record.bank_content_id,
+        record.local,
     )
+    return dataclass_json.dataclass_dumps(stored).encode()
 
 
-def _load_record(raw: bytes) -> _ExchangeDataRecord:
-    d = pickle.loads(raw)
+def _load_record(
+    raw: bytes, record_cls: t.Type[FetchedSignalMetadata]
+) -> _ExchangeDataRecord:
+    stored = dataclass_json.dataclass_loads(raw.decode(), _StoredRecord)
     return _ExchangeDataRecord(
-        value=d["value"],
-        bank_content_id=d["bank_content_id"],
-        local=dataclass_json.dataclass_load_dict(d["local"], RecordLocalState),
+        value=dataclass_json.dataclass_load_dict(stored.value, record_cls),
+        bank_content_id=stored.bank_content_id,
+        local=stored.local,
     )
 
 
@@ -428,10 +433,11 @@ class FileCollaborationConfigStore(
         self._write_status(collab_name, status)
 
     def _delete_records_older_than(self, name: str, generation: int) -> None:
+        record_cls = self._api_cls_for(name).get_record_cls()
         stale = [
             key
             for key, raw in iter_dbm_items(lambda: self._open_exchange_data(name))
-            if _load_record(raw).local.fetch_generation < generation
+            if _load_record(raw, record_cls).local.fetch_generation < generation
         ]
         if not stale:
             return
@@ -440,7 +446,9 @@ class FileCollaborationConfigStore(
             for key in stale:
                 raw = db.get(key)
                 if raw is not None:
-                    self._db_delete_record(db, bank_db, name, key, _load_record(raw))
+                    self._db_delete_record(
+                        db, bank_db, name, key, _load_record(raw, record_cls)
+                    )
 
     def _db_delete_record(
         self,
@@ -556,7 +564,9 @@ class FileCollaborationConfigStore(
             for key, val in dat.items():
                 db_key = record_key_to_str(key).encode()
                 raw = data_db.get(db_key)
-                existing = None if raw is None else _load_record(raw)
+                existing = (
+                    None if raw is None else _load_record(raw, api_cls.get_record_cls())
+                )
                 merged = api_cls.fetch_value_merge(
                     None if existing is None else existing.value, val
                 )
@@ -588,14 +598,14 @@ class FileCollaborationConfigStore(
         self, collab_name: str, key: TUpdateRecordKey
     ) -> FetchedSignalMetadata:
         """The stored record for a key, or raise KeyError."""
-        self._api_cls_for(collab_name)
+        record_cls = self._api_cls_for(collab_name).get_record_cls()
         raw = None
         if dbm.whichdb(str(self._exchange_data_path(collab_name))):
             with self._open_exchange_data(collab_name) as db:
                 raw = db.get(record_key_to_str(key).encode())
         if raw is None:
             raise KeyError(f"No data for key {key!r} in collaboration {collab_name!r}")
-        return _load_record(raw).value
+        return _load_record(raw, record_cls).value
 
     # IBankStore
     #
