@@ -2,7 +2,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Wrapper around the video content type.
+Wrapper around the photo content type.
 """
 
 from PIL import Image
@@ -10,11 +10,12 @@ from pathlib import Path
 import io
 import typing as t
 
-from .content_base import ContentType, RotationType
+from .content_base import FileBackedContent, RotationType
 from threatexchange.content_type.preprocess import unletterboxing
+from threatexchange.content_type.probe import is_still_photo
 
 
-class PhotoContent(ContentType):
+class PhotoContent(FileBackedContent):
     """
     Content that contains static visual imagery.
 
@@ -24,7 +25,15 @@ class PhotoContent(ContentType):
       * gif (non-animated)
       * frames from videos
       * thumbnails of videos
+
+    An instance is backed by a file that Pillow can open and that isn't
+    animated.
     """
+
+    @classmethod
+    def _validate(cls, path: Path) -> None:
+        if not is_still_photo(path):
+            raise ValueError(f"{path} is not a still image")
 
     @classmethod
     def rotate_image(cls, image_data: bytes, angle: float) -> bytes:
