@@ -6,7 +6,7 @@ import logging
 import sys
 import typing as t
 
-from threatexchange.cli.cli_config import CLISettings, get_collabs_with_sample
+from threatexchange.cli.cli_config import CLISettings
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -41,7 +41,8 @@ class DatasetSubcommandsImpl:
         return set(signal_types)
 
     def get_collabs(self, settings: CLISettings) -> t.List[CollaborationConfigBase]:
-        collabs = [c for c in get_collabs_with_sample(settings) if c.enabled]
+        settings.enter_demo_mode_if_unconfigured()
+        collabs = [c for c in settings.exchanges.exchanges_get().values() if c.enabled]
         if self.only_collabs:
             collabs = [c for c in collabs if c.name in self.only_collabs]
         return collabs

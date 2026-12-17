@@ -1,15 +1,19 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import dbm
 import json
 import logging
+import os
 import pathlib
+import tempfile
 import time
 import typing as t
 
 from dacite import WrongTypeError
 
+from threatexchange.cli import bank_names
+from threatexchange.cli.storage.dbm_utils import delete_dbm, iter_dbm_items
 from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
@@ -43,18 +47,150 @@ class _StoredBankContent:
     original_media_uri: t.Optional[str] = None
 
 
+@dataclass
+class _ExchangeStatus:
+    """The fetch status of one exchange, stored as JSON."""
+
+    checkpoint: t.Optional[t.Dict[str, t.Any]] = None  # the API's checkpoint class
+    checkpoint_ts: t.Optional[int] = None
+    running_fetch_start_ts: t.Optional[int] = None
+    last_fetch_complete_ts: t.Optional[int] = None
+    last_fetch_succeeded: t.Optional[bool] = None
+    up_to_date: bool = False
+    # Every record a fetch commits is stamped with the current generation.
+    # A fetch that starts without a checkpoint is a full refetch: it starts a
+    # new generation, and once it's up to date, records it didn't see (which
+    # have an older generation) are deleted.
+    fetch_generation: int = 0
+    full_refetch_in_progress: bool = False
+
+
+@dataclass
+class RecordLocalState:
+    """
+    What this CLI knows about a fetched record that the API doesn't.
+
+    It's kept next to the API's record value, never inside it, so merging
+    fetched updates (SignalExchangeAPI.fetch_value_merge) doesn't touch it.
+    It's deleted with the record.
+    """
+
+    # Set by `tx label`, and sent to the API (later stages)
+    opinion: t.Optional[str] = None  # a SignalOpinionCategory name
+    opinion_ts: t.Optional[int] = None
+    opinion_synced: bool = True
+    # A match not yet reported to the API (a later stage)
+    pending_seen_ts: t.Optional[int] = None
+    last_sync_error: t.Optional[str] = None
+    # See _ExchangeStatus.fetch_generation
+    fetch_generation: int = 0
+
+
+@dataclass
+class _ExchangeDataRecord:
+    """One fetched record of an exchange, stored under its record key."""
+
+    value: t.Any  # The API's record class
+    # The bank content made from the record, or None if it had no signals
+    bank_content_id: t.Optional[int]
+    local: RecordLocalState
+
+
+@dataclass
+class _StoredRecord:
+    """How an _ExchangeDataRecord is stored: the value as its JSON dict"""
+
+    value: t.Dict[str, t.Any]
+    bank_content_id: t.Optional[int]
+    local: RecordLocalState
+
+
+def _dump_record(record: _ExchangeDataRecord) -> bytes:
+    # dataclass_dump_dict checks that the value loads back unchanged, so a
+    # record class that can't be stored as JSON fails here, not on load.
+    stored = _StoredRecord(
+        dataclass_json.dataclass_dump_dict(record.value),
+        record.bank_content_id,
+        record.local,
+    )
+    return dataclass_json.dataclass_dumps(stored).encode()
+
+
+def _load_record(
+    raw: bytes, record_cls: t.Type[FetchedSignalMetadata]
+) -> _ExchangeDataRecord:
+    stored = dataclass_json.dataclass_loads(raw.decode(), _StoredRecord)
+    return _ExchangeDataRecord(
+        value=dataclass_json.dataclass_load_dict(stored.value, record_cls),
+        bank_content_id=stored.bank_content_id,
+        local=stored.local,
+    )
+
+
+def record_key_to_str(key: t.Any) -> str:
+    """
+    Convert a record key from SignalExchangeAPI.fetch_iter to a stable string.
+
+    Records are stored under this string, and it's also how bank content
+    points back at its record, in BankContentConfig.collab_metadata.
+    Reverse with record_key_from_str.
+    """
+    if isinstance(key, tuple):
+        return json.dumps(list(key))
+    return json.dumps(key)
+
+
+def record_key_from_str(key_str: str) -> t.Any:
+    """Reverse of record_key_to_str (JSON lists become tuples)."""
+
+    def _to_tuples(val: t.Any) -> t.Any:
+        if isinstance(val, list):
+            return tuple(_to_tuples(v) for v in val)
+        return val
+
+    return _to_tuples(json.loads(key_str))
+
+
+def _write_text_atomic(path: pathlib.Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as f:
+        f.write(text)
+    try:
+        os.replace(f.name, path)
+    except BaseException:
+        os.unlink(f.name)
+        raise
+
+
 class FileCollaborationConfigStore(
     iface.ISignalExchangeStore,
     iface.IBankStore,
 ):
-    """Resolve CLI collaboration configs from JSON files under a CLI state directory."""
+    """
+    The CLI's exchanges and banks, stored under the CLI state directory.
+
+    * Exchange (collaboration) configs: collab_configs/<NAME>.json
+    * Fetch status and checkpoint: exchange_status/<NAME>.json
+    * Fetched records: a dbm per exchange, exchange_data/<NAME>, keyed by
+      record_key_to_str(record key)
+    * Bank content, for every bank: one dbm, bank_content
+
+    Each exchange owns a bank with its name, holding one bank content item
+    per fetched record with signals. Only fetching changes that content
+    (though it can be disabled), and deleting the exchange deletes it.
+    """
 
     def __init__(
         self,
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         state_dir: pathlib.Path,
+        *,
+        signal_types: t.Iterable[t.Type[SignalType]] = (),
     ) -> None:
         self._dir = state_dir.expanduser()
+        self._signal_types = list(signal_types)
         self._name_to_ctype = {ft.get_name(): ft.get_config_cls() for ft in fetch_types}
         self._api_by_name: t.Dict[str, TSignalExchangeAPICls] = {
             ft.get_name(): ft if isinstance(ft, type) else type(ft)
@@ -72,6 +208,21 @@ class FileCollaborationConfigStore(
     def bank_content_db_path(self) -> pathlib.Path:
         """Base path of the dbm holding all stored bank content (dbm may add a suffix)."""
         return self._dir / "bank_content"
+
+    @property
+    def exchange_status_dir(self) -> pathlib.Path:
+        return self._dir / "exchange_status"
+
+    @property
+    def exchange_data_dir(self) -> pathlib.Path:
+        return self._dir / "exchange_data"
+
+    def _status_path(self, name: str) -> pathlib.Path:
+        return self.exchange_status_dir / f"{name}.json"
+
+    def _exchange_data_path(self, name: str) -> pathlib.Path:
+        """Base path of the dbm holding an exchange's records (dbm may add a suffix)"""
+        return self.exchange_data_dir / name
 
     def path_for_collab_config(
         self, config: collab_config.CollaborationConfigBase
@@ -116,20 +267,48 @@ class FileCollaborationConfigStore(
     def exchange_update(
         self, cfg: collab_config.CollaborationConfigBase, *, create: bool = False
     ) -> None:
-        exists = self.exchange_get(cfg.name) is not None
+        """Create or update an exchange. Creating it also creates its bank."""
+        existing = self.exchanges_get()
+        exists = cfg.name in existing
         if create and exists:
             raise ValueError(f"Collaboration {cfg.name!r} already exists")
-        if create and cfg.name in self._stored_bank_names():
-            raise ValueError(f"A bank named {cfg.name!r} already exists")
         if not create and not exists:
             raise ValueError(f"Collaboration {cfg.name!r} does not exist")
+        if not create:
+            self.update_collab(cfg)
+            return
+        if cfg.name in self._stored_bank_names():
+            raise ValueError(f"A bank named {cfg.name!r} already exists")
+        # Leftovers of an exchange whose config was deleted some other way
+        self._status_path(cfg.name).unlink(missing_ok=True)
+        delete_dbm(self._exchange_data_path(cfg.name))
         self.update_collab(cfg)
+        # If this fails, the next fetch commit creates the bank
+        with self._open_bank_db() as db:
+            self._db_ensure_bank(db, cfg.name)
 
     def exchange_delete(self, name: str) -> None:
-        """Remove the config at its configured path, without touching fetched data."""
+        """
+        Delete an exchange, with everything fetched for it, and its bank.
+
+        This is the only way an exchange's fetched data is deleted. It's
+        deleted in the reverse order it's made: the fetch status (with the
+        checkpoint) first, so if this is interrupted, the next fetch starts
+        over rather than resuming on top of missing records. Then the
+        records, the banks, and the config last.
+
+        The banks are the exchange's own and its label banks (see
+        bank_names.py), so a new exchange with the same name starts clean.
+        """
         cfg = self.exchange_get(name)
-        if cfg is not None:
-            self.delete_collab(cfg)
+        if cfg is None:
+            return
+        self._status_path(name).unlink(missing_ok=True)
+        delete_dbm(self._exchange_data_path(name))
+        self._delete_bank(name)
+        self._delete_bank(bank_names.confirmed_bank_name(cfg))
+        self._delete_bank(bank_names.ignore_bank_name(cfg))
+        self.delete_collab(cfg)
 
     def exchange_apis_get_configs(
         self,
@@ -145,25 +324,219 @@ class FileCollaborationConfigStore(
     ) -> TSignalExchangeAPI:
         return self._api_by_name[collab_config.api].for_collab(collab_config)
 
-    # These operations are still handled outside the collaboration config store.
+    # Credentials are still loaded by the CLI's command context.
     def exchange_api_config_update(self, cfg: iface.SignalExchangeAPIConfig) -> None:
         raise NotImplementedError
 
+    # Fetching
+
+    def _read_status(self, name: str) -> _ExchangeStatus:
+        path = self._status_path(name)
+        if not path.is_file():
+            return _ExchangeStatus()
+        return dataclass_json.dataclass_load_file(path, _ExchangeStatus)
+
+    def _write_status(self, name: str, status: _ExchangeStatus) -> None:
+        _write_text_atomic(
+            self._status_path(name), dataclass_json.dataclass_dumps(status) + "\n"
+        )
+
+    def _open_exchange_data(self, name: str) -> t.Any:
+        self.exchange_data_dir.mkdir(parents=True, exist_ok=True)
+        return dbm.open(str(self._exchange_data_path(name)), "c")
+
+    def _api_cls_for(self, name: str) -> TSignalExchangeAPICls:
+        """The API class of a stored exchange, or raise KeyError."""
+        cfg = self.exchange_get(name)
+        if cfg is None:
+            raise KeyError(f"No such collaboration: {name!r}")
+        api_cls = self._api_by_name.get(cfg.api)
+        if api_cls is None:
+            raise KeyError(f"Unknown exchange API: {cfg.api!r}")
+        return api_cls
+
     def exchange_get_fetch_status(self, name: str) -> iface.FetchStatus:
-        raise NotImplementedError
+        """The last fetch status, or a default one if never fetched."""
+        status = self._read_status(name)
+        fetched_items = 0
+        if dbm.whichdb(str(self._exchange_data_path(name))):
+            with self._open_exchange_data(name) as db:
+                fetched_items = len(db)
+        return iface.FetchStatus(
+            checkpoint_ts=status.checkpoint_ts,
+            running_fetch_start_ts=status.running_fetch_start_ts,
+            last_fetch_complete_ts=status.last_fetch_complete_ts,
+            last_fetch_succeeded=status.last_fetch_succeeded,
+            up_to_date=status.up_to_date,
+            fetched_items=fetched_items,
+        )
 
     def exchange_get_fetch_checkpoint(
         self, name: str
     ) -> t.Optional[FetchCheckpointBase]:
-        raise NotImplementedError
+        status = self._read_status(name)
+        if status.checkpoint is None:
+            return None
+        try:
+            api_cls = self._api_cls_for(name)
+        except KeyError:
+            return None
+        return dataclass_json.dataclass_load_dict(
+            status.checkpoint, api_cls.get_checkpoint_cls()
+        )
+
+    def exchange_request_full_refetch(self, name: str) -> None:
+        """
+        Make the next fetch start over, without a checkpoint.
+
+        Unlike deleting the exchange, the stored records are kept until that
+        fetch is up to date: then any it didn't see are deleted, as if the
+        API deleted them. Records it sees keep their local state.
+        """
+        status = self._read_status(name)
+        status.checkpoint = None
+        status.checkpoint_ts = None
+        status.up_to_date = False
+        self._write_status(name, status)
 
     def exchange_start_fetch(self, collab_name: str) -> None:
-        raise NotImplementedError
+        """
+        Record the start of a fetch.
+
+        A fetch without a checkpoint is a full refetch: see
+        exchange_request_full_refetch.
+        """
+        status = self._read_status(collab_name)
+        status.running_fetch_start_ts = int(time.time())
+        if status.checkpoint is None and not status.full_refetch_in_progress:
+            status.fetch_generation += 1
+            status.full_refetch_in_progress = True
+        self._write_status(collab_name, status)
 
     def exchange_complete_fetch(
         self, collab_name: str, *, is_up_to_date: bool, exception: bool
     ) -> None:
-        raise NotImplementedError
+        """
+        Record the end of a fetch.
+
+        If it ends a full refetch that is now up to date, records it didn't
+        see are deleted, with their bank content.
+        """
+        status = self._read_status(collab_name)
+        status.running_fetch_start_ts = None
+        status.last_fetch_complete_ts = int(time.time())
+        status.last_fetch_succeeded = not exception
+        status.up_to_date = is_up_to_date
+        if status.full_refetch_in_progress and is_up_to_date and not exception:
+            self._delete_records_older_than(collab_name, status.fetch_generation)
+            status.full_refetch_in_progress = False
+        self._write_status(collab_name, status)
+
+    def _delete_records_older_than(self, name: str, generation: int) -> None:
+        record_cls = self._api_cls_for(name).get_record_cls()
+        stale = [
+            key
+            for key, raw in iter_dbm_items(lambda: self._open_exchange_data(name))
+            if _load_record(raw, record_cls).local.fetch_generation < generation
+        ]
+        if not stale:
+            return
+        logging.info("%s: deleting %d records no longer fetched", name, len(stale))
+        with self._open_bank_db() as bank_db, self._open_exchange_data(name) as db:
+            for key in stale:
+                raw = db.get(key)
+                if raw is not None:
+                    self._db_delete_record(
+                        db, bank_db, name, key, _load_record(raw, record_cls)
+                    )
+
+    def _db_delete_record(
+        self,
+        data_db: t.Any,
+        bank_db: t.Any,
+        name: str,
+        db_key: bytes,
+        record: _ExchangeDataRecord,
+    ) -> None:
+        """Delete a record and its bank content (local state goes with it)."""
+        if record.bank_content_id is not None:
+            self._db_remove_content(bank_db, name, record.bank_content_id)
+        del data_db[db_key]
+
+    def _record_to_signals(
+        self,
+        api_cls: TSignalExchangeAPICls,
+        collab: collab_config.CollaborationConfigBase,
+        key: TUpdateRecordKey,
+        val: t.Any,
+    ) -> t.Dict[str, str]:
+        """
+        Convert one fetched record to the signals for its bank content.
+
+        Bank content holds one signal per SignalType, so if a record has
+        several signals of the same type, the lowest one is kept.
+        """
+        converted = api_cls.naive_convert_to_signal_type(
+            self._signal_types, collab, {key: val}
+        )
+        ret = {}
+        for st, signals in converted.items():
+            if not signals:
+                continue
+            ordered = sorted(signals)
+            if len(ordered) > 1:
+                logging.warning(
+                    "%s record %r has %d %s signals, only keeping one",
+                    collab.name,
+                    key,
+                    len(ordered),
+                    st.get_name(),
+                )
+            ret[st.get_name()] = ordered[0]
+        return ret
+
+    def _db_sync_record_content(
+        self,
+        bank_db: t.Any,
+        bank_name: str,
+        key: TUpdateRecordKey,
+        content_id: t.Optional[int],
+        signals: t.Dict[str, str],
+        now: int,
+    ) -> t.Optional[int]:
+        """
+        Make a record's bank content match its signals, and return its id.
+
+        Removes the content if there are no signals, creates it if there is
+        none yet, and updates it in place (keeping its id) if they changed.
+        """
+        stored = None
+        if content_id is not None:
+            stored = self._db_get_content(bank_db, content_id)
+        if stored is None or stored.bank != bank_name:
+            stored = None
+            content_id = None
+        if not signals:
+            if content_id is not None:
+                del bank_db[str(content_id)]
+            return None
+        if stored is None or content_id is None:
+            content_id = self._db_next_id(bank_db)
+            # TODO(stage 6): apply the record's local opinion to disable_until_ts
+            stored = _StoredBankContent(
+                bank=bank_name,
+                signals=signals,
+                created_ts=now,
+                collab_metadata={bank_name: [record_key_to_str(key)]},
+            )
+        elif stored.signals == signals:
+            return content_id
+        else:
+            stored.signals = signals
+            # Bump created_ts so incremental index builds see the change
+            stored.created_ts = now
+        bank_db[str(content_id)] = dataclass_json.dataclass_dumps(stored)
+        return content_id
 
     def exchange_commit_fetch(
         self,
@@ -172,22 +545,79 @@ class FileCollaborationConfigStore(
         dat: t.Dict[t.Any, t.Any],
         checkpoint: FetchCheckpointBase,
     ) -> None:
-        raise NotImplementedError
+        """
+        Commit fetched records and the checkpoint after them.
+
+        Each update is merged into the stored record with the API's
+        fetch_value_merge, and the exchange's bank is kept in sync: one bank
+        content item per record with signals, whose collab_metadata points
+        back at the record. A merge result of None deletes the record.
+        """
+        api_cls = self._api_cls_for(collab.name)
+        status = self._read_status(collab.name)
+        now = int(time.time())
+        with (
+            self._open_bank_db() as bank_db,
+            self._open_exchange_data(collab.name) as data_db,
+        ):
+            self._db_ensure_bank(bank_db, collab.name)
+            for key, val in dat.items():
+                db_key = record_key_to_str(key).encode()
+                raw = data_db.get(db_key)
+                existing = (
+                    None if raw is None else _load_record(raw, api_cls.get_record_cls())
+                )
+                merged = api_cls.fetch_value_merge(
+                    None if existing is None else existing.value, val
+                )
+                if merged is None:
+                    if existing is not None:
+                        self._db_delete_record(
+                            data_db, bank_db, collab.name, db_key, existing
+                        )
+                    continue
+                local = RecordLocalState() if existing is None else existing.local
+                local.fetch_generation = status.fetch_generation
+                content_id = self._db_sync_record_content(
+                    bank_db,
+                    collab.name,
+                    key,
+                    None if existing is None else existing.bank_content_id,
+                    self._record_to_signals(api_cls, collab, key, merged),
+                    now,
+                )
+                data_db[db_key] = _dump_record(
+                    _ExchangeDataRecord(merged, content_id, local)
+                )
+        status.checkpoint = dataclass_json.dataclass_dump_dict(checkpoint)
+        ts = checkpoint.get_progress_timestamp()
+        status.checkpoint_ts = ts if ts is not None else now
+        self._write_status(collab.name, status)
 
     def exchange_get_data(
         self, collab_name: str, key: TUpdateRecordKey
     ) -> FetchedSignalMetadata:
-        raise NotImplementedError
+        """The stored record for a key, or raise KeyError."""
+        record_cls = self._api_cls_for(collab_name).get_record_cls()
+        raw = None
+        if dbm.whichdb(str(self._exchange_data_path(collab_name))):
+            with self._open_exchange_data(collab_name) as db:
+                raw = db.get(record_key_to_str(key).encode())
+        if raw is None:
+            raise KeyError(f"No data for key {key!r} in collaboration {collab_name!r}")
+        return _load_record(raw, record_cls).value
 
     # IBankStore
     #
-    # Each collaboration is exposed as a bank of its fetched content, which
-    # is not stored here and can't be edited through these methods.
-    # Other banks and their content live in one dbm, keyed by content id,
+    # All banks and their content live in one dbm, keyed by content id,
     # with the next content id and the bank names under reserved keys.
     # Each bank name maps to the first id it could hold, so content left
     # from an earlier bank with the same name is never mistaken for its own.
     # Bank configs aren't stored: every bank has matching_enabled_ratio=1.0.
+    #
+    # Each exchange has a bank of the same name, whose content is made by
+    # fetching: it can be disabled, but not added, removed or deleted
+    # directly. Deleting the exchange deletes the bank.
 
     def _open_bank_db(self) -> t.Any:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -210,12 +640,43 @@ class FileCollaborationConfigStore(
             return None
         return stored
 
+    @staticmethod
+    def _db_next_id(db: t.Any) -> int:
+        """Take the next content id."""
+        content_id = int(db.get(_NEXT_ID_KEY, b"1"))
+        db[_NEXT_ID_KEY] = str(content_id + 1)
+        return content_id
+
+    @classmethod
+    def _db_ensure_bank(cls, db: t.Any, name: str) -> None:
+        """Create a bank if it's missing."""
+        banks = cls._db_banks(db)
+        if name not in banks:
+            banks[name] = int(db.get(_NEXT_ID_KEY, b"1"))
+            db[_BANKS_KEY] = json.dumps(banks)
+
+    @classmethod
+    def _db_remove_content(cls, db: t.Any, bank_name: str, content_id: int) -> int:
+        stored = cls._db_get_content(db, content_id)
+        if stored is None or stored.bank != bank_name:
+            return 0
+        del db[str(content_id)]
+        return 1
+
     def _stored_bank_names(self) -> t.List[str]:
         with self._open_bank_db() as db:
             return list(self._db_banks(db))
 
+    def _check_not_exchange_bank(self, bank_name: str, action: str) -> None:
+        if bank_name in self.exchanges_get():
+            raise ValueError(
+                f"Can't {action} bank {bank_name!r}: "
+                "it holds what was fetched for the collaboration with that name"
+            )
+
     def get_banks(self) -> t.Mapping[str, iface.BankConfig]:
-        names = [*self.exchanges_get(), *self._stored_bank_names()]
+        # Exchange banks are listed even before their first fetch creates them
+        names = dict.fromkeys([*self.exchanges_get(), *self._stored_bank_names()])
         return {n: iface.BankConfig(name=n, matching_enabled_ratio=1.0) for n in names}
 
     def bank_update(
@@ -237,17 +698,19 @@ class FileCollaborationConfigStore(
             if not create and not exists:
                 raise ValueError(f"Bank {bank.name!r} does not exist")
             if create:
-                banks[bank.name] = int(db.get(_NEXT_ID_KEY, b"1"))
-                db[_BANKS_KEY] = json.dumps(banks)
+                self._db_ensure_bank(db, bank.name)
 
     def bank_delete(self, name: str) -> None:
         """
-        Delete a stored bank and its content.
+        Delete a bank and its content. An exchange's bank can't be deleted.
 
         The bank is removed first, so if this is interrupted, the leftover
         content is ignored, and deleting a bank with that name removes it.
-        Collaboration banks are not affected.
         """
+        self._check_not_exchange_bank(name, "delete")
+        self._delete_bank(name)
+
+    def _delete_bank(self, name: str) -> None:
         with self._open_bank_db() as db:
             banks = self._db_banks(db)
             if banks.pop(name, None) is not None:
@@ -320,12 +783,16 @@ class FileCollaborationConfigStore(
         content_signals: t.Dict[t.Type[SignalType], str],
         config: t.Optional[iface.BankContentConfig] = None,
     ) -> int:
-        """Add content to a stored bank, returning its new sequential id."""
+        """Add content to a bank, returning its new sequential id."""
+        if bank_name in self.exchanges_get():
+            raise KeyError(
+                f"Can't add content to bank {bank_name!r}: "
+                "it holds what was fetched for the collaboration with that name"
+            )
         with self._open_bank_db() as db:
             if bank_name not in self._db_banks(db):
-                raise KeyError(f"No such bank that can take content: {bank_name!r}")
-            content_id = int(db.get(_NEXT_ID_KEY, b"1"))
-            db[_NEXT_ID_KEY] = str(content_id + 1)
+                raise KeyError(f"No such bank: {bank_name!r}")
+            content_id = self._db_next_id(db)
             stored = _StoredBankContent(
                 bank=bank_name,
                 signals={st.get_name(): val for st, val in content_signals.items()},
@@ -342,12 +809,9 @@ class FileCollaborationConfigStore(
 
     def bank_remove_content(self, bank_name: str, content_id: int) -> int:
         """Remove content by id, returning 1 if removed, or 0 if not in the bank."""
+        self._check_not_exchange_bank(bank_name, "remove content from")
         with self._open_bank_db() as db:
-            stored = self._db_get_content(db, content_id)
-            if stored is None or stored.bank != bank_name:
-                return 0
-            del db[str(content_id)]
-        return 1
+            return self._db_remove_content(db, bank_name, content_id)
 
     def get_current_index_build_target(
         self, signal_type: t.Type[SignalType]

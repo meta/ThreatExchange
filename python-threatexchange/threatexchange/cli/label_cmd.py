@@ -204,7 +204,7 @@ class _Matcher:
                 names.update(collab for collab, _ in match.metadata)
         if self._only is not None:
             names &= {self._only.name}
-        # Matches to collaborations that aren't configured, like the sample, are skipped
+        # Matches to collaborations that are no longer configured are skipped
         exchanges = (self._settings.exchanges.exchange_get(n) for n in sorted(names))
         return [e for e in exchanges if e is not None]
 

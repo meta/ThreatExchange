@@ -13,17 +13,20 @@ import sys
 import typing as t
 import pathlib
 
-from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
     TSignalExchangeAPICls,
 )
 from threatexchange.content_type import content_base
-from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.classifier.classifier import Classifier
+from threatexchange.cli.demo_mode import (
+    DEMO_COLLAB_NAME,
+    is_demo_collab,
+    make_demo_collab,
+)
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
@@ -60,9 +63,13 @@ class CliState:
         self,
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
+        *,
+        signal_types: t.Iterable[t.Type[signal_base.SignalType]] = (),
     ):
         self._dir = dir.expanduser()
-        self.collab_config_store = FileCollaborationConfigStore(fetch_types, dir)
+        self.collab_config_store = FileCollaborationConfigStore(
+            fetch_types, dir, signal_types=signal_types
+        )
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
@@ -135,13 +142,13 @@ class CLISettings:
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
-        self._sample_message_printed = False
+        self._demo_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
         self.fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,
-            lambda: get_collabs_with_sample(self),
+            lambda: list(self.exchanges.exchanges_get().values()),
         )
         self.apis = _SignalExchangeAccessor(self)
         self.core_iface_configs = CoreIfaceConfigs(
@@ -198,26 +205,54 @@ class CLISettings:
     ) -> t.List[t.Type[signal_base.SignalType]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
-    def get_sample_collab(self) -> collab_config.CollaborationConfigBase:
-        """Return the demo collaboration, announcing it once per CLI session."""
-        if not self._sample_message_printed:
-            print(
-                (
-                    "Looks like you haven't set up a collaboration config, "
-                    "so using the sample one against sample data"
-                ),
-                file=sys.stderr,
-            )
-            self._sample_message_printed = True
-        return collab_config.CollaborationConfigBase(
-            "SAMPLE_SIGNALS", StaticSampleSignalExchangeAPI.get_name(), enabled=True
+    # Demo mode: see demo_mode.py
+
+    def in_demo_mode(self) -> bool:
+        return any(is_demo_collab(c) for c in self.exchanges.exchanges_get().values())
+
+    def has_configured_exchanges(self) -> bool:
+        """Whether the user has configured any collaboration (the demo one doesn't count)"""
+        return any(
+            not is_demo_collab(c) for c in self.exchanges.exchanges_get().values()
         )
 
+    def enter_demo_mode_if_unconfigured(self) -> None:
+        """
+        For commands that need a collaboration: if there are none, enter
+        demo mode by creating the demo one. Either way, if in demo mode, say so.
+        """
+        if not self.exchanges.exchanges_get():
+            self.exchanges.exchange_update(make_demo_collab(), create=True)
+            self._print_demo_message(
+                "You haven't configured a collaboration, so entering demo mode, "
+                f"with sample data in the {DEMO_COLLAB_NAME} collaboration"
+            )
+        elif self.in_demo_mode():
+            self._print_demo_message(
+                f"In demo mode, using sample data from {DEMO_COLLAB_NAME}"
+            )
 
-def get_collabs_with_sample(
-    settings: CLISettings,
-) -> t.List[collab_config.CollaborationConfigBase]:
-    """Select the sample for fetch and dataset commands, not for config lookups."""
-    return list(settings.exchanges.exchanges_get().values()) or [
-        settings.get_sample_collab()
-    ]
+    def exit_demo_mode(self) -> None:
+        """
+        If in demo mode, leave it, by deleting the demo collaboration.
+
+        Call this after creating a collaboration.
+        """
+        if not self.in_demo_mode():
+            return
+        print(
+            f"Leaving demo mode: deleting {DEMO_COLLAB_NAME} "
+            "and everything fetched and labeled for it",
+            file=sys.stderr,
+        )
+        self.exchanges.exchange_delete(DEMO_COLLAB_NAME)
+
+    def _print_demo_message(self, msg: str) -> None:
+        if self._demo_message_printed:
+            return
+        self._demo_message_printed = True
+        print(
+            f"{msg}. Configure a collaboration with "
+            "`threatexchange config collab edit` to leave it.",
+            file=sys.stderr,
+        )

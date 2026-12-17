@@ -285,6 +285,7 @@ class _UpdateCollabCommand(command_base.Command):
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
             settings.exchanges.exchange_update(to_create, create=True)
+            settings.exit_demo_mode()
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
 
@@ -631,6 +632,7 @@ class ConfigThreatExchangeAPICommand(command_base.Command):
             FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id),
             create=True,
         )
+        settings.exit_demo_mode()
 
     def execute_config(self, settings: CLISettings) -> None:
         if self.api_token is not None:

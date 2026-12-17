@@ -284,7 +284,11 @@ def _get_settings(
     apis = interface_validation.SignalExchangeAPIMapping(
         base_apis + extensions.api_types
     )
-    state = CliState(list(apis.api_by_name.values()), dir=dir)
+    state = CliState(
+        list(apis.api_by_name.values()),
+        dir=dir,
+        signal_types=signals.signal_type_by_name.values(),
+    )
 
     return (
         CLISettings(

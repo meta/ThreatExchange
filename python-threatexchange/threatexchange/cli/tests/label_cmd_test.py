@@ -47,6 +47,15 @@ def _bank_content(cli: ThreatExchangeCLIE2eHelper, *args: str) -> str:
     return cli.cli_call("tx", "bank", "content", *args)
 
 
+def _label_bank_content(cli: ThreatExchangeCLIE2eHelper) -> str:
+    """Bank content, without the content of exchange banks"""
+    return "".join(
+        line
+        for line in _bank_content(cli).splitlines(keepends=True)
+        if line.split()[1].endswith(("-CONFIRMED", "-IGNORE"))
+    )
+
+
 def test_bank_to_exchange_without_matches(
     cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
 ) -> None:
@@ -80,18 +89,19 @@ def test_bank_to_matched_exchanges(
     assert cli.cli_call("confirmed", PHOTO) == ""
     cli.assert_cli_usage_error(("confirmed", "pdq", B_PDQ), "No exchange matches")
     cli.assert_cli_usage_error(("confirmed", "-e", "NOT_IT", PHOTO), "No exchange")
-    assert _bank_content(cli) == ""
+    assert _label_bank_content(cli) == ""
 
+    # Content ids 1-6 are the fetched content of the exchanges
     cli.assert_cli_output(
-        ("ignore", "--bank", PHOTO), ["ALSO-IGNORE 1", "HAS_IT-IGNORE 2"]
+        ("ignore", "--bank", PHOTO), ["ALSO-IGNORE 7", "HAS_IT-IGNORE 8"]
     )
     cli.assert_cli_output(
-        ("confirmed", "--bank", "-e", "HAS_IT", PHOTO), "HAS_IT-CONFIRMED 3"
+        ("confirmed", "--bank", "-e", "HAS_IT", PHOTO), "HAS_IT-CONFIRMED 9"
     )
     # Nothing is added if any input doesn't match
     cli.assert_cli_usage_error(("confirmed", "--bank", PHOTO, "--", "x"))
     cli.assert_cli_usage_error(("confirmed", "--bank", "-S", "pdq", A_PDQ, B_PDQ))
-    assert len(_bank_content(cli).splitlines()) == 3
+    assert len(_label_bank_content(cli).splitlines()) == 3
 
 
 def test_global_ignore(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
@@ -145,5 +155,6 @@ def test_match_history_id(
     history_id = capsys.readouterr().err.split()[-1]
     assert history_id.startswith("m")
 
-    cli.assert_cli_output(("confirmed", "--bank", history_id), "EX-CONFIRMED 1")
-    assert _bank_content(cli, "1") == f"pdq {PHOTO_PDQ}\n"
+    # Content ids 1-2 are the fetched content of EX
+    cli.assert_cli_output(("confirmed", "--bank", history_id), "EX-CONFIRMED 3")
+    assert _bank_content(cli, "3") == f"pdq {PHOTO_PDQ}\n"

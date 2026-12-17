@@ -388,6 +388,19 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
     ) -> TSignalExchangeAPI:
         """Return an auth'd and initialized client for a collab"""
 
+    def exchange_request_full_refetch(self, collab_name: str) -> None:
+        """
+        Make the next fetch for this collab start over, without a checkpoint.
+
+        Unlike deleting the collab, its stored records are kept until that
+        fetch is up to date: then any it didn't see are deleted, as if the
+        API had deleted them.
+
+        Optional and experimental: it's being tried out in the CLI, so other
+        implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
+
     @abc.abstractmethod
     def exchange_start_fetch(self, collab_name: str) -> None:
         """Record the start of a fetch attempt for this collab"""
