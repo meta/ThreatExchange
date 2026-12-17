@@ -2,9 +2,11 @@
 
 import base64
 import io
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from PIL import Image
 
@@ -102,6 +104,25 @@ class PDQHasherModuleUnitTest(unittest.TestCase):
                         pdq_hash, pdq_quality = pdq_hasher.pdq_from_bytes(bytes_data)
                         assert pdq_hash == test_data["expected_pdq"]
                         assert pdq_quality == test_data["expected_quality"]
+
+    def test_pdq_from_file_large_image_cpp_downsample(self):
+        """
+        With TX_PDQ_CPP_DOWNSAMPLE=1, images over 512px are resampled exactly
+        like pdq-photo-hasher. Otherwise they hash at full resolution.
+        """
+        # sample-b.jpg is pdq/data/reg-test-input/dih/bridge-1-original.jpg;
+        # the downsampled values are from pdq/cpp/output-regtest/out
+        path = pathlib.Path(__file__).parent / "resources/sample-b.jpg"
+        legacy = "f8f8f0cee0f4a84f06370a22038f63f0b36e2ed596621e1d33e6b39c4e9c9b22"
+        cpp = "d8f8f0cee0f4a84f0637022a078f67f0b36e2ed596621e1d33e6339c4e9c9b22"
+        env_variable = pdq_hasher.CPP_DOWNSAMPLE_ENV_VARIABLE
+        for env, expected in (
+            ({}, legacy),
+            ({env_variable: "0"}, legacy),
+            ({env_variable: "1"}, cpp),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                assert pdq_hasher.pdq_from_file(path) == (expected, 100)
 
     def test_pdq_from_bytes_palette_and_bilevel_use_pixel_values(self):
         """P and 1 images hash the same as their RGB conversion."""

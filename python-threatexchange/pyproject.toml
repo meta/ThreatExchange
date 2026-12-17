@@ -31,7 +31,7 @@ dependencies = [
     "types-python-dateutil",
     "dacite",
     "Pillow",  # pdq
-    "pdqhash",  # pdq
+    "pdqhash>=0.2.10",  # pdq, resample
     "faiss-cpu",  # faiss
     "numpy",  # faiss
     "packaging",  # fix ModuleNotFoundError in faiss/loader.py
