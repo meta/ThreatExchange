@@ -7,8 +7,7 @@ Wrapper around the video content type.
 
 import pathlib
 
-from threatexchange.content_type.content_base import FileBackedContent
-from threatexchange.content_type.probe import is_still_photo
+from threatexchange.content_type.content_base import FileBackedContent, check_is_file
 
 
 class VideoContent(FileBackedContent):
@@ -19,13 +18,9 @@ class VideoContent(FileBackedContent):
     * mp4
     * avi
     * gif animations
-
-    An instance is backed by a file that isn't a still image. Pillow can't
-    identify most video formats, so any file it can't open is accepted, as
-    are animated images.
     """
 
     @classmethod
-    def _validate(cls, path: pathlib.Path) -> None:
-        if is_still_photo(path):
-            raise ValueError(f"{path} is a still image, not a video")
+    def fromPath(cls, path: pathlib.Path) -> "VideoContent":
+        check_is_file(path)
+        return cls(path)

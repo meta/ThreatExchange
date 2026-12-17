@@ -5,14 +5,13 @@
 Wrapper around the photo content type.
 """
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pathlib import Path
 import io
 import typing as t
 
-from .content_base import FileBackedContent, RotationType
+from .content_base import FileBackedContent, RotationType, check_is_file
 from threatexchange.content_type.preprocess import unletterboxing
-from threatexchange.content_type.probe import is_still_photo
 
 
 class PhotoContent(FileBackedContent):
@@ -31,9 +30,15 @@ class PhotoContent(FileBackedContent):
     """
 
     @classmethod
-    def _validate(cls, path: Path) -> None:
-        if not is_still_photo(path):
-            raise ValueError(f"{path} is not a still image")
+    def fromPath(cls, path: Path) -> "PhotoContent":
+        check_is_file(path)
+        try:
+            with Image.open(path) as img:
+                if getattr(img, "is_animated", False):
+                    raise ValueError(f"{path} is animated, not a still image")
+        except UnidentifiedImageError as e:
+            raise ValueError(f"{path} is not an image: {e}") from e
+        return cls(path)
 
     @classmethod
     def rotate_image(cls, image_data: bytes, angle: float) -> bytes:

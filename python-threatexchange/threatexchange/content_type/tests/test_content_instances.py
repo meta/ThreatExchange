@@ -6,12 +6,11 @@ from PIL import Image
 import pytest
 
 from threatexchange.content_type.content_base import (
-    ContentType,
     FileBackedContent,
     StrBackedContent,
 )
+from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
-from threatexchange.content_type.probe import probe_file
 from threatexchange.content_type.text import TextContent
 from threatexchange.content_type.video import VideoContent
 
@@ -37,48 +36,45 @@ def _not_image(path: Path) -> Path:
 @pytest.mark.parametrize("image_format", ["PNG", "JPEG", "GIF", "BMP"])
 def test_photo_from_still_image(tmp_path: Path, image_format: str) -> None:
     path = _still(tmp_path / "photo", image_format)
-    photo = PhotoContent(path)
+    photo = PhotoContent.fromPath(path)
     assert photo.path == path
     assert photo.read_bytes() == path.read_bytes()
     assert type(photo).get_name() == "photo"
     assert issubclass(type(photo), PhotoContent)
-    assert probe_file(path) is PhotoContent
 
 
-@pytest.mark.parametrize("make", [_not_image, _animated, lambda p: _animated(p, "PNG")])
-def test_photo_rejects_non_still(tmp_path: Path, make) -> None:
+def test_photo_rejects_non_image(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="is not an image"):
+        PhotoContent.fromPath(_not_image(tmp_path / "input"))
+
+
+@pytest.mark.parametrize("image_format", ["GIF", "PNG"])
+def test_photo_rejects_animated(tmp_path: Path, image_format: str) -> None:
+    path = _animated(tmp_path / "input", image_format)
+    with pytest.raises(ValueError, match="is animated"):
+        PhotoContent.fromPath(path)
+
+
+@pytest.mark.parametrize("make", [_not_image, _animated, _still])
+def test_video_accepts_any_file(tmp_path: Path, make) -> None:
     path = make(tmp_path / "input")
-    with pytest.raises(ValueError, match="not a still image"):
-        PhotoContent(path)
-
-
-@pytest.mark.parametrize("make", [_not_image, _animated, lambda p: _animated(p, "PNG")])
-def test_video_from_non_still(tmp_path: Path, make) -> None:
-    path = make(tmp_path / "input")
-    video = VideoContent(path)
+    video = VideoContent.fromPath(path)
     assert video.path == path
     assert video.read_bytes() == path.read_bytes()
     assert type(video).get_name() == "video"
-    assert probe_file(path) is VideoContent
 
 
-def test_video_rejects_still_image(tmp_path: Path) -> None:
-    path = _still(tmp_path / "still.gif", "GIF")
-    with pytest.raises(ValueError, match="still image, not a video"):
-        VideoContent(path)
-
-
-@pytest.mark.parametrize("cls", [PhotoContent, VideoContent])
+@pytest.mark.parametrize("cls", [PhotoContent, VideoContent, FileContent])
 def test_file_backed_needs_existing_file(tmp_path: Path, cls) -> None:
-    with pytest.raises(ValueError, match="does not exist"):
-        cls(tmp_path / "missing.png")
     with pytest.raises(ValueError, match="is not a file"):
-        cls(tmp_path)
+        cls.fromPath(tmp_path / "missing.png")
+    with pytest.raises(ValueError, match="is not a file"):
+        cls.fromPath(tmp_path)
 
 
 def test_file_backed_does_not_delete_file(tmp_path: Path) -> None:
     path = _still(tmp_path / "photo.png")
-    photo = PhotoContent(path)
+    photo = PhotoContent.fromPath(path)
     del photo
     assert path.exists()
 
@@ -86,56 +82,62 @@ def test_file_backed_does_not_delete_file(tmp_path: Path) -> None:
 def test_file_backed_equality_and_repr(tmp_path: Path) -> None:
     path = _not_image(tmp_path / "a.mp4")
     other = _not_image(tmp_path / "b.mp4")
-    assert VideoContent(path) == VideoContent(path)
-    assert hash(VideoContent(path)) == hash(VideoContent(path))
-    assert VideoContent(path) != VideoContent(other)
-    assert repr(VideoContent(path)) == f"VideoContent(path={str(path)!r})"
+    assert VideoContent.fromPath(path) == VideoContent.fromPath(path)
+    assert hash(VideoContent.fromPath(path)) == hash(VideoContent.fromPath(path))
+    assert VideoContent.fromPath(path) != VideoContent.fromPath(other)
+    assert VideoContent.fromPath(path) != FileContent.fromPath(path)
+    assert repr(VideoContent.fromPath(path)) == f"VideoContent(path={path!r})"
 
 
 def test_text() -> None:
-    text = TextContent("hello")
-    assert text.text == "hello"
-    assert TextContent("").text == ""
+    text = TextContent.fromStr("hello")
+    assert text.value == "hello"
+    assert TextContent.fromStr("").value == ""
     assert type(text).get_name() == "text"
-    assert text == TextContent("hello")
-    assert hash(text) == hash(TextContent("hello"))
-    assert text != TextContent("world")
-    assert repr(text) == "TextContent(text='hello')"
+    assert text == TextContent.fromStr("hello")
+    assert hash(text) == hash(TextContent.fromStr("hello"))
+    assert text != TextContent.fromStr("world")
+    assert repr(text) == "TextContent(value='hello')"
 
 
-def test_text_needs_str() -> None:
-    with pytest.raises(TypeError, match="needs a str, not bytes"):
-        TextContent(b"hello")  # type: ignore[arg-type]
+def test_backing_bases_are_abstract(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="abstract"):
+        FileBackedContent(_still(tmp_path / "photo.png"))  # type: ignore[abstract]
+    with pytest.raises(TypeError, match="abstract"):
+        StrBackedContent("x")  # type: ignore[abstract]
 
 
-def test_different_types_are_not_equal(tmp_path: Path) -> None:
-    class OtherText(StrBackedContent):
-        pass
-
-    assert TextContent("x") != OtherText("x")
-
-    path = _not_image(tmp_path / "file")
-
-    class OtherFile(FileBackedContent):
-        pass
-
-    assert VideoContent(path) != OtherFile(path)
-
-
-class ThirdPartyContent(ContentType):
-    """An extension type that hasn't opted in to instances"""
-
-
-@pytest.mark.parametrize("cls", [ContentType, ThirdPartyContent])
-def test_types_without_backing_cannot_be_instantiated(cls) -> None:
-    with pytest.raises(TypeError, match="needs a backing base"):
-        cls()
-    # The class-level API still works
-    assert cls.get_name()
+@pytest.mark.parametrize(
+    "name, make, expected",
+    [
+        ("a.png", _still, PhotoContent),
+        ("a.JPG", lambda p: _still(p, "JPEG"), PhotoContent),
+        ("a.gif", lambda p: _still(p, "GIF"), PhotoContent),
+        ("a.gif", _animated, VideoContent),
+        ("a.png", lambda p: _animated(p, "PNG"), VideoContent),
+        ("a.mp4", _not_image, VideoContent),
+    ],
+)
+def test_file_refine(tmp_path: Path, name: str, make, expected) -> None:
+    path = make(tmp_path / name)
+    refined = FileContent.fromPath(path).refine()
+    assert refined == expected(path)
+    assert FileContent.map_to_content_type(path) is expected
 
 
-def test_backing_bases_cannot_be_instantiated(tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match="FileBackedContent can't be instantiated"):
-        FileBackedContent(_still(tmp_path / "photo.png"))
-    with pytest.raises(TypeError, match="StrBackedContent can't be instantiated"):
-        StrBackedContent("x")
+@pytest.mark.parametrize(
+    "name, make, error",
+    [
+        ("a.txt", _not_image, "Unsupported file type: .txt"),
+        ("a.png", _not_image, "Error processing PNG"),
+    ],
+)
+def test_file_refine_errors(tmp_path: Path, name: str, make, error: str) -> None:
+    path = make(tmp_path / name)
+    with pytest.raises(ValueError, match=error):
+        FileContent.fromPath(path).refine()
+
+
+def test_map_to_content_type_needs_a_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="is not a file"):
+        FileContent.map_to_content_type(tmp_path / "missing.png")

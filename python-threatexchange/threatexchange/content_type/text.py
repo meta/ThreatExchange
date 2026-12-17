@@ -17,12 +17,8 @@ class TextContent(StrBackedContent):
     * Profile descriptions
     * OCR from photos, if the text itself is the dominating element
       (i.e. a screenshot of a block of text)
-
-    An instance holds any string.
     """
 
-    _value_name = "text"
-
-    @property
-    def text(self) -> str:
-        return self._value
+    @classmethod
+    def fromStr(cls, value: str) -> "TextContent":
+        return cls(value)
