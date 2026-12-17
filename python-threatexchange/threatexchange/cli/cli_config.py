@@ -29,7 +29,6 @@ from threatexchange.cli.demo_mode import (
 )
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
-from threatexchange.cli.storage.cli_interfaces import ICliSignalExchangeStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
 from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
 from threatexchange.cli.storage.file_collaboration_config_store import (
@@ -163,7 +162,7 @@ class CLISettings:
         )
 
     @property
-    def exchanges(self) -> ICliSignalExchangeStore:
+    def exchanges(self) -> iface.ISignalExchangeStore:
         return self._state.collab_config_store
 
     @property

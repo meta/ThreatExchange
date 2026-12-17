@@ -107,8 +107,8 @@ def test_demo_mode(
     assert "SAMPLE_SIGNALS" not in te_cli.cli_call("bank", "content")
 
 
-def test_delete_demo_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
-    """Its label banks only hold sample data, unlike other collabs' and global ones"""
+def test_delete_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
+    """Deleting a collab deletes its label banks, but not others' or global ones"""
     store = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
     store.collab_dir.mkdir()
     demo = make_demo_collab()
@@ -118,13 +118,10 @@ def test_delete_demo_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
     store.exchange_update(demo, create=True)
     # Creating beside the demo collab is allowed, the CLI leaves demo mode after
     store.exchange_update(other, create=True)
-    label_banks = [
-        name(c)
-        for c in (demo, other)
-        for name in (bank_names.confirmed_bank_name, bank_names.ignore_bank_name)
-    ]
-    for bank in [*label_banks, bank_names.ignore_bank_name(None)]:
-        store.bank_update(BankConfig(bank, 1.0), create=True)
+    for c in (demo, other):
+        for bank in (bank_names.confirmed_bank_name(c), bank_names.ignore_bank_name(c)):
+            store.bank_update(BankConfig(bank, 1.0), create=True)
+    store.bank_update(BankConfig(bank_names.ignore_bank_name(None), 1.0), create=True)
 
     store.exchange_delete(demo.name)
     assert sorted(store.get_banks()) == [
@@ -133,3 +130,5 @@ def test_delete_demo_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
         "OTHER-CONFIRMED",
         "OTHER-IGNORE",
     ]
+    store.exchange_delete(other.name)
+    assert list(store.get_banks()) == ["GLOBAL-IGNORE"]

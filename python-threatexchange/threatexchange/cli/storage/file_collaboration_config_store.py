@@ -14,8 +14,6 @@ import typing as t
 from dacite import WrongTypeError
 
 from threatexchange.cli import bank_names
-from threatexchange.cli.demo_mode import is_demo_collab
-from threatexchange.cli.storage.cli_interfaces import ICliSignalExchangeStore
 from threatexchange.cli.storage.dbm_utils import delete_dbm, iter_dbm_items
 from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
@@ -162,7 +160,7 @@ def _write_text_atomic(path: pathlib.Path, text: str) -> None:
 
 
 class FileCollaborationConfigStore(
-    ICliSignalExchangeStore,
+    iface.ISignalExchangeStore,
     iface.IBankStore,
 ):
     """
@@ -294,9 +292,8 @@ class FileCollaborationConfigStore(
         over rather than resuming on top of missing records. Then the
         records, the banks, and the config last.
 
-        The demo collaboration's label banks (see bank_names.py) are deleted
-        too, since they only hold sample data. Other collaborations' label
-        banks are the user's, so they're kept.
+        The banks are the exchange's own and its label banks (see
+        bank_names.py), so a new exchange with the same name starts clean.
         """
         cfg = self.exchange_get(name)
         if cfg is None:
@@ -304,9 +301,8 @@ class FileCollaborationConfigStore(
         self._status_path(name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(name))
         self._delete_bank(name)
-        if is_demo_collab(cfg):
-            self._delete_bank(bank_names.confirmed_bank_name(cfg))
-            self._delete_bank(bank_names.ignore_bank_name(cfg))
+        self._delete_bank(bank_names.confirmed_bank_name(cfg))
+        self._delete_bank(bank_names.ignore_bank_name(cfg))
         self.delete_collab(cfg)
 
     def exchange_apis_get_configs(
