@@ -284,7 +284,8 @@ class _UpdateCollabCommand(command_base.Command):
                 raise CommandError(str(e), 2)
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
-            settings.create_exchange(to_create)
+            settings.exchanges.exchange_update(to_create, create=True)
+            settings.exit_demo_mode()
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
 
@@ -337,7 +338,7 @@ class ConfigCollabDeleteCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         if settings.exchanges.exchange_get(self.collab_name) is None:
             raise CommandError("No such collab", 2)
-        settings.delete_exchange(self.collab_name)
+        settings.exchanges.exchange_delete(self.collab_name)
 
 
 class ConfigCollabCommand(command_base.CommandWithSubcommands):
@@ -627,9 +628,11 @@ class ConfigThreatExchangeAPICommand(command_base.Command):
             raise CommandError(
                 f"A collaboration already exists with the name {pg.name}", 2
             )
-        settings.create_exchange(
-            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id)
+        settings.exchanges.exchange_update(
+            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id),
+            create=True,
         )
+        settings.exit_demo_mode()
 
     def execute_config(self, settings: CLISettings) -> None:
         if self.api_token is not None:

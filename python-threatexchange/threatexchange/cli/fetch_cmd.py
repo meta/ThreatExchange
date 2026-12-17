@@ -124,7 +124,8 @@ class FetchCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         # Verify collab arguments
-        self.collabs = settings.get_collabs_or_enter_demo_mode()
+        settings.enter_demo_mode_if_unconfigured()
+        self.collabs = list(settings.exchanges.exchanges_get().values())
         if self.only_collab:
             self.collabs = [c for c in self.collabs if c.name == self.only_collab]
             if not self.collabs:
@@ -140,7 +141,7 @@ class FetchCommand(command_base.Command):
             self.stderr("Clearing fetched state, the next fetch will start over")
             for collab in self.collabs:
                 logging.info("Clearing %s - %s", collab.api, collab.name)
-                settings.collab_config_store.exchange_request_full_refetch(collab.name)
+                settings.exchanges.exchange_request_full_refetch(collab.name)
                 # TODO(stage 5): remove with the legacy fetched state
                 settings.fetched_state.get_for_collab(collab).clear(collab)
             return
@@ -297,7 +298,7 @@ class FetchCommand(command_base.Command):
                     "legacy checkpoint differs for %s, fetching everything",
                     collab.name,
                 )
-            settings.collab_config_store.exchange_request_full_refetch(collab.name)
+            settings.exchanges.exchange_request_full_refetch(collab.name)
             store.clear(collab)
             return None
         return checkpoint

@@ -13,7 +13,9 @@ import typing as t
 
 from dacite import WrongTypeError
 
+from threatexchange.cli import bank_names
 from threatexchange.cli.demo_mode import is_demo_collab
+from threatexchange.cli.storage.cli_interfaces import ICliSignalExchangeStore
 from threatexchange.cli.storage.dbm_utils import delete_dbm, iter_dbm_items
 from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
@@ -101,6 +103,9 @@ def _dump_record(record: _ExchangeDataRecord) -> bytes:
     # Record values are pickled, as HMA does, because not every API's record
     # class survives a JSON round trip (e.g. NCMEC's has int dict keys).
     # The wrapper is a plain dict, so its class can be renamed or moved.
+    # TODO: store these as JSON instead. That needs dataclass_json to round
+    # trip non-str dict keys (in general, or at worst by converting them to
+    # and from str), and a check that every API's record class round trips.
     return pickle.dumps(
         {
             "value": record.value,
@@ -157,7 +162,7 @@ def _write_text_atomic(path: pathlib.Path, text: str) -> None:
 
 
 class FileCollaborationConfigStore(
-    iface.ISignalExchangeStore,
+    ICliSignalExchangeStore,
     iface.IBankStore,
 ):
     """
@@ -259,12 +264,7 @@ class FileCollaborationConfigStore(
     def exchange_update(
         self, cfg: collab_config.CollaborationConfigBase, *, create: bool = False
     ) -> None:
-        """
-        Create or update an exchange. Creating it also creates its bank.
-
-        While the demo collaboration exists (see demo_mode.py), no other
-        exchange can be created: CLISettings.create_exchange deletes it first.
-        """
+        """Create or update an exchange. Creating it also creates its bank."""
         existing = self.exchanges_get()
         exists = cfg.name in existing
         if create and exists:
@@ -276,11 +276,6 @@ class FileCollaborationConfigStore(
             return
         if cfg.name in self._stored_bank_names():
             raise ValueError(f"A bank named {cfg.name!r} already exists")
-        if any(is_demo_collab(c) for c in existing.values()):
-            raise ValueError(
-                "Can't create a collaboration while in demo mode: "
-                "delete the demo collaboration first"
-            )
         # Leftovers of an exchange whose config was deleted some other way
         self._status_path(cfg.name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(cfg.name))
@@ -297,7 +292,11 @@ class FileCollaborationConfigStore(
         deleted in the reverse order it's made: the fetch status (with the
         checkpoint) first, so if this is interrupted, the next fetch starts
         over rather than resuming on top of missing records. Then the
-        records, the bank, and the config last.
+        records, the banks, and the config last.
+
+        The demo collaboration's label banks (see bank_names.py) are deleted
+        too, since they only hold sample data. Other collaborations' label
+        banks are the user's, so they're kept.
         """
         cfg = self.exchange_get(name)
         if cfg is None:
@@ -305,6 +304,9 @@ class FileCollaborationConfigStore(
         self._status_path(name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(name))
         self._delete_bank(name)
+        if is_demo_collab(cfg):
+            self._delete_bank(bank_names.confirmed_bank_name(cfg))
+            self._delete_bank(bank_names.ignore_bank_name(cfg))
         self.delete_collab(cfg)
 
     def exchange_apis_get_configs(
@@ -389,8 +391,6 @@ class FileCollaborationConfigStore(
         Unlike deleting the exchange, the stored records are kept until that
         fetch is up to date: then any it didn't see are deleted, as if the
         API deleted them. Records it sees keep their local state.
-
-        Not part of the ISignalExchangeStore interface.
         """
         status = self._read_status(name)
         status.checkpoint = None

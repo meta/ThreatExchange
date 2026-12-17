@@ -4,6 +4,7 @@ import pathlib
 
 import pytest
 
+from threatexchange.cli import bank_names
 from threatexchange.cli.demo_mode import make_demo_collab
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
@@ -17,6 +18,7 @@ from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.storage.interfaces import BankConfig
 
 
 class SampleDataE2ETest(ThreatExchangeCLIE2eTest):
@@ -105,15 +107,29 @@ def test_demo_mode(
     assert "SAMPLE_SIGNALS" not in te_cli.cli_call("bank", "content")
 
 
-def test_demo_collab_blocks_creating_others(tmp_path: pathlib.Path) -> None:
-    """Exchanges can't be made beside the demo one, it has to be deleted first"""
+def test_delete_demo_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
+    """Its label banks only hold sample data, unlike other collabs' and global ones"""
     store = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
     store.collab_dir.mkdir()
-    store.exchange_update(make_demo_collab(), create=True)
+    demo = make_demo_collab()
     other = CollaborationConfigBase(
         "OTHER", StaticSampleSignalExchangeAPI.get_name(), True
     )
-    with pytest.raises(ValueError, match="demo mode"):
-        store.exchange_update(other, create=True)
-    store.exchange_delete(make_demo_collab().name)
+    store.exchange_update(demo, create=True)
+    # Creating beside the demo collab is allowed, the CLI leaves demo mode after
     store.exchange_update(other, create=True)
+    label_banks = [
+        name(c)
+        for c in (demo, other)
+        for name in (bank_names.confirmed_bank_name, bank_names.ignore_bank_name)
+    ]
+    for bank in [*label_banks, bank_names.ignore_bank_name(None)]:
+        store.bank_update(BankConfig(bank, 1.0), create=True)
+
+    store.exchange_delete(demo.name)
+    assert sorted(store.get_banks()) == [
+        "GLOBAL-IGNORE",
+        "OTHER",
+        "OTHER-CONFIRMED",
+        "OTHER-IGNORE",
+    ]

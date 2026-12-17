@@ -41,7 +41,8 @@ class DatasetSubcommandsImpl:
         return set(signal_types)
 
     def get_collabs(self, settings: CLISettings) -> t.List[CollaborationConfigBase]:
-        collabs = [c for c in settings.get_collabs_or_enter_demo_mode() if c.enabled]
+        settings.enter_demo_mode_if_unconfigured()
+        collabs = [c for c in settings.exchanges.exchanges_get().values() if c.enabled]
         if self.only_collabs:
             collabs = [c for c in collabs if c.name in self.only_collabs]
         return collabs

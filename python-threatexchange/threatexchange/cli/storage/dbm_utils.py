@@ -9,7 +9,7 @@ import pathlib
 import typing as t
 
 # The files a dbm at some path may be made of, by backend
-_DBM_FILE_SUFFIXES = ("", ".db", ".dir", ".dat", ".bak", "-wal", "-shm")
+_DBM_FILE_SUFFIXES = ("", ".db", ".dir", ".pag", ".dat", ".bak", "-wal", "-shm")
 
 
 def delete_dbm(path: pathlib.Path) -> None:

@@ -9,12 +9,10 @@ a file (likely ~/.threatexchange)
 """
 
 from dataclasses import dataclass, field
-import logging
 import sys
 import typing as t
 import pathlib
 
-from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
@@ -24,7 +22,6 @@ from threatexchange.content_type import content_base
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.classifier.classifier import Classifier
-from threatexchange.cli import bank_names
 from threatexchange.cli.demo_mode import (
     DEMO_COLLAB_NAME,
     is_demo_collab,
@@ -32,6 +29,7 @@ from threatexchange.cli.demo_mode import (
 )
 from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.cli_interfaces import ICliSignalExchangeStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
 from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
 from threatexchange.cli.storage.file_collaboration_config_store import (
@@ -151,7 +149,7 @@ class CLISettings:
         self.fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,
-            self.get_collabs_or_enter_demo_mode,
+            lambda: list(self.exchanges.exchanges_get().values()),
         )
         self.apis = _SignalExchangeAccessor(self)
         self.core_iface_configs = CoreIfaceConfigs(
@@ -165,12 +163,7 @@ class CLISettings:
         )
 
     @property
-    def collab_config_store(self) -> FileCollaborationConfigStore:
-        """The store behind exchanges and banks, for what their interfaces lack"""
-        return self._state.collab_config_store
-
-    @property
-    def exchanges(self) -> iface.ISignalExchangeStore:
+    def exchanges(self) -> ICliSignalExchangeStore:
         return self._state.collab_config_store
 
     @property
@@ -224,28 +217,36 @@ class CLISettings:
             not is_demo_collab(c) for c in self.exchanges.exchanges_get().values()
         )
 
-    def get_collabs_or_enter_demo_mode(
-        self,
-    ) -> t.List[collab_config.CollaborationConfigBase]:
+    def enter_demo_mode_if_unconfigured(self) -> None:
         """
-        All collaborations, for commands that need some.
-
-        If there are none, enters demo mode by creating the demo collaboration.
+        For commands that need a collaboration: if there are none, enter
+        demo mode by creating the demo one. Either way, if in demo mode, say so.
         """
-        collabs = list(self.exchanges.exchanges_get().values())
-        if not collabs:
-            demo = make_demo_collab()
-            self.exchanges.exchange_update(demo, create=True)
+        if not self.exchanges.exchanges_get():
+            self.exchanges.exchange_update(make_demo_collab(), create=True)
             self._print_demo_message(
                 "You haven't configured a collaboration, so entering demo mode, "
                 f"with sample data in the {DEMO_COLLAB_NAME} collaboration"
             )
-            return [demo]
-        if any(is_demo_collab(c) for c in collabs):
+        elif self.in_demo_mode():
             self._print_demo_message(
                 f"In demo mode, using sample data from {DEMO_COLLAB_NAME}"
             )
-        return collabs
+
+    def exit_demo_mode(self) -> None:
+        """
+        If in demo mode, leave it, by deleting the demo collaboration.
+
+        Call this after creating a collaboration.
+        """
+        if not self.in_demo_mode():
+            return
+        print(
+            f"Leaving demo mode: deleting {DEMO_COLLAB_NAME} "
+            "and everything fetched and labeled for it",
+            file=sys.stderr,
+        )
+        self.exchanges.exchange_delete(DEMO_COLLAB_NAME)
 
     def _print_demo_message(self, msg: str) -> None:
         if self._demo_message_printed:
@@ -256,38 +257,3 @@ class CLISettings:
             "`threatexchange config collab edit` to leave it.",
             file=sys.stderr,
         )
-
-    def create_exchange(self, cfg: collab_config.CollaborationConfigBase) -> None:
-        """Create a collaboration, leaving demo mode first if needed."""
-        if self.in_demo_mode():
-            print(
-                f"Leaving demo mode: deleting {DEMO_COLLAB_NAME} "
-                "and everything fetched and labeled for it",
-                file=sys.stderr,
-            )
-            self.delete_exchange(DEMO_COLLAB_NAME)
-        self.exchanges.exchange_update(cfg, create=True)
-
-    def delete_exchange(self, name: str) -> None:
-        """
-        Delete a collaboration and everything fetched for it.
-
-        For the demo collaboration, its label banks go too, since they only
-        hold sample data.
-        """
-        cfg = self.exchanges.exchange_get(name)
-        if cfg is None:
-            return
-        if is_demo_collab(cfg):
-            for bank in (
-                bank_names.confirmed_bank_name(cfg),
-                bank_names.ignore_bank_name(cfg),
-            ):
-                if self.banks.get_bank(bank) is not None:
-                    self.banks.bank_delete(bank)
-        # TODO(stage 5): remove with the legacy fetched state
-        legacy_store = self.fetched_state.get_for_collab(cfg)
-        if legacy_store.exists(cfg):
-            logging.info("Clearing legacy fetched state for %s", name)
-            legacy_store.clear(cfg)
-        self.exchanges.exchange_delete(name)
