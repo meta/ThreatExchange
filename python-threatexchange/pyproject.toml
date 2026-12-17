@@ -65,11 +65,15 @@ pattern = "^(?P<version>\\d+\\.\\d+\\.\\d+)$"
 [tool.hatch.build.targets.wheel]
 packages = ["threatexchange"]
 include = ["threatexchange/py.typed"]
-exclude = ["tests*"]
+# The marker tells `tx --version` it runs from a source checkout, so it must
+# not ship. setuptools left it out (not package_data); hatchling packs
+# everything under threatexchange/ unless told otherwise.
+exclude = ["tests*", "threatexchange/cli/.local_install_detection.txt"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [
     "tests*",
+    "threatexchange/cli/.local_install_detection.txt",
 ]
 
 [tool.hatch.metadata]
