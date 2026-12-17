@@ -29,6 +29,13 @@ class CliSimpleState(helpers.SimpleFetchedStateStore):
         super().__init__(api_cls)
         self.dir = fetched_state_dir
 
+    def get_fetched(
+        self, collab: CollaborationConfigBase
+    ) -> t.Optional[FetchDeltaTyped]:
+        """All stored records for a collab, with its checkpoint, if any"""
+        state = self._get_state(collab)
+        return None if state.empty else state.delta
+
     def collab_file(self, collab_name: str) -> pathlib.Path:
         """The file location for collaboration state"""
         return self.dir / f"{collab_name}.state.pickle"

@@ -16,9 +16,9 @@ from threatexchange.exchanges.signal_exchange_api import (
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
     FetchDeltaTyped,
-    FetchedStateStoreBase,
 )
 from threatexchange.cli import command_base
+from threatexchange.cli.storage.simple_fetched_state import CliSimpleState
 
 
 class FetchCommand(command_base.Command):
@@ -276,7 +276,7 @@ class FetchCommand(command_base.Command):
     def _verify_store_and_checkpoint(
         self,
         settings: CLISettings,
-        store: FetchedStateStoreBase,
+        store: CliSimpleState,
         collab: CollaborationConfigBase,
     ) -> t.Optional[FetchCheckpointBase]:
         """
@@ -286,6 +286,8 @@ class FetchCommand(command_base.Command):
         exchange_request_full_refetch), but clears the legacy fetched state.
         """
         checkpoint = settings.exchanges.exchange_get_fetch_checkpoint(collab.name)
+        if checkpoint is None:
+            checkpoint = self._copy_legacy_fetched_state(settings, store, collab)
         if checkpoint is not None and checkpoint.is_stale():
             logging.info("checkpoint stale for %s, fetching everything", collab.name)
             checkpoint = None
@@ -302,6 +304,51 @@ class FetchCommand(command_base.Command):
             store.clear(collab)
             return None
         return checkpoint
+
+    def _copy_legacy_fetched_state(
+        self,
+        settings: CLISettings,
+        store: CliSimpleState,
+        collab: CollaborationConfigBase,
+    ) -> t.Optional[FetchCheckpointBase]:
+        """
+        One time, on upgrading: copy the legacy fetched state into the
+        exchange store, so the fetch resumes instead of starting over, and
+        matching doesn't lose records while it catches up.
+
+        Only done if the exchange store has never completed a fetch for this
+        collab. The records and checkpoint are committed together, with the
+        checkpoint written last, so if this is interrupted, the next fetch
+        tries again, merging into the records already copied.
+
+        Returns the copied checkpoint, or None if nothing was copied.
+
+        TODO(stage 5): remove with the legacy fetched state
+        """
+        if (
+            settings.exchanges.exchange_get_fetch_status(
+                collab.name
+            ).last_fetch_complete_ts
+            is not None
+        ):
+            return None
+        legacy = store.get_fetched(collab)
+        if legacy is None or legacy.checkpoint is None:
+            return None
+        if legacy.checkpoint.is_stale():
+            return None
+        self._stderr_for(
+            collab,
+            f"Copying {len(legacy.updates)} previously fetched records "
+            "to the new storage (one time)...",
+        )
+        settings.exchanges.exchange_commit_fetch(
+            collab, None, dict(legacy.updates), legacy.checkpoint
+        )
+        return settings.exchanges.exchange_get_fetch_checkpoint(collab.name)
+
+    def _stderr_for(self, collab: CollaborationConfigBase, msg: str) -> None:
+        self.stderr(f"[{collab.api}] {collab.name} - {msg}")
 
     def _fetch_progress(self, batch_size: int, checkpoint: FetchCheckpointBase) -> None:
         self.progress_fetched_count += batch_size
