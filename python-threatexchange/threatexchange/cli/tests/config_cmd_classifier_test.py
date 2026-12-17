@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
+from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.cli.cli_config import CliState
 from threatexchange.cli.main import _get_settings
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
@@ -137,3 +139,55 @@ def test_invalid_saved_ratio_is_not_overwritten(
     te_cli.assert_cli_usage_error((*_EDIT, _NAME, "--enable"), "Invalid enabled ratio")
     assert classifier_config.read_text() == original
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
+
+
+_BUILT_IN = {DummyTextClassifier, OpenAIModerationClassifier}
+
+
+def test_built_in_classifiers_registered_and_off(tmp_path: Path) -> None:
+    settings, _ = _get_settings(
+        CliState([], tmp_path).get_persistent_config(), tmp_path
+    )
+    configs = settings.classifiers.get_classifier_type_configs()
+    assert {c.classifier_type for c in configs.values()} == _BUILT_IN
+    assert all(c.enabled_ratio == 0.0 for c in configs.values())
+    assert settings.classifiers.get_enabled_classifier_types(seed=0) == {}
+
+
+def _list_rows(te_cli: ThreatExchangeCLIE2eHelper, *args: str) -> dict[str, list[str]]:
+    lines = te_cli.cli_call("config", "classifier", *args).strip().splitlines()
+    assert lines[0].split() == ["NAME", "ENABLED_RATIO", "CONTENT_TYPES", "SOURCE"]
+    return {line.split()[0]: line.split()[1:] for line in lines[1:]}
+
+
+def test_list_shows_defaults_overrides_and_sources(
+    te_cli: ThreatExchangeCLIE2eHelper, registered_classifier: bytes
+) -> None:
+    dummy = DummyTextClassifier.get_name()
+    openai = OpenAIModerationClassifier.get_name()
+    expected = {
+        dummy: ["0.0", "(default)", "text", "built-in"],
+        openai: ["0.0", "(default)", "text,photo", "built-in"],
+        _NAME: ["0.0", "(default)", "text", _EXTENSION],
+    }
+    assert _list_rows(te_cli, "list") == expected
+    # With no subcommand, `config classifier` lists too.
+    assert _list_rows(te_cli) == expected
+
+    te_cli.cli_call(*_EDIT, dummy, "--enable")
+    te_cli.cli_call(*_EDIT, _NAME, "--disable")
+    expected[dummy][:2] = ["1.0", "(configured)"]
+    expected[_NAME][:2] = ["0.0", "(configured)"]
+    assert _list_rows(te_cli, "list") == expected
+
+
+def test_list_reports_invalid_saved_ratio(
+    te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path
+) -> None:
+    name = DummyTextClassifier.get_name()
+    (tmp_path / "core_iface_configs.json").write_text(
+        json.dumps({"classifiers": {name: 2}})
+    )
+    te_cli.assert_cli_usage_error(
+        ("config", "classifier", "list"), "Invalid enabled ratio"
+    )
