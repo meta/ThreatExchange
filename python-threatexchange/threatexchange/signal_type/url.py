@@ -5,6 +5,7 @@
 Wrapper around the URL signal type.
 """
 
+from dataclasses import dataclass
 import random
 import typing as t
 
@@ -16,6 +17,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 )
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class URLSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
@@ -25,7 +27,31 @@ class URLSignal(
     Wrapper around URL links, such as https://github.com/
     """
 
-    INDICATOR_TYPE = {"URI", "RAW_URI"}
+    INDICATOR_TYPE: t.ClassVar[t.Set[str]] = {"URI", "RAW_URI"}
+
+    url: str
+
+    def __post_init__(self) -> None:
+        if not self.url:
+            raise ValueError("URL must not be empty")
+        if self.url != self.url.strip():
+            raise ValueError("URL must not have leading or trailing whitespace")
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Strip surrounding whitespace and require a non-empty result.
+
+        No other normalization: matching compares the stored text exactly.
+        """
+        return cls(signal_str.strip())
+
+    def __str__(self) -> str:
+        return self.url
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
