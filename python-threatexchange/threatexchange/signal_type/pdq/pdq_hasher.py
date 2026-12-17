@@ -1,11 +1,14 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import io
+import os
 import pdqhash
 import pathlib
 import numpy as np
 from PIL import Image
 import typing as t
+
+CPP_DOWNSAMPLE_ENV_VARIABLE = "TX_PDQ_CPP_DOWNSAMPLE"
 
 PDQOutput = t.Tuple[
     str, int
@@ -31,10 +34,18 @@ def pdq_from_bytes(file_bytes: bytes) -> PDQOutput:
     return _pdq_from_numpy_array(np_array)
 
 
+def _cpp_downsample_enabled() -> bool:
+    """
+    Whether to squash images over 512px to 512x512 before hashing, like the
+    C++ reference (pdq/cpp/io/pdqio.cpp). Off by default because it changes
+    the hashes of those images.
+    TODO(#2121): replace the environment variable with the versioning check
+    """
+    return os.environ.get(CPP_DOWNSAMPLE_ENV_VARIABLE) == "1"
+
+
 def _pdq_from_numpy_array(array: np.ndarray) -> PDQOutput:
-    # resample squashes images over 512px to 512x512 the way the C++
-    # reference (pdq/cpp/io/pdqio.cpp) does, so hashes agree with it
-    hash_vector, quality = pdqhash.compute(array, resample=True)
+    hash_vector, quality = pdqhash.compute(array, resample=_cpp_downsample_enabled())
 
     bin_str = "".join([str(x) for x in hash_vector])
 
