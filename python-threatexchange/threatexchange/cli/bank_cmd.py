@@ -1,5 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import argparse
+from dataclasses import replace
 import typing as t
 
 from threatexchange.cli import command_base
@@ -24,6 +26,61 @@ class BankListCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         for name in sorted(settings.banks.get_banks()):
             print(name.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))
+
+
+class BankEditCommand(command_base.Command):
+    """
+    Edit the matching enabled ratio of a bank.
+
+    The ratio is the share of the bank's content that matching should
+    report, seeded by the content being matched, and --disable stops the
+    bank matching at all. Note that tx match doesn't apply it yet.
+    For an exchange's bank, this doesn't change whether it's fetched.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "edit"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
+        ap.add_argument("name", metavar="NAME", help="bank name, from bank list")
+        ratio = ap.add_mutually_exclusive_group(required=True)
+        ratio.add_argument(
+            "--enabled-ratio",
+            type=float,
+            metavar="RATIO",
+            help="0.0 for off, 1.0 for on, or an intermediate ratio for seeded matching",
+        )
+        ratio.add_argument(
+            "--enable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=1.0,
+            help="set the enabled ratio to 1.0",
+        )
+        ratio.add_argument(
+            "--disable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=0.0,
+            help="set the enabled ratio to 0.0",
+        )
+
+    def __init__(self, name: str, enabled_ratio: float) -> None:
+        self.name = name
+        self.enabled_ratio = enabled_ratio
+
+    def execute(self, settings: CLISettings) -> None:
+        bank = settings.banks.get_bank(self.name)
+        if bank is None:
+            raise CommandError.user(f"No such bank {self.name!r}")
+        try:
+            settings.banks.bank_update(
+                replace(bank, matching_enabled_ratio=self.enabled_ratio)
+            )
+        except ValueError as exc:
+            raise CommandError.user(str(exc)) from exc
 
 
 class BankContentCommand(command_base.Command):
@@ -95,6 +152,6 @@ def _iter_content(
 
 
 class BankCommand(command_base.CommandWithSubcommands):
-    """Inspect local banks."""
+    """Inspect and configure local banks."""
 
-    _SUBCOMMANDS = [BankListCommand, BankContentCommand]
+    _SUBCOMMANDS = [BankListCommand, BankEditCommand, BankContentCommand]

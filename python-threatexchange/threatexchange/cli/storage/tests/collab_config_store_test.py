@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import dbm
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -62,9 +63,69 @@ def test_bank_create_and_update(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError, match="does not exist"):
         state.bank_update(BankConfig("MISSING", 1.0))
-    state.bank_update(BankConfig("C-CONFIRMED", 0.5))  # No-op, but allowed
     with pytest.raises(NotImplementedError):
         state.bank_update(BankConfig("NEW", 1.0), rename_from="C-CONFIRMED")
+
+
+def test_bank_ratio(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.bank_update(BankConfig("A", 0.25), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    state.bank_update(BankConfig("C", 0.0))
+
+    expected = {"A": BankConfig("A", 0.25), "C": BankConfig("C", 0.0)}
+    assert state.get_banks() == expected
+    assert _store_reopen(tmp_path).get_banks() == expected
+    assert not expected["C"].enabled
+    (a_cfg,) = state.bank_content_get([a])
+    assert a_cfg.bank == BankConfig("A", 0.25)
+
+    state.bank_update(BankConfig("A", 1))
+    assert state.get_bank("A") == BankConfig("A", 1.0)
+    for bad in (-0.1, 1.5, float("nan"), True):
+        with pytest.raises(ValueError, match="between 0.0 and 1.0"):
+            state.bank_update(BankConfig("A", bad))
+        with pytest.raises(ValueError, match="between 0.0 and 1.0"):
+            state.bank_update(BankConfig("NEW", bad), create=True)
+    assert set(state.get_banks()) == {"A", "C"}
+
+    # A new bank or exchange with an old name doesn't keep its ratio
+    state.bank_delete("A")
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    state.exchange_delete("C")
+    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    assert state.get_banks() == {"A": BankConfig("A", 1.0), "C": BankConfig("C", 1.0)}
+
+
+def test_bank_ratio_of_exchange_bank_not_stored_yet(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    # As if creating the exchange was interrupted before its bank was stored
+    state.update_collab(CollaborationConfigBase("C", api, True))
+    assert state.get_banks() == {"C": BankConfig("C", 1.0)}
+
+    state.bank_update(BankConfig("C", 0.5))
+    assert state.get_banks() == {"C": BankConfig("C", 0.5)}
+
+
+def test_bank_configs_stored_before_ratios(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    # Before ratios, each bank stored only the first id it could hold
+    with dbm.open(str(state.bank_content_db_path), "w") as db:
+        db["_banks"] = json.dumps({"A": a, "OLD": a + 1})
+
+    assert state.get_banks() == {
+        "A": BankConfig("A", 1.0),
+        "OLD": BankConfig("OLD", 1.0),
+    }
+    assert [c.id for c in state.bank_content_get([a])] == [a]
+    state.bank_update(BankConfig("A", 0.5))
+    assert state.get_bank("A") == BankConfig("A", 0.5)
+    assert [c.id for c in state.bank_content_get([a])] == [a]
 
 
 def test_bank_content_lifecycle(tmp_path: Path) -> None:

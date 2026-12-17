@@ -48,6 +48,16 @@ class _StoredBankContent:
 
 
 @dataclass
+class _StoredBank:
+    """One bank's config, stored by name under the _banks key."""
+
+    # The first content id the bank could hold. Content with a lower id is
+    # left over from an earlier bank with the same name.
+    first_id: int
+    matching_enabled_ratio: float = 1.0
+
+
+@dataclass
 class _ExchangeStatus:
     """The fetch status of one exchange, stored as JSON."""
 
@@ -611,9 +621,9 @@ class FileCollaborationConfigStore(
     #
     # All banks and their content live in one dbm, keyed by content id,
     # with the next content id and the bank names under reserved keys.
-    # Each bank name maps to the first id it could hold, so content left
-    # from an earlier bank with the same name is never mistaken for its own.
-    # Bank configs aren't stored: every bank has matching_enabled_ratio=1.0.
+    # Each bank name maps to its _StoredBank: the first id it could hold, so
+    # content left from an earlier bank with the same name is never mistaken
+    # for its own, and its matching_enabled_ratio.
     #
     # Each exchange has a bank of the same name, whose content is made by
     # fetching: it can be disabled, but not added, removed or deleted
@@ -624,8 +634,20 @@ class FileCollaborationConfigStore(
         return dbm.open(str(self.bank_content_db_path), "c")
 
     @staticmethod
-    def _db_banks(db: t.Any) -> t.Dict[str, int]:
-        return json.loads(db.get(_BANKS_KEY, b"{}"))
+    def _db_banks(db: t.Any) -> t.Dict[str, _StoredBank]:
+        ret = {}
+        for name, val in json.loads(db.get(_BANKS_KEY, b"{}")).items():
+            # Before ratios were stored, each bank stored only its first id
+            if isinstance(val, int):
+                ret[name] = _StoredBank(first_id=val)
+            else:
+                # Not dacite: this runs for every content lookup
+                ret[name] = _StoredBank(**val)
+        return ret
+
+    @staticmethod
+    def _db_write_banks(db: t.Any, banks: t.Dict[str, _StoredBank]) -> None:
+        db[_BANKS_KEY] = json.dumps({n: asdict(b) for n, b in banks.items()})
 
     @classmethod
     def _db_get_content(
@@ -636,7 +658,8 @@ class FileCollaborationConfigStore(
         if raw is None:
             return None
         stored = dataclass_json.dataclass_loads(raw.decode(), _StoredBankContent)
-        if content_id < cls._db_banks(db).get(stored.bank, content_id + 1):
+        bank = cls._db_banks(db).get(stored.bank)
+        if bank is None or content_id < bank.first_id:
             return None
         return stored
 
@@ -648,12 +671,13 @@ class FileCollaborationConfigStore(
         return content_id
 
     @classmethod
-    def _db_ensure_bank(cls, db: t.Any, name: str) -> None:
-        """Create a bank if it's missing."""
+    def _db_ensure_bank(cls, db: t.Any, name: str) -> t.Dict[str, _StoredBank]:
+        """Create a bank if it's missing, and return all banks."""
         banks = cls._db_banks(db)
         if name not in banks:
-            banks[name] = int(db.get(_NEXT_ID_KEY, b"1"))
-            db[_BANKS_KEY] = json.dumps(banks)
+            banks[name] = _StoredBank(first_id=int(db.get(_NEXT_ID_KEY, b"1")))
+            cls._db_write_banks(db, banks)
+        return banks
 
     @classmethod
     def _db_remove_content(cls, db: t.Any, bank_name: str, content_id: int) -> int:
@@ -675,9 +699,19 @@ class FileCollaborationConfigStore(
             )
 
     def get_banks(self) -> t.Mapping[str, iface.BankConfig]:
+        with self._open_bank_db() as db:
+            stored = self._db_banks(db)
         # Exchange banks are listed even before their first fetch creates them
-        names = dict.fromkeys([*self.exchanges_get(), *self._stored_bank_names()])
-        return {n: iface.BankConfig(name=n, matching_enabled_ratio=1.0) for n in names}
+        names = dict.fromkeys([*self.exchanges_get(), *stored])
+        return {
+            n: iface.BankConfig(
+                name=n,
+                matching_enabled_ratio=(
+                    stored[n].matching_enabled_ratio if n in stored else 1.0
+                ),
+            )
+            for n in names
+        }
 
     def bank_update(
         self,
@@ -686,9 +720,14 @@ class FileCollaborationConfigStore(
         create: bool = False,
         rename_from: t.Optional[str] = None,
     ) -> None:
-        """Create a bank. Updates are no-ops, since bank configs aren't stored."""
+        """Create a bank, or update its matching_enabled_ratio."""
         if rename_from is not None:
             raise NotImplementedError("CLI banks can't be renamed")
+        ratio = bank.matching_enabled_ratio
+        if isinstance(ratio, bool) or not 0.0 <= ratio <= 1.0:
+            raise ValueError(
+                f"matching_enabled_ratio must be between 0.0 and 1.0, got {ratio!r}"
+            )
         collab_names = self.exchanges_get()
         with self._open_bank_db() as db:
             banks = self._db_banks(db)
@@ -697,8 +736,10 @@ class FileCollaborationConfigStore(
                 raise ValueError(f"Bank {bank.name!r} already exists")
             if not create and not exists:
                 raise ValueError(f"Bank {bank.name!r} does not exist")
-            if create:
-                self._db_ensure_bank(db, bank.name)
+            # An exchange's bank may not be stored yet (see exchange_update)
+            banks = self._db_ensure_bank(db, bank.name)
+            banks[bank.name].matching_enabled_ratio = float(ratio)
+            self._db_write_banks(db, banks)
 
     def bank_delete(self, name: str) -> None:
         """
@@ -714,7 +755,7 @@ class FileCollaborationConfigStore(
         with self._open_bank_db() as db:
             banks = self._db_banks(db)
             if banks.pop(name, None) is not None:
-                db[_BANKS_KEY] = json.dumps(banks)
+                self._db_write_banks(db, banks)
             # Collect first: deleting keys while iterating is unsafe in some dbms
             to_delete = [
                 k
@@ -733,17 +774,19 @@ class FileCollaborationConfigStore(
     ) -> t.Sequence[iface.BankContentConfig]:
         ret = []
         with self._open_bank_db() as db:
+            banks = self._db_banks(db)
             for content_id in id:
                 stored = self._db_get_content(db, content_id)
                 if stored is None:
                     continue
+                ratio = banks[stored.bank].matching_enabled_ratio
                 ret.append(
                     iface.BankContentConfig(
                         id=content_id,
                         disable_until_ts=stored.disable_until_ts,
                         collab_metadata=stored.collab_metadata,
                         original_media_uri=stored.original_media_uri,
-                        bank=iface.BankConfig(stored.bank, matching_enabled_ratio=1.0),
+                        bank=iface.BankConfig(stored.bank, ratio),
                     )
                 )
         return ret
