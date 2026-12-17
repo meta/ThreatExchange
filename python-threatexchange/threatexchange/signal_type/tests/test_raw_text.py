@@ -9,6 +9,8 @@ from threatexchange.signal_type.tests.signal_type_test_helper import (
 )
 import typing as t
 
+import pytest
+
 
 class TestRawTextSignal(SignalTypeAutoTest):
     TYPE = RawTextSignal
@@ -18,6 +20,8 @@ class TestRawTextSignal(SignalTypeAutoTest):
             ("a", "a"),  # Normal case
             ("a ", "a"),  # Whitespace is trimmed
             ("", ValueError),
+            (" \t\n", ValueError),  # Only whitespace
+            ("  Mixed Case,  inner  spaces ", "Mixed Case,  inner  spaces"),
         ]
 
     def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
@@ -46,3 +50,9 @@ class TestRawTextSignal(SignalTypeAutoTest):
         assert vars(idx) == {"normalized_state": [("helloworld", 1)]}
         matches: t.List[IndexMatch[int]] = idx.query("hello world")
         assert [m.metadata for m in matches] == [1]
+
+
+@pytest.mark.parametrize("text", ["", " ", " a", "a\n"])
+def test_constructor_requires_stripped_nonempty(text: str) -> None:
+    with pytest.raises(ValueError):
+        RawTextSignal(text)

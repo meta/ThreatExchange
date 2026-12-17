@@ -51,6 +51,7 @@ class RawTextDistance(index.SignalSimilarityInfo):
         return f"{(self.match_fraction) * 100:.0f}%"
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class RawTextSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
@@ -64,8 +65,34 @@ class RawTextSignal(
     at detecting similar content.
     """
 
-    INDICATOR_TYPE = "TEXT_STRING"
-    DEFAULT_PCT_DIFF_THRESHOLD = 5.0
+    INDICATOR_TYPE: t.ClassVar[str] = "TEXT_STRING"
+    DEFAULT_PCT_DIFF_THRESHOLD: t.ClassVar[float] = 5.0
+
+    text: str
+
+    def __post_init__(self) -> None:
+        if not self.text:
+            raise ValueError("text must not be empty")
+        if self.text != self.text.strip():
+            raise ValueError("text must not have leading or trailing whitespace")
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Strip surrounding whitespace and require a non-empty result.
+
+        Case and inner spacing are kept: matching applies
+        common.normalize_string() to both sides, so the original text stays
+        readable in banks and match output.
+        """
+        return cls(signal_str.strip())
+
+    def __str__(self) -> str:
+        return self.text
+
+    @classmethod
+    def validate_signal_str(cls, signal_str: str) -> str:
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:

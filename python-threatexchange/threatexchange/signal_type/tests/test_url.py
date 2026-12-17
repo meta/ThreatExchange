@@ -2,6 +2,8 @@
 
 import typing as t
 
+import pytest
+
 from threatexchange.signal_type.tests.signal_type_test_helper import (
     SignalTypeAutoTest,
     THashValidateCase,
@@ -20,6 +22,7 @@ class TestURLSignal(SignalTypeAutoTest):
             URL,
             (f" {URL}\n", URL),
             ("", ValueError),
+            (" \t\n", ValueError),  # Only whitespace
         ]
 
     def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
@@ -28,3 +31,9 @@ class TestURLSignal(SignalTypeAutoTest):
             (URL, URL + "/issues", False),
             (URL, "http://github.com/facebook/ThreatExchange", False),
         ]
+
+
+@pytest.mark.parametrize("url", ["", " ", f" {URL}", f"{URL}\n"])
+def test_constructor_requires_stripped_nonempty(url: str) -> None:
+    with pytest.raises(ValueError):
+        URLSignal(url)

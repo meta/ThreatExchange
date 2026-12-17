@@ -3,6 +3,8 @@
 import pathlib
 import typing as t
 
+import pytest
+
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.tests.signal_type_test_helper import (
     SignalTypeAutoTest,
@@ -25,6 +27,9 @@ class TestVideoSHA256Signal(SignalTypeAutoTest):
             ("a" * 63, ValueError),
             ("a" * 65, ValueError),
             ("g" * 64, ValueError),
+            ("0 0" + "aa" * 31, ValueError),  # Whitespace inside a byte
+            ("aa" * 31, ValueError),
+            ("aa" * 33, ValueError),
         ]
 
     def get_compare_hash_cases(self) -> t.Iterable[THashCompareCase]:
@@ -38,3 +43,10 @@ class TestVideoSHA256Signal(SignalTypeAutoTest):
                 "b5b0799616df52d475a3968dc7e54f1d0724c912244ffa6175bc786375dd7298",
             )
         ]
+
+
+def test_constructor_requires_32_bytes() -> None:
+    assert str(VideoSHA256Signal(bytes(32))) == "00" * 32
+    for size in (0, 16, 31, 33):
+        with pytest.raises(ValueError):
+            VideoSHA256Signal(bytes(size))

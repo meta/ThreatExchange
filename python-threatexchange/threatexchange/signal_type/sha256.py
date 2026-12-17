@@ -5,9 +5,9 @@
 Wrapper around the SHA256 signal types.
 """
 
+from dataclasses import dataclass
 import hashlib
 import pathlib
-import re
 import typing as t
 import random
 
@@ -19,6 +19,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 from threatexchange.signal_type import signal_base
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class VideoSHA256Signal(
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
@@ -33,7 +34,28 @@ class VideoSHA256Signal(
     Two videos with the same SHA256 hash are very likely the same video pixel for pixel.
     """
 
-    INDICATOR_TYPE = {"HASH_VIDEO_SHA256": None, "HASH_SHA256": "media_type_video"}
+    INDICATOR_TYPE: t.ClassVar[t.Dict[str, t.Optional[str]]] = {
+        "HASH_VIDEO_SHA256": None,
+        "HASH_SHA256": "media_type_video",
+    }
+
+    as_bytes: bytes
+
+    def __post_init__(self) -> None:
+        if len(self.as_bytes) != hashlib.sha256().digest_size:
+            raise ValueError("SHA256 hash must be 32 bytes")
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Decode hex text with ``bytes.fromhex`` and require exactly 32 bytes.
+
+        Uppercase digits and ASCII whitespace between byte pairs are allowed.
+        """
+        return cls(bytes.fromhex(signal_str))
+
+    def __str__(self) -> str:
+        return self.as_bytes.hex()
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -45,10 +67,8 @@ class VideoSHA256Signal(
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        normalized = signal_str.strip().lower()
-        if not re.match("^[0-9a-f]{64}$", normalized):
-            raise ValueError(f"{signal_str!r} is not a valid SHA256 hash")
-        return normalized
+        """SHA256 hash contains 64 hexidecimal characters."""
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path) -> str:
