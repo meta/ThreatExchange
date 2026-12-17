@@ -1,22 +1,54 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import pytest
+"""
+Shared tests for SignalType implementations.
+
+Subclass SignalTypeAutoTest, set TYPE, and override the get_*_cases() hooks
+that apply to your type. See test_md5_hash.py in this directory for an example.
+
+A test is skipped, not failed, when:
+  * TYPE doesn't implement the interface it covers (e.g. compare_hash() tests
+    on a type that isn't a FileHasher)
+  * TYPE.fromStr() raises NotImplementedError
+  * the hook it reads its cases from returns nothing
+"""
+
+import io
+import pathlib
+import random
+import re
 import typing as t
 
+import pytest
+
+from threatexchange.content_type.content_base import ContentType
+from threatexchange.signal_type.index import SignalSimilarityInfo
 from threatexchange.signal_type.signal_base import (
+    BytesHasher,
     FileHasher,
     MatchesStr,
+    SignalComparisonResult,
     SignalType,
     TextHasher,
 )
 
+# A signal string, alone (expected to be returned unchanged by
+# validate_signal_str()), or paired with what validate_signal_str() should
+# return, or with the Exception it should raise
+THashValidateCase = t.Union[str, t.Tuple[str, t.Union[None, str, t.Type[Exception]]]]
+# (hash1, hash2[, expect_match=True[, expected_distance]])
+THashCompareCase = t.Union[
+    t.Tuple[str, str], t.Tuple[str, str, bool], t.Tuple[str, str, bool, t.Any]
+]
+# (signal, haystack[, expect_match=True[, expected_distance]])
+TMatchesStrCase = THashCompareCase
+
+_C = t.TypeVar("_C")
+
 
 class SignalTypeHashTest:
     """
-    Helpers to help you quickly test common functionality
-
-    Most functions are designed to be used to be used in a provider fasion
-    to rapidly make simple tests.
+    Assertion helpers for SignalType tests.
     """
 
     TYPE: t.ClassVar[t.Type[SignalType]]
@@ -30,6 +62,8 @@ class SignalTypeHashTest:
         expected = s if expected is None else expected
         validated = self.TYPE.validate_signal_str(s)
         assert expected == validated
+        # The normalized form should be stable
+        assert self.TYPE.validate_signal_str(validated) == validated
 
     def assert_signal_str_invalid(
         self, s: str, expected_exception=Exception, *args, **kwargs
@@ -38,28 +72,103 @@ class SignalTypeHashTest:
             self.TYPE.validate_signal_str(s)
 
 
-THashValidateCase = t.Union[str, t.Tuple[str, t.Union[None, str, t.Type[Exception]]]]
-THashCompareCase = t.Union[
-    t.Tuple[str, str], t.Tuple[str, str, bool], t.Tuple[str, str, bool, t.Any]
-]
-
-
 class SignalTypeAutoTest(SignalTypeHashTest):
     """
-    A helper to automatically generate a bunch of simple tests for a SignalType.
+    Generates the tests that every SignalType should pass.
 
-    If you create a test class that extends this one, it will automatically create
-    test cases, which you can provide test data by implementing the *_cases().
-
-    check out test_raw_text.py in this directory for a simple example
-
-    This is probably not the cleanest way you could have done this, but it's
-    probably better than nothing.
+    Provide test data by overriding the get_*_cases() hooks.
     """
 
+    # Number of signals to draw from get_random_signal() in tests
+    RANDOM_SIGNAL_COUNT: t.ClassVar[int] = 8
+
+    # ==== Hooks for test data ====
+
+    def get_validate_hash_cases(self) -> t.Iterable[THashValidateCase]:
+        """Inputs to validate_signal_str(), and fromStr() if implemented"""
+        return ()
+
+    def get_compare_hash_cases(self) -> t.Iterable[THashCompareCase]:
+        """FileHasher only: inputs to compare_hash()"""
+        return ()
+
+    def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
+        """MatchesStr only: inputs to matches_str()"""
+        return ()
+
+    def get_hashes_from_str_cases(self) -> t.Iterable[t.Tuple[str, str]]:
+        """TextHasher only: (text, expected hash_from_str())"""
+        return ()
+
+    def get_hash_from_file_cases(self) -> t.Iterable[t.Tuple[pathlib.Path, str]]:
+        """
+        FileHasher only: (path, expected hash).
+
+        Also checks hash_from_bytes() for BytesHasher and hash_from_str() for
+        TextHasher on the file's contents.
+        """
+        return ()
+
+    # ==== Helpers ====
+
+    @staticmethod
+    def _cases(cases: t.Iterable[_C], hook: str) -> t.List[_C]:
+        ret = list(cases)
+        if not ret:
+            pytest.skip(f"no test cases, override {hook}() to add some")
+        return ret
+
+    def _require(self, interface: type) -> None:
+        if not issubclass(self.TYPE, interface):
+            pytest.skip(f"{self.TYPE.__name__} is not a {interface.__name__}")
+
+    def _from_str(self, signal_str: str) -> SignalType:
+        try:
+            return self.TYPE.fromStr(signal_str)
+        except NotImplementedError:
+            pytest.skip(f"{self.TYPE.__name__}.fromStr() is not implemented")
+
+    def _random_signals(self, seed: int = 0) -> t.List[str]:
+        rng = random.Random(seed)
+        return [
+            self.TYPE.get_random_signal(rng) for _ in range(self.RANDOM_SIGNAL_COUNT)
+        ]
+
+    def _sample_signals(self) -> t.List[str]:
+        """Known-valid, normalized signals: the examples and some random ones"""
+        return list(dict.fromkeys(self.TYPE.get_examples() + self._random_signals()))
+
+    @staticmethod
+    def _assert_comparison(
+        result: SignalComparisonResult, case: t.Sequence[t.Any]
+    ) -> None:
+        expect_match = case[2] if len(case) > 2 else True
+        assert result.match == expect_match, f"Case: {case}"
+        if len(case) > 3:
+            expected = case[3]
+            actual: t.Any = result.distance
+            # Bare values compare against single-distance similarity info
+            if not isinstance(expected, SignalSimilarityInfo):
+                actual = getattr(actual, "distance", actual)
+            assert actual == expected, f"Case: {case}"
+
+    def _overrides_get_random_signal(self) -> bool:
+        return (
+            self.TYPE.get_random_signal.__func__  # type: ignore[attr-defined]
+            is not SignalType.get_random_signal.__func__  # type: ignore[attr-defined]
+        )
+
+    # ==== Tests for every SignalType ====
+
     def test_get_name(self):
-        assert self.TYPE.get_name()
-        # Could also test for collisions, but ¯\_(ツ)_/¯
+        name = self.TYPE.get_name()
+        assert re.fullmatch(r"[a-z][a-z0-9_]*", name), f"bad name: {name!r}"
+
+    def test_content_types(self):
+        content_types = self.TYPE.get_content_types()
+        assert content_types, f"{self.TYPE.__name__} has no content types"
+        for content_type in content_types:
+            assert issubclass(content_type, ContentType), content_type
 
     def test_examples(self):
         examples = self.TYPE.get_examples()
@@ -67,73 +176,165 @@ class SignalTypeAutoTest(SignalTypeHashTest):
         # sense, in which case you can override this test to just always pass
         assert examples, f"Add some examples to {self.TYPE.__name__}.get_examples()"
         for example in examples:
+            # Examples should already be in their normalized form
             self.assert_signal_str_valid(example)
             if issubclass(self.TYPE, FileHasher):
                 assert self.TYPE.compare_hash(
                     example, example
                 ).match, f"Case: {example}"
 
-    def get_validate_hash_cases(self) -> t.Iterable[THashValidateCase]:
-        raise NotImplementedError
-
     def test_validate_hash(self):
-        for t in self.get_validate_hash_cases():
-            if isinstance(t, str):
-                t = (t, None)
-            s, expected = t
+        for case in self._cases(
+            self.get_validate_hash_cases(), "get_validate_hash_cases"
+        ):
+            s, expected = (case, None) if isinstance(case, str) else case
             if isinstance(expected, type):  # Exception
                 self.assert_signal_str_invalid(s, expected)
             else:
                 self.assert_signal_str_valid(s, expected)
 
-    def get_compare_hash_cases(self) -> t.Iterable[THashValidateCase]:
-        raise NotImplementedError
+    def test_random_signal_with_rng(self):
+        global_state = random.getstate()
+        signals = self._random_signals(seed=0)
+        # Passing an rng shouldn't touch the global random state
+        assert random.getstate() == global_state
+        # Same seed, same sequence
+        assert signals == self._random_signals(seed=0)
+        for signal in signals:
+            self.assert_signal_str_valid(signal)
+        if self._overrides_get_random_signal():
+            assert len(set(signals)) > 1, "get_random_signal() isn't very random"
+            assert signals != self._random_signals(seed=1)
+        else:
+            examples = self.TYPE.get_examples()
+            assert all(s in examples for s in signals)
+
+    def test_random_signal_default_rng(self):
+        global_state = random.getstate()
+        try:
+            random.seed(0)
+            omitted = [self.TYPE.get_random_signal() for _ in range(4)]
+            random.seed(0)
+            explicit_none = [self.TYPE.get_random_signal(None) for _ in range(4)]
+            assert omitted == explicit_none
+        finally:
+            random.setstate(global_state)
+
+    def test_from_str_round_trip(self):
+        for s in self._sample_signals():
+            signal = self._from_str(s)
+            assert isinstance(signal, self.TYPE)
+            # Normalized strings serialize back to themselves
+            assert str(signal) == s
+            reparsed = self.TYPE.fromStr(str(signal))
+            assert str(reparsed) == s
+            if type(signal).__eq__ is not object.__eq__:
+                assert reparsed == signal
+
+    def test_from_str_matches_validate(self):
+        """fromStr() accepts and rejects the same strings as validate_signal_str()"""
+        cases = self._cases(self.get_validate_hash_cases(), "get_validate_hash_cases")
+        self._from_str(self.TYPE.get_examples()[0])  # skip if not implemented
+        for case in cases:
+            s, expected = (case, None) if isinstance(case, str) else case
+            if isinstance(expected, type):  # Exception
+                with pytest.raises(expected):
+                    self.TYPE.fromStr(s)
+            else:
+                expected = s if expected is None else expected
+                assert str(self.TYPE.fromStr(s)) == expected, f"Case: {case}"
+
+    def test_index_serialize_round_trip(self):
+        signals = self._sample_signals()
+        index_cls = self.TYPE.get_index_cls()
+        index = index_cls.build((s, i) for i, s in enumerate(signals))
+        buffer = io.BytesIO()
+        index.serialize(buffer)
+        buffer.seek(0)
+        restored = index_cls.deserialize(buffer)
+
+        def results(idx, query: str) -> t.List[t.Tuple[t.Any, str]]:
+            return sorted(
+                (m.metadata, m.similarity_info.pretty_str()) for m in idx.query(query)
+            )
+
+        for s in signals:
+            assert results(restored, s) == results(index, s), f"Query: {s}"
+
+    def test_index_matches_reference(self):
+        """
+        The index returns the same matches as compare_hash() or matches_str().
+
+        Signals and queries come from the examples, random signals, and the
+        compare_hash() or matches_str() cases.
+        """
+        compare: t.Callable[[str, str], bool]
+        if issubclass(self.TYPE, FileHasher):
+            cases = list(self.get_compare_hash_cases())
+            file_hasher = self.TYPE
+            compare = lambda signal, query: file_hasher.compare_hash(
+                signal, query
+            ).match
+        elif issubclass(self.TYPE, MatchesStr):
+            cases = list(self.get_matches_str_cases())
+            str_matcher = self.TYPE
+            compare = lambda signal, haystack: str_matcher.matches_str(
+                signal, haystack
+            ).match
+        else:
+            pytest.skip(f"{self.TYPE.__name__} is not a FileHasher or MatchesStr")
+
+        samples = self._sample_signals()
+        signals = list(dict.fromkeys(samples + [c[0] for c in cases]))
+        queries = list(dict.fromkeys(samples + [c[1] for c in cases]))
+        index = self.TYPE.get_index_cls().build((s, i) for i, s in enumerate(signals))
+        for query in queries:
+            expected = {i for i, s in enumerate(signals) if compare(s, query)}
+            actual = {m.metadata for m in index.query(query)}
+            assert actual == expected, f"Query: {query!r}"
+
+    # ==== Tests for specific interfaces ====
 
     def test_compare_hash(self):
-        for t in self.get_compare_hash_cases():
-            assert issubclass(self.TYPE, FileHasher)  # For typing
-            a, b = t[:2]
-            expect_match = t[2] if len(t) > 2 else True
+        self._require(FileHasher)
+        assert issubclass(self.TYPE, FileHasher)  # For typing
+        for case in self._cases(
+            self.get_compare_hash_cases(), "get_compare_hash_cases"
+        ):
+            self._assert_comparison(self.TYPE.compare_hash(*case[:2]), case)
 
-            result = self.TYPE.compare_hash(a, b)
-            assert result.match == expect_match, f"Case: {t}"
-            if len(t) > 3:
-                assert result.distance == t[3]
+    def test_matches_str(self):
+        self._require(MatchesStr)
+        assert issubclass(self.TYPE, MatchesStr)  # For typing
+        for case in self._cases(self.get_matches_str_cases(), "get_matches_str_cases"):
+            self._assert_comparison(self.TYPE.matches_str(*case[:2]), case)
+
+    def test_hash_from_str(self):
+        self._require(TextHasher)
+        assert issubclass(self.TYPE, TextHasher)  # For typing
+        hashed = self.TYPE.hash_from_str("test string")
+        assert hashed, f"{self.TYPE.__name__} produced no output from hasher"
+        self.assert_signal_str_valid(hashed)
+        for s, expected in self.get_hashes_from_str_cases():
+            assert self.TYPE.hash_from_str(s) == expected, f"Case: {(s, expected)}"
+
+    def test_hash_from_file(self):
+        self._require(FileHasher)
+        assert issubclass(self.TYPE, FileHasher)  # For typing
+        for path, expected in self._cases(
+            self.get_hash_from_file_cases(), "get_hash_from_file_cases"
+        ):
+            self.assert_signal_str_valid(expected)
+            assert self.TYPE.hash_from_file(path) == expected, f"File: {path}"
+            if issubclass(self.TYPE, BytesHasher):
+                assert self.TYPE.hash_from_bytes(path.read_bytes()) == expected
+            if issubclass(self.TYPE, TextHasher):
+                assert self.TYPE.hash_from_str(path.read_text()) == expected
 
 
 class TextHasherAutoTest(SignalTypeAutoTest):
-    """
-    Auto-testing, but with TextHasher classes
-    """
-
-    def get_hashes_from_str_cases(self) -> t.Iterable[t.Tuple[str, str]]:
-        raise NotImplementedError
-
-    def test_hash_from_str(self):
-        assert issubclass(self.TYPE, TextHasher)  # For typing
-        for s, hashed in self.get_hashes_from_str_cases():
-            assert self.TYPE.hash_from_str(s) == hashed, f"Case: {(s, hashed)}"
-
-
-TMatchesStrCase = t.Union[
-    t.Tuple[str, str], t.Tuple[str, str, bool], t.Tuple[str, str, bool, t.Any]
-]
+    """Deprecated: SignalTypeAutoTest now covers TextHasher"""
 
 
 class MatchesStrAutoTest(SignalTypeAutoTest):
-    """
-    Auto-testing, but with MatchesStr classes
-    """
-
-    def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
-        raise NotImplementedError
-
-    def test_matches_str(self):
-        for t in self.get_matches_str_cases():
-            signal, haystack = t[:2]
-            expect_match = t[2] if len(t) > 2 else True
-
-            result = self.TYPE.matches_str(signal, haystack)
-            assert result.match == expect_match, f"Case: {t}"
-            if len(t) > 3:
-                assert result.distance.distance == t[3], f"Case: {t}"
+    """Deprecated: SignalTypeAutoTest now covers MatchesStr"""
