@@ -27,11 +27,9 @@ State is persisted between runs, entirely in the ~/.threatexchange directory
 
 import argparse
 from contextlib import contextmanager
-from importlib import metadata
 import logging
 import inspect
 import os
-import subprocess
 import sys
 import typing as t
 import pathlib
@@ -82,6 +80,7 @@ from threatexchange.signal_type import (
     trend_query,
 )
 from threatexchange.cli.cli_config import CLiConfig, CliState
+from threatexchange.cli.version import get_version
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli import (
     command_base as base,
@@ -331,19 +330,7 @@ def inner_main(
         shutil.rmtree(str(state_dir.expanduser().absolute()))
         return
     if namespace.print_version:
-        here = pathlib.Path(os.path.realpath(__file__)).parent
-        if (here / ".local_install_detection.txt").is_file():
-            version_txt = (here.parent.parent / "version.txt").read_text().strip()
-            git_hash = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=str(here.absolute()),
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-            version = f"{version_txt or '???'} dev-{git_hash or '???'}"
-        else:
-            version = metadata.version("threatexchange")
-        print(version)
+        print(get_version())
         return
     if not namespace.is_config:
         extensions.assert_no_errors()
