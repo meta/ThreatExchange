@@ -1,0 +1,61 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+"""
+Checks across all the default signal types.
+
+Tests for a single signal type belong in its SignalTypeAutoTest subclass.
+"""
+
+import functools
+import importlib
+import pathlib
+import typing as t
+
+import pytest
+
+import threatexchange
+from threatexchange.cli.main import _DEFAULT_SIGNAL_TYPES
+from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.tests.signal_type_test_helper import (
+    SignalTypeAutoTest,
+)
+
+_PACKAGE_ROOT = pathlib.Path(threatexchange.__file__).parent
+
+
+@functools.cache
+def _auto_tested_signal_types() -> t.Set[t.Type[SignalType]]:
+    """Every SignalType with a SignalTypeAutoTest in signal_type/"""
+    ret = set()
+    for path in (_PACKAGE_ROOT / "signal_type").rglob("test_*.py"):
+        parts = path.relative_to(_PACKAGE_ROOT.parent).with_suffix("").parts
+        module = importlib.import_module(".".join(parts))
+        for obj in vars(module).values():
+            if (
+                isinstance(obj, type)
+                and issubclass(obj, SignalTypeAutoTest)
+                and hasattr(obj, "TYPE")
+            ):
+                ret.add(obj.TYPE)
+    return ret
+
+
+def test_signal_names_unique():
+    """
+    Verify uniqueness of signal type names across all signal types.
+    """
+    seen: t.Dict[str, t.Type[SignalType]] = {}
+    for signal_type in _DEFAULT_SIGNAL_TYPES:
+        name = signal_type.get_name()
+        assert (
+            name not in seen
+        ), f"Two signal types share the same name: {signal_type!r} and {seen[name]}"
+        seen[name] = signal_type
+
+
+@pytest.mark.parametrize("signal_type", _DEFAULT_SIGNAL_TYPES)
+def test_default_signal_types_have_auto_test(signal_type: t.Type[SignalType]):
+    assert signal_type in _auto_tested_signal_types(), (
+        f"Add a SignalTypeAutoTest subclass for {signal_type.__name__} "
+        "(see signal_type/tests/signal_type_test_helper.py)"
+    )
