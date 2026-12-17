@@ -24,6 +24,7 @@ from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.text import TextContent
+from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 from threatexchange.signal_type.signal_base import FileHasher, MatchesStr, SignalType
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
@@ -114,6 +115,24 @@ def resolve_inputs(
             ret.append(
                 _history_input(
                     settings, history_id, content_type, prefix_signal, only_signal
+                )
+            )
+            continue
+        if (
+            content_type is URLContent
+            and not as_hashes
+            and arg.strip() not in ("-", "--")
+        ):
+            # The URL is the content, as in the hash command. Downloading it,
+            # as read_flex_input does, would match the page's body instead,
+            # and that never matches a URL signal.
+            with tempfile.NamedTemporaryFile("w", delete=False) as tmp:
+                tmp.write(arg)
+            ret.append(
+                ContentInput(
+                    pathlib.Path(tmp.name),
+                    SignalQueryHistoryRecord("url", arg, {}),
+                    content_type=URLContent,
                 )
             )
             continue
