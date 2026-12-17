@@ -8,12 +8,14 @@ If this file starts getting large, break it up.
 """
 
 import argparse
+import functools
 import typing as t
 import re
 from urllib.parse import urlparse
 import unicodedata
 
 
+@functools.cache
 def class_name_to_human_name(name: str, suffix: str) -> str:
     """Helper to make human-friendly names using a class name as a template"""
     if name.endswith(suffix):

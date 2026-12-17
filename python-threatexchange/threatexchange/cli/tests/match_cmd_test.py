@@ -3,8 +3,13 @@
 import pathlib
 import tempfile
 import os
+import typing as t
 from unittest.mock import patch
 from PIL import Image
+import pytest
+
+from threatexchange.cli.helpers import parse_match_history_id
+from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     ThreatExchangeCLIE2eTest,
@@ -12,12 +17,19 @@ from threatexchange.cli.tests.e2e_test_helper import (
 from threatexchange.content_type.content_base import RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
+from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 
 class MatchCommandTest(ThreatExchangeCLIE2eTest):
     COMMON_CALL_ARGS = ("match",)
+    PHOTO = str(
+        pathlib.Path(
+            __file__, "../../../../../pdq/data/bridge-mods/aaa-orig.jpg"
+        ).resolve()
+    )
 
     def test_file_noexst(self):
         self.assert_cli_usage_error(("text", "doesnt_exist.txt"))
@@ -28,17 +40,28 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             self.assert_cli_output(
                 ("video", fp.name),
                 [
-                    "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-                    "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 ],
             )
+
+            (record,) = FileHistoryStore(self._state_dir / "history.json", None).list()
+            assert record.content_type_name == "video"
+            assert record.content_ref == str(pathlib.Path(fp.name).absolute())
+            assert record.signal_type_name_to_signal == {
+                "video_md5": "d41d8cd98f00b204e9800998ecf8427e",
+                "video_sha256": (
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                ),
+            }
 
     def test_hash(self):
         hash = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "--only-signal", "video_md5", "video", "--", hash),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
+        assert not (self._state_dir / "history.json").exists()
 
     def test_invalid_hash(self):
         not_hash = "this is not an md5"
@@ -52,7 +75,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         hash = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "--only-signal", "video_md5", "video", "--", f"video_md5 {hash}"),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_hash_with_mismatched_prefix(self):
@@ -76,7 +99,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
     def test_bare_hash_when_only_one_type_applies(self):
         self.assert_cli_output(
             ("-H", "url", "--", UrlMD5Signal.get_examples()[0]),
-            "url_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "url_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
 
     def test_multiple_types_require_applicable_prefix_with_value(self):
@@ -97,8 +120,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         md5, other_md5 = VideoMD5Signal.get_examples()[:2]
         rows = f"\nvideo_md5\t{md5}\nvideo_sha256 {sha256}  \nvideo_md5 {other_md5}\n"
         expected = [
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
-            "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         ]
         with tempfile.TemporaryFile(mode="w+t") as stdin:
             stdin.write(rows)
@@ -118,7 +141,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         ) as validate:
             self.assert_cli_output(
                 ("-H", "video", "--", f"video_md5 {value}"),
-                "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+                "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             )
         validate.assert_called_once_with(value)
 
@@ -130,7 +153,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         md5 = VideoMD5Signal.get_examples()[0]
         self.assert_cli_output(
             ("-H", "video", "--", f"video_sha256 not-used\nvideo_md5 {md5}"),
-            "video_md5 - (Sample Signals) INVESTIGATION_SEED",
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
         self.assert_cli_usage_error(
             ("-H", "video", "--", md5), "expected '<signal_type> <signal_value>'"
@@ -171,7 +194,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             # --all so that each of the three hashes is reported
             self.assert_cli_output(
                 ("-H", "-A", "--only-signal", "video_md5", "video", str(hashes_file)),
-                ["video_md5 - (Sample Signals) INVESTIGATION_SEED"] * 3,
+                ["video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED"] * 3,
             )
 
     def test_hash_command_output_can_be_matched(self):
@@ -188,9 +211,88 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             hashes_file.write_text(hash_output)
             self.assert_cli_output(
                 ("-H", "video", str(hashes_file)),
-                "video_md5 - (Sample Signals) INVESTIGATION_SEED\n"
-                "video_sha256 - (Sample Signals) INVESTIGATION_SEED",
+                "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED\n"
+                "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             )
+
+    def test_content_type_inferred_from_extension(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as fp:
+            self.assert_cli_output(
+                (fp.name,),
+                [
+                    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                ],
+            )
+        self.assert_cli_output(
+            ("file", self.PHOTO), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
+        )
+        self.assert_cli_output(
+            (self.PHOTO,), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
+        )
+
+    def test_content_type_inferred_from_contents(self):
+        with open(self.PHOTO) as stdin, patch("sys.stdin", stdin):
+            self.assert_cli_output(("-",), "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED")
+        self.assert_cli_output(
+            ("--", RawTextSignal.get_examples()[0]),
+            "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+        )
+        with tempfile.NamedTemporaryFile(suffix=".bin") as fp:
+            fp.write(bytes(range(256)))
+            fp.flush()
+            self.assert_cli_usage_error((fp.name,), "Can't tell what kind of content")
+
+    def test_hash_output_piped_without_flags(self):
+        hash_output = self.cli_call("tx", "hash", "photo", self.PHOTO)
+        for args in ((), ("-",), ("-S", "pdq")):
+            with self.subTest(args=args), tempfile.TemporaryFile("w+t") as stdin:
+                stdin.write(hash_output)
+                stdin.seek(0)
+                with patch("sys.stdin", stdin):
+                    self.assert_cli_output(
+                        args, "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
+                    )
+
+    def test_no_input_on_terminal(self):
+        with patch("sys.stdin.isatty", return_value=True):
+            self.assert_cli_usage_error((), "Nothing to match")
+
+    def test_signal_values_as_arguments(self):
+        md5 = VideoMD5Signal.get_examples()[0]
+        expected = "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED"
+        self.assert_cli_output(("video_md5", md5), expected)
+        self.assert_cli_output(("-S", "video_md5", md5), expected)
+        self.assert_cli_output(("-S", "video_md5", "video_md5", md5), expected)
+        # Text is not content for video_md5, so it must be its values
+        self.assert_cli_output(("-S", "video_md5", "--", md5), expected)
+        self.assert_cli_usage_error((md5,), "No such file.*-S pdq")
+        self.assert_cli_usage_error(("video", md5), "No such file")
+        self.assert_cli_usage_error(
+            ("-S", "pdq", "video_md5", md5), "conflicts with video_md5"
+        )
+        self.assert_cli_usage_error(
+            ("video_md5", "not an md5"), "is not a valid hash for video_md5"
+        )
+
+    def test_type_name_wins_over_file_of_same_name(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                pathlib.Path("video").write_bytes(b"")
+                # "video" is read as the content type, so there is no input
+                with patch("sys.stdin.isatty", return_value=True):
+                    self.assert_cli_usage_error(("video",), "Nothing to match")
+                self.assert_cli_output(
+                    ("video", "./video"),
+                    [
+                        "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                        "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+                    ],
+                )
+            finally:
+                os.chdir(old_cwd)
 
     def test_non_photo_match_with_rotations(self):
         with tempfile.NamedTemporaryFile() as f:
@@ -218,7 +320,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
 
                 self.assert_cli_output(
                     ("--rotations", "photo", tmp_file.name),
-                    f"pdq {rotation.name} 14 (Sample Signals) INVESTIGATION_SEED",
+                    f"pdq {rotation.name} 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED",
                 )
 
     def test_photo_match_low_quality(self):
@@ -230,3 +332,151 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 ("--rotations", "photo", tmp_file.name),
             ]:
                 self.assert_cli_output(args, "")
+
+
+_EMPTY_VIDEO_MATCHES = [
+    "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+    "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+]
+_UNKNOWN_ID = "m00000000-0000-4000-8000-000000000000"
+
+
+@pytest.mark.parametrize(
+    ("arg", "expected"),
+    [
+        (
+            "m244083ed-f3e3-4468-8104-cc0b9add7f36",
+            "244083ed-f3e3-4468-8104-cc0b9add7f36",
+        ),
+        (
+            "m244083ED-F3E3-4468-8104-CC0B9ADD7F36",
+            "244083ed-f3e3-4468-8104-cc0b9add7f36",
+        ),
+        # The m prefix is required
+        ("244083ed-f3e3-4468-8104-cc0b9add7f36", None),
+        ("M244083ed-f3e3-4468-8104-cc0b9add7f36", None),
+        # Only the canonical hyphenated form
+        ("m244083edf3e344688104cc0b9add7f36", None),
+        ("m{244083ed-f3e3-4468-8104-cc0b9add7f36}", None),
+        ("m244083ed-f3e3-4468-8104-cc0b9add7f36 ", None),
+        ("m244083ed-f3e3-4468-8104-cc0b9add7f3", None),
+        ("mfoo", None),
+        ("m", None),
+    ],
+)
+def test_parse_match_history_id(arg: str, expected: t.Optional[str]) -> None:
+    assert parse_match_history_id(arg) == expected
+
+
+class MatchHistoryInputTest(ThreatExchangeCLIE2eTest):
+    COMMON_CALL_ARGS = ("match",)
+
+    def history(self) -> FileHistoryStore:
+        return FileHistoryStore(self._state_dir / "history.json", 1024)
+
+    def add_record(self, signals: t.Dict[str, str]) -> str:
+        return "m" + self.history().append(
+            SignalQueryHistoryRecord("file", "/some/file", signals)
+        )
+
+    def match_empty_video_file(self) -> str:
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_output(("video", fp.name), _EMPTY_VIDEO_MATCHES)
+        (record,) = self.history().list()
+        return f"m{record.id}"
+
+    def test_match_history_id_replays_signals(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES)
+        # A replay is not recorded again
+        assert len(self.history().list()) == 1
+
+    def test_match_history_id_any_case(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(
+            ("video", "m" + match_id[1:].upper()), _EMPTY_VIDEO_MATCHES
+        )
+
+    def test_unknown_match_history_id(self):
+        self.assert_cli_usage_error(
+            ("video", _UNKNOWN_ID), f"No such match history id {_UNKNOWN_ID}"
+        )
+
+    def test_unknown_id_fails_before_matching_other_inputs(self):
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_usage_error(("video", fp.name, _UNKNOWN_ID))
+        # History is flushed even on error, so the file was never matched
+        assert self.history().list() == []
+
+    def test_match_history_id_wins_over_file(self):
+        match_id = self.match_empty_video_file()
+        with tempfile.TemporaryDirectory() as tmp:
+            # This file would not match anything
+            (pathlib.Path(tmp) / _UNKNOWN_ID).write_text("not empty")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assert_cli_usage_error(("video", _UNKNOWN_ID), "No such match")
+                (pathlib.Path(tmp) / match_id).write_text("not empty")
+                self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES)
+            finally:
+                os.chdir(cwd)
+
+    def test_without_prefix_is_a_file(self):
+        self.assert_cli_usage_error(
+            ("video", _UNKNOWN_ID[1:]), f"No such file '{_UNKNOWN_ID[1:]}'"
+        )
+
+    def test_mixed_files_and_ids(self):
+        match_id = self.match_empty_video_file()
+        with tempfile.NamedTemporaryFile() as fp:
+            self.assert_cli_output(
+                ("video", match_id, fp.name, match_id), _EMPTY_VIDEO_MATCHES * 3
+            )
+        # Only the file is recorded
+        assert len(self.history().list()) == 2
+
+    def test_without_content_type(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output((match_id,), _EMPTY_VIDEO_MATCHES)
+
+    def test_leading_signal_type_limits_signals(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(("video_md5", match_id), _EMPTY_VIDEO_MATCHES[0])
+
+    def test_only_signal(self):
+        match_id = self.match_empty_video_file()
+        self.assert_cli_output(
+            ("-S", "video_md5", "video", match_id), _EMPTY_VIDEO_MATCHES[0]
+        )
+
+    def test_signals_that_dont_apply_are_skipped(self):
+        match_id = self.add_record(
+            {
+                UrlMD5Signal.get_name(): UrlMD5Signal.get_examples()[0],
+                VideoMD5Signal.get_name(): VideoMD5Signal.get_examples()[0],
+            }
+        )
+        self.assert_cli_output(("video", match_id), _EMPTY_VIDEO_MATCHES[0])
+        self.assert_cli_output(("text", match_id), "")
+
+    def test_empty_record(self):
+        self.assert_cli_output(("video", self.add_record({})), "")
+
+    def test_invalid_recorded_signal(self):
+        match_id = self.add_record({VideoMD5Signal.get_name(): "not an md5"})
+        self.assert_cli_usage_error(
+            ("video", match_id),
+            f"'not an md5' from {match_id} is not a valid hash for video_md5",
+        )
+
+    def test_rotations_rejected(self):
+        self.assert_cli_usage_error(
+            ("--rotations", "photo", self.add_record({})),
+            "--rotations can't be used",
+        )
+
+    def test_other_commands_dont_accept_ids(self):
+        self.assert_cli_usage_error(
+            ("tx", "hash", "video", _UNKNOWN_ID), f"(?i)no such file {_UNKNOWN_ID}"
+        )

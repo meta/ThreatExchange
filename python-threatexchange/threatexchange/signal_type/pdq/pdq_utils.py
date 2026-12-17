@@ -1,8 +1,11 @@
 #!/usr/bin/env python
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import numpy as np
 import typing as t
+
+# numpy is imported on first use, see signal.py
+if t.TYPE_CHECKING:
+    import numpy as np
 
 BITS_IN_PDQ = 256
 PDQ_HEX_STR_LEN = int(BITS_IN_PDQ / 4)
@@ -56,10 +59,12 @@ def pdq_match(pdq_hex_a: str, pdq_hex_b: str, threshold: int) -> bool:
     return distance <= threshold
 
 
-def convert_pdq_strings_to_ndarray(pdq_strings: t.Iterable[str]) -> np.ndarray:
+def convert_pdq_strings_to_ndarray(pdq_strings: t.Iterable[str]) -> "np.ndarray":
     """
     Convert multiple PDQ hash strings to a numpy array.
     """
+    import numpy as np
+
     binary_arrays = []
     for pdq_str in pdq_strings:
         if len(pdq_str) != PDQ_HEX_STR_LEN:
@@ -72,7 +77,7 @@ def convert_pdq_strings_to_ndarray(pdq_strings: t.Iterable[str]) -> np.ndarray:
 
 
 def pdq_with_hamming_distance(
-    pdq_hex: str, distance: int, rng: np.random.Generator | None = None
+    pdq_hex: str, distance: int, rng: "np.random.Generator | None" = None
 ) -> str:
     """
     Returns a random PDQ hex string exactly `distance` bits away from pdq_hex.
@@ -84,6 +89,8 @@ def pdq_with_hamming_distance(
         raise ValueError("PDQ hash string must be 64 hex characters long")
     if not 0 <= distance <= BITS_IN_PDQ:
         raise ValueError(f"distance must be between 0 and {BITS_IN_PDQ}")
+    import numpy as np
+
     if rng is None:
         rng = np.random.default_rng()
     # A bitmask with exactly `distance` ones in random positions

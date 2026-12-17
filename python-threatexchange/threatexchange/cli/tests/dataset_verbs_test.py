@@ -67,10 +67,10 @@ def selected_data(tmp_path: Path) -> CLISettings:
     state = CliState(list(apis), tmp_path)
     settings = CLISettings(
         FunctionalityMapping(
-            original._mapping.signal_and_content, SignalExchangeAPIMapping(apis), state
+            original._mapping.signal_and_content,
+            SignalExchangeAPIMapping(apis),
         ),
         state,
-        original._storage,
     )
     for name, enabled, updates in [
         (
@@ -92,7 +92,7 @@ def selected_data(tmp_path: Path) -> CLISettings:
         ("disabled", False, {("url", "disabled signal"): metadata("alpha")}),
     ]:
         collab = FakeSimpleUpdatesAPI.make_collab(name, enabled)
-        state.update_collab(collab)
+        settings.exchanges.exchange_update(collab, create=True)
         store = settings.fetched_state.get_for_collab(collab)
         store.merge(
             collab, FetchDelta({k: v for k, v in updates.items()}, FakeCheckpoint(123))
@@ -337,8 +337,8 @@ def test_clear_empty_state_never_fetches(
 ) -> None:
     settings, _ = _get_settings(CLiConfig(), tmp_path)
     if not demo:
-        settings._state.update_collab(
-            CollaborationConfigBase("unfetched", "sample", True)
+        settings.exchanges.exchange_update(
+            CollaborationConfigBase("unfetched", "sample", True), create=True
         )
     path = settings.index.dir / "url.index"
     path.write_bytes(b"old index")
@@ -396,7 +396,7 @@ def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) ->
     te_cli.cli_call("fetch")  # Uses the shared helper, not DatasetCommand startup.
     te_cli.assert_cli_output(
         ("match", "text", "--", RawTextSignal.get_examples()[0]),
-        "raw_text 100% (Sample Signals) INVESTIGATION_SEED",
+        "raw_text 100% (SAMPLE_SIGNALS) INVESTIGATION_SEED",
     )
     assert "INVESTIGATION_SEED" in te_cli.cli_call("dataset", "print", "-s", "url")
     assert te_cli.cli_call("dataset", "csv", "-s", "url").startswith(

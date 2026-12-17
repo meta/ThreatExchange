@@ -124,7 +124,7 @@ class FakeIdRecord(FakeSignalMetadata):
     One record of FakeIdKeyedAPI, roughly an NCMEC entry.
 
     This is a FakeSignalMetadata so that get_record_cls() can return it:
-    DBMStore stores the update values and reads them back with
+    stores persist the update values and read them back with
     get_record_cls(), so the two need to be the same class.
     """
 
@@ -259,6 +259,6 @@ class FakeIdKeyedAPI(FakeExchangeAPIBase[FakeSignalMetadata, int, FakeIdRecord])
 def exchange_types(*apis: type) -> t.List[TSignalExchangeAPICls]:
     """
     Shortcut for typing converting API literals into the form storage expects
-    e.g. DBMStore(exchange_types=...)
+    e.g. SignalExchangeAPIMapping(exchange_types(...))
     """
     return t.cast(t.List[TSignalExchangeAPICls], list(apis))

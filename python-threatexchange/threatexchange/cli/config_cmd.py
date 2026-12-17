@@ -18,7 +18,7 @@ from threatexchange.exchanges.clients.fb_threatexchange.api import ThreatExchang
 from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
 from threatexchange import common, interface_validation
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli import command_base
+from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeCollabConfig,
@@ -46,7 +46,7 @@ class ConfigCollabListCommand(command_base.Command):
         pass
 
     def execute(self, settings: CLISettings) -> None:
-        for collab in settings.get_all_collabs(default_to_sample=False):
+        for collab in settings.exchanges.exchanges_get().values():
             print(collab.api, collab.name)
 
 
@@ -86,7 +86,7 @@ class ConfigCollabPrintCommand(command_base.Command):
         self.collab_name = collab_name
 
     def execute(self, settings: CLISettings) -> None:
-        collab = settings.get_collab(self.collab_name)
+        collab = settings.exchanges.exchange_get(self.collab_name)
         if collab is None:
             raise CommandError.user(f"No such collab {self.collab_name}")
         print(dataclass_json.dataclass_dumps(collab))
@@ -259,7 +259,7 @@ class _UpdateCollabCommand(command_base.Command):
                 self.edit_kwargs[field.name] = val
 
     def execute(self, settings: CLISettings) -> None:
-        existing = settings.get_collab(self.collab_name)
+        existing = settings.exchanges.exchange_get(self.collab_name)
 
         if existing:
             if self.create:
@@ -276,11 +276,15 @@ class _UpdateCollabCommand(command_base.Command):
             ), "api name the same, but class different?"
             for name, val in self.edit_kwargs.items():
                 setattr(existing, name, val)
-            settings._state.update_collab(existing)
+            settings.exchanges.exchange_update(existing)
         elif self.create:
+            try:
+                bank_names.validate_exchange_name(self.collab_name)
+            except ValueError as e:
+                raise CommandError(str(e), 2)
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
-            settings._state.update_collab(to_create)
+            settings.exchanges.exchange_update(to_create, create=True)
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
 
@@ -331,10 +335,9 @@ class ConfigCollabDeleteCommand(command_base.Command):
         self.collab_name = collab_name
 
     def execute(self, settings: CLISettings) -> None:
-        collab = settings.get_collab(self.collab_name)
-        if collab is None:
+        if settings.exchanges.exchange_get(self.collab_name) is None:
             raise CommandError("No such collab", 2)
-        settings._state.delete_collab(collab)  # TODO clean private member access
+        settings.exchanges.exchange_delete(self.collab_name)
 
 
 class ConfigCollabCommand(command_base.CommandWithSubcommands):
@@ -424,7 +427,8 @@ class ConfigExtensionsCommand(command_base.Command):
 
         # Validate our new setups by pretending to create a new mapping with the new classes
         existing_content_types = [
-            cfg.content_type for cfg in settings.get_content_type_configs().values()
+            cfg.content_type
+            for cfg in settings.content_types.get_content_type_configs().values()
         ]
         content_and_settings = interface_validation.SignalTypeMapping(
             list(itertools.chain(existing_content_types, manifest.content_types)),
@@ -535,7 +539,7 @@ class ConfigContentCommand(command_base.Command):
         self.action(settings)
 
     def execute_list(self, settings: CLISettings) -> None:
-        content_type_configs = settings.get_content_type_configs()
+        content_type_configs = settings.content_types.get_content_type_configs()
         for name, class_name in sorted(
             (cfg.content_type.get_name(), _fully_qualified_name(cfg.content_type))
             for cfg in content_type_configs.values()
@@ -619,12 +623,13 @@ class ConfigThreatExchangeAPICommand(command_base.Command):
     def execute_import(self, settings: CLISettings, privacy_group_id: int) -> None:
         api = self.get_te_api()
         pg = api.get_privacy_group(privacy_group_id)
-        if settings.get_collab(pg.name) is not None:
+        if settings.exchanges.exchange_get(pg.name) is not None:
             raise CommandError(
                 f"A collaboration already exists with the name {pg.name}", 2
             )
-        settings._state.update_collab(
-            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id)
+        settings.exchanges.exchange_update(
+            FBThreatExchangeCollabConfig(name=pg.name, privacy_group=privacy_group_id),
+            create=True,
         )
 
     def execute_config(self, settings: CLISettings) -> None:
@@ -707,6 +712,67 @@ class ConfigAPICommand(command_base.CommandWithSubcommands):
             print(name)
 
 
+class ConfigClassifierEditCommand(command_base.Command):
+    """Edit the enabled ratio of an installed classifier."""
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "edit"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
+        ap.add_argument(
+            "name", metavar="NAME", help="classifier name from its extension"
+        )
+        ratio = ap.add_mutually_exclusive_group(required=True)
+        ratio.add_argument(
+            "--enabled-ratio",
+            type=float,
+            metavar="RATIO",
+            help="0.0 for off, 1.0 for on, or an intermediate ratio for seeded eligibility",
+        )
+        ratio.add_argument(
+            "--enable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=1.0,
+            help="set the enabled ratio to 1.0",
+        )
+        ratio.add_argument(
+            "--disable",
+            dest="enabled_ratio",
+            action="store_const",
+            const=0.0,
+            help="set the enabled ratio to 0.0",
+        )
+
+    def __init__(self, name: str, enabled_ratio: float) -> None:
+        self.name = name
+        self.enabled_ratio = enabled_ratio
+
+    def execute(self, settings: CLISettings) -> None:
+        try:
+            settings.core_iface_configs.set_classifier_enabled_ratio(
+                self.name, self.enabled_ratio
+            )
+        except ValueError as exc:
+            raise CommandError.user(str(exc)) from exc
+        except OSError as exc:
+            raise CommandError(
+                f"Could not update classifier configuration: {exc}"
+            ) from exc
+
+
+class ConfigClassifierCommand(command_base.CommandWithSubcommands):
+    """Configure classifiers declared by installed extensions."""
+
+    _SUBCOMMANDS = [ConfigClassifierEditCommand]
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "classifier"
+
+
 class ConfigCommand(command_base.CommandWithSubcommands):
     """Configure the CLI"""
 
@@ -716,6 +782,7 @@ class ConfigCommand(command_base.CommandWithSubcommands):
         ConfigContentCommand,
         ConfigAPICommand,
         ConfigExtensionsCommand,
+        ConfigClassifierCommand,
     ]
 
 

@@ -7,7 +7,7 @@ import logging
 import time
 import typing as t
 
-from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.cli_config import CLISettings, get_collabs_with_sample
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.ncmec_api import NCMECCheckpoint
@@ -126,7 +126,7 @@ class FetchCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         # Verify collab arguments
-        self.collabs = settings.get_all_collabs()
+        self.collabs = get_collabs_with_sample(settings)
         if self.only_collab:
             self.collabs = [c for c in self.collabs if c.name == self.only_collab]
             if not self.collabs:
@@ -186,7 +186,7 @@ class FetchCommand(command_base.Command):
         settings: CLISettings,
         collab: CollaborationConfigBase,
     ) -> bool:
-        api = settings.apis.get_instance_for_collab(collab)
+        api = settings.exchanges.exchange_get_client(collab)
         store = settings.fetched_state.get_for_api(api.__class__)
         checkpoint = self._verify_store_and_checkpoint(store, collab)
 

@@ -43,7 +43,7 @@ def _init_selectors(
         nargs="+",
         default=[],
         type=common.argparse_choices_pre_type(
-            choices=sorted(settings.get_content_type_configs().keys()),
+            choices=sorted(settings.content_types.get_content_type_configs().keys()),
             type=settings.get_content_type,
         ),
         metavar="CONTENT_TYPE",
@@ -107,7 +107,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
     def _ensure_data(self, settings: CLISettings) -> None:
         """Retain demo auto-fetch for non-clear operations only."""
         if settings.fetched_state.empty():
-            if not settings.in_demo_mode:
+            if settings.exchanges.exchanges_get():
                 raise CommandError("No stored state available. Do you need to fetch?")
             from threatexchange.cli.fetch_cmd import FetchCommand
 
@@ -413,7 +413,7 @@ class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands)
     """Inspect fetched data and manage match indexes.
 
     Put selectors after the verb, for example:
-      threatexchange dataset stats -c 'Sample Signals'
+      threatexchange dataset stats -c SAMPLE_SIGNALS
       threatexchange dataset csv -s url > collab.csv
       threatexchange dataset print -s url -S
       threatexchange dataset rebuild-indices --clear -s url

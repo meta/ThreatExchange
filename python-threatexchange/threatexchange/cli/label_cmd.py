@@ -1,152 +1,303 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+"""
+Label command, for curating content you've confirmed or want to ignore.
+"""
+
 from argparse import ArgumentParser, ArgumentTypeError
 import argparse
-import pathlib
 import typing as t
-from threatexchange.cli.helpers import FlexFilesInputAction
-from threatexchange.exchanges.fetch_state import SignalOpinion, SignalOpinionCategory
-
-
-from threatexchange.signal_type.signal_base import MatchesStr, SignalType, TextHasher
 
 from threatexchange import common
+from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.cli.content_input import (
+    ContentInput,
+    parse_hash_rows,
+    resolve_inputs,
+    signal_types_for_content,
+    validate_signal,
+)
+from threatexchange.cli.exceptions import CommandError
+from threatexchange.cli.helpers import restore_dashdash
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.cli import command_base
+from threatexchange.signal_type.index import SignalTypeIndex
+from threatexchange.signal_type.signal_base import FileHasher, SignalType
+from threatexchange.storage.interfaces import BankConfig
+
+TSignals = t.Dict[t.Type[SignalType], str]
 
 
-class LabelCommand(command_base.Command):
-    """
-    [WIP] Label signals and content for sharing.
-
-    Warning! This command is still under construction, and is not yet stable.
-    Please open an issue at https://github.com/meta/ThreatExchange/issues
-    if you need the development team to prioritize stabilitizing it.
-
-    There are three main types of labeling:
-
-    1. Seen
-       Marking that you've observed a match, which can help others prioritize
-       review, or track cross-platform spread.
-    2. True Positive / False Positive
-       After you've confirmed the results of a match, contributing what that
-       result is can help others priotize signals with more precision.
-    3. Upload
-       If you have your own curated signals, sharing them with others can
-       help them find matches, and give them opportunities to label your
-       signals.
-
-
-    Examples:
-    ```
-    $ threatexchange label "Sample Collab" text -l example,foo -- Some text I'm labeling
-    ```
-    """
+class _LabelCommandBase(command_base.Command):
+    """Shared arguments and behavior of the label subcommands."""
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
         ap.add_argument(
-            "--labels",
-            "-l",
-            type=lambda s: set(s.strip().split(",")),
-            metavar="CSV",
-            default=set(),
-            help="labels to apply to item",
+            "--exchange",
+            "-e",
+            metavar="NAME",
+            type=lambda n: _exchange_type(n, settings),
+            help="only label for this exchange (collaboration)",
         )
-
-        signal_group = ap.add_mutually_exclusive_group()
-
-        signal_group.add_argument(
-            "--only-signals",
+        ap.add_argument(
+            "--bank",
+            "-b",
+            action="store_true",
+            help="add the content to local banks",
+        )
+        ap.add_argument(
+            "--only-signal",
             "-S",
-            nargs="+",
-            type=common.argparse_choices_pre_type(
+            **common.argparse_choices_pre_type_kwargs(
                 [s.get_name() for s in settings.get_all_signal_types()],
                 settings.get_signal_type,
             ),
-            default=[],
             help="limit to this signal type",
         )
-
-        signal_group.add_argument(
-            "--as-hash",
+        ap.add_argument(
+            "--hashes",
             "-H",
-            metavar="SIGNAL_TYPE",
-            type=common.argparse_choices_pre_type(
-                [s.get_name() for s in settings.get_all_signal_types()],
-                settings.get_signal_type,
-            ),
-            help="interpret input as a hash of this type",
+            action="store_true",
+            help="read the input as precomputed signals, as the match command does",
         )
-
         ap.add_argument(
-            "collab",
-            type=lambda n: _collab_type(n, settings),
-            help="The name of the collaboration",
-        )
-
-        ap.add_argument(
-            "content_type",
-            type=common.argparse_choices_pre_type(
-                sorted(settings.get_content_type_configs().keys()),
-                settings.get_content_type,
-            ),
-            help="the type of what you are labeling",
-        )
-
-        ap.add_argument(
-            "files",
+            "inputs",
             nargs=argparse.REMAINDER,
-            action=FlexFilesInputAction,
-            help="list of files or -- to interpret remainder as a string",
+            metavar="[content_type|signal_type] input",
+            help="the same inputs as the match command takes",
         )
 
     def __init__(
         self,
-        content_type: t.Type[ContentType],
-        files: t.List[pathlib.Path],
-        as_hash: t.Optional[t.Type[SignalType]],
-        collab: CollaborationConfigBase,
-        only_signals: t.List[t.Type[SignalType]],
-        labels: t.Set[str],
+        inputs: t.List[str],
+        exchange: t.Optional[CollaborationConfigBase],
+        bank: bool,
+        only_signal: t.Optional[t.Type[SignalType]],
+        hashes: bool,
     ) -> None:
-        self.collab = collab
-        self.content_type = content_type
-        self.files = files
-        self.labels = labels
-        self.only_signals = only_signals
-        self.as_hash = as_hash
+        self.inputs = restore_dashdash(inputs)
+        self.exchange = exchange
+        self.bank = bank
+        self.only_signal = only_signal
+        self.as_hashes = hashes
 
-        if self.collab is None:
-            raise ArgumentTypeError("No such collaboration!")
-
-    def execute(self, settings: CLISettings) -> None:
-        self.stderr("This command is not implemented yet, and most actions won't work")
-
-        api = settings.apis.get_instance_for_collab(self.collab)
-        # signal_types = self.only_signals or settings.get_signal_types_for_content(
-        #     self.content_type
-        # )
-
-        if self.as_hash is not None:
-            for f in self.files:
-                signal_type = self.as_hash
-                hash_val = signal_type.validate_signal_str(f.read_text())
-                api.report_opinion(
-                    signal_type,
-                    hash_val,
-                    SignalOpinion(
-                        True, SignalOpinionCategory.POSITIVE_CLASS, self.labels
-                    ),
-                )
-            return
+    @staticmethod
+    def _bank_name(exchange: CollaborationConfigBase) -> str:
+        """The bank of an exchange for this label"""
         raise NotImplementedError
 
+    def _fixed_banks(self) -> t.Optional[t.List[str]]:
+        """The banks to add to, if they don't depend on matches"""
+        if self.exchange is not None:
+            return [self._bank_name(self.exchange)]
+        return None
 
-def _collab_type(name: str, settings: CLISettings) -> CollaborationConfigBase:
-    ret = settings.get_collab(name)
+    def execute(self, settings: CLISettings) -> None:
+        inputs = resolve_inputs(
+            settings,
+            self.inputs,
+            only_signal=self.only_signal,
+            as_hashes=self.as_hashes,
+            verb="label",
+        )
+        contents = [c for inp in inputs for c in self._read_contents(settings, inp)]
+
+        target_banks = self._fixed_banks() if self.bank else None
+        if target_banks is not None:
+            targets = [target_banks] * len(contents)
+        else:
+            targets = []
+            matcher = _Matcher(settings, self.exchange)
+            for source, signals in contents:
+                exchanges = matcher.matched_exchanges(signals)
+                if not exchanges:
+                    hint = "" if settings.index.list() else ". Do you need to fetch?"
+                    raise CommandError(f"No exchange matches {source}{hint}", 2)
+                targets.append([self._bank_name(e) for e in exchanges])
+            if not self.bank:
+                # TODO: Record the label on the matched fetched data, which
+                # first needs fetched data to be stored as bank content.
+                return
+
+        # TODO: Skip content already in the bank, using the content ids
+        # matched by the index, once indices are built from bank content.
+        for (_, signals), banks in zip(contents, targets):
+            for bank in banks:
+                if settings.banks.get_bank(bank) is None:
+                    settings.banks.bank_update(BankConfig(bank, 1.0), create=True)
+                content_id = settings.banks.bank_add_content(bank, signals)
+                print(bank, content_id)
+
+    def _read_contents(
+        self, settings: CLISettings, inp: ContentInput
+    ) -> t.List[t.Tuple[str, TSignals]]:
+        """
+        Read the content items of one input, as (source, signals).
+
+        Content is hashed by the same signal types as the hash command.
+        Rows of signals are one item, unless a signal type repeats, which
+        starts the next item, so a list of hashes is one item per hash.
+        """
+        source = _SOURCE_BY_KIND.get(inp.record.kind, inp.record.content_ref)
+        ret: t.List[t.Tuple[str, TSignals]] = []
+        if inp.path is None:
+            source = f"m{inp.record.id}"
+            recorded = inp.record.signal_type_name_to_signal
+            ret.append(
+                (
+                    source,
+                    {
+                        s: validate_signal(s, recorded[s.get_name()], source)
+                        for s in inp.hash_types
+                        if s.get_name() in recorded
+                    },
+                )
+            )
+        elif inp.content_type is None:
+            rows = parse_hash_rows(
+                inp.path, inp.hash_types, strip_prefix=inp.strip_prefix
+            )
+            for s_type, val in rows:
+                if not ret or s_type in ret[-1][1]:
+                    ret.append((source, {}))
+                ret[-1][1][s_type] = validate_signal(s_type, val, source)
+        else:
+            signals: TSignals = {}
+            for s_type in signal_types_for_content(
+                settings, inp.content_type, self.only_signal
+            ):
+                if issubclass(s_type, FileHasher):
+                    hash = s_type.hash_from_file(inp.path)
+                    if hash:
+                        signals[s_type] = hash
+            ret.append((source, signals))
+        for source, signals in ret:
+            if not signals:
+                raise CommandError(f"No signals could be read from {source}", 2)
+        return ret
+
+
+# Names for inputs that were copied to temporary files
+_SOURCE_BY_KIND = {"stdin": "stdin", "raw_text": "text", "raw_hash": "signal value"}
+
+
+class _Matcher:
+    """Find the exchanges that signals match, using the local indices"""
+
+    def __init__(
+        self, settings: CLISettings, only: t.Optional[CollaborationConfigBase]
+    ) -> None:
+        self._settings = settings
+        self._only = only
+        self._indices: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
+
+    def matched_exchanges(self, signals: TSignals) -> t.List[CollaborationConfigBase]:
+        names: t.Set[str] = set()
+        for s_type, val in signals.items():
+            if s_type not in self._indices:
+                self._indices[s_type] = self._settings.index.load(s_type)
+            index = self._indices[s_type]
+            if index is None:
+                continue
+            for match in index.query(val):
+                names.update(collab for collab, _ in match.metadata)
+        if self._only is not None:
+            names &= {self._only.name}
+        # Matches to collaborations that aren't configured, like the sample, are skipped
+        exchanges = (self._settings.exchanges.exchange_get(n) for n in sorted(names))
+        return [e for e in exchanges if e is not None]
+
+
+class LabelConfirmedCommand(_LabelCommandBase):
+    """
+    Confirm that content belongs in an exchange.
+
+    With --bank, adds the content to the <EXCHANGE>-CONFIRMED bank of the
+    --exchange, or of each exchange it matches, and prints "<bank> <id>"
+    for each content added. Without --exchange, content must match.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "confirmed"
+
+    @staticmethod
+    def _bank_name(exchange: CollaborationConfigBase) -> str:
+        return bank_names.confirmed_bank_name(exchange)
+
+
+class LabelIgnoreCommand(_LabelCommandBase):
+    """
+    Mark content as not belonging in an exchange, so it can be ignored.
+
+    With --bank, adds the content to the <EXCHANGE>-IGNORE bank of the
+    --exchange, or of each exchange it matches, and prints "<bank> <id>"
+    for each content added. Without --exchange, content must match.
+    With --global, adds it to the GLOBAL-IGNORE bank instead, which
+    applies to every exchange.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "ignore"
+
+    @staticmethod
+    def _bank_name(exchange: CollaborationConfigBase) -> str:
+        return bank_names.ignore_bank_name(exchange)
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        super().init_argparse(settings, ap)
+        ap.add_argument(
+            "--global",
+            "-g",
+            dest="global_",
+            action="store_true",
+            help=f"add to the {bank_names.ignore_bank_name(None)} bank (implies --bank)",
+        )
+
+    def __init__(
+        self,
+        inputs: t.List[str],
+        exchange: t.Optional[CollaborationConfigBase],
+        bank: bool,
+        only_signal: t.Optional[t.Type[SignalType]],
+        hashes: bool,
+        global_: bool,
+    ) -> None:
+        super().__init__(inputs, exchange, bank or global_, only_signal, hashes)
+        self.global_ = global_
+        if global_ and exchange is not None:
+            raise CommandError("--global can't be used with --exchange", 2)
+
+    def _fixed_banks(self) -> t.Optional[t.List[str]]:
+        if self.global_:
+            return [bank_names.ignore_bank_name(None)]
+        return super()._fixed_banks()
+
+
+class LabelCommand(command_base.CommandWithSubcommands):
+    """
+    Label content as confirmed for an exchange, or to be ignored.
+
+    Takes the same inputs as the match command. Without --bank, the content
+    must match an exchange (the --exchange, if given), but nothing is
+    recorded yet.
+
+    Examples:
+    ```
+    $ threatexchange label confirmed --bank --exchange=MY_EXCHANGE photo.jpg
+    $ threatexchange label ignore --bank photo.jpg
+    $ threatexchange label ignore --global pdq <hash>
+    ```
+    """
+
+    _SUBCOMMANDS = [LabelConfirmedCommand, LabelIgnoreCommand]
+
+
+def _exchange_type(name: str, settings: CLISettings) -> CollaborationConfigBase:
+    ret = settings.exchanges.exchange_get(name)
     if ret is None:
-        raise ArgumentTypeError(f"No such collab '{name}'!")
+        raise ArgumentTypeError(f"No such exchange {name!r}")
     return ret

@@ -1,0 +1,304 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+from copy import deepcopy
+import dbm
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.fetch_state import NoCheckpointing
+from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
+from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.storage.interfaces import BankConfig, BankContentConfig, IBankStore
+
+
+def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
+    banks: IBankStore = state
+    api = StaticSampleSignalExchangeAPI.get_name()
+
+    assert banks.get_banks() == {}
+    state.exchange_update(CollaborationConfigBase("first", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("second", api, False), create=True)
+    assert set(banks.get_banks()) == {"first", "second"}
+    assert banks.get_bank("first") == BankConfig("first", matching_enabled_ratio=1.0)
+
+    state.exchange_delete("first")
+    assert set(banks.get_banks()) == {"second"}
+
+
+def test_fetch_commit_is_unsupported(tmp_path: Path) -> None:
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
+    api = StaticSampleSignalExchangeAPI.get_name()
+    collab = CollaborationConfigBase("fixture", api, True)
+    state.exchange_update(collab, create=True)
+    with pytest.raises(NotImplementedError):
+        state.exchange_commit_fetch(collab, None, {}, NoCheckpointing())
+
+
+def _store(tmp_path: Path) -> FileCollaborationConfigStore:
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
+    return state
+
+
+def _store_reopen(tmp_path: Path) -> FileCollaborationConfigStore:
+    return FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+
+
+def test_bank_create_and_update(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+
+    state.bank_update(BankConfig("C-CONFIRMED", 1.0), create=True)
+    assert set(state.get_banks()) == {"C", "C-CONFIRMED"}
+    # Empty banks persist
+    assert set(_store_reopen(tmp_path).get_banks()) == {"C", "C-CONFIRMED"}
+
+    for taken in ("C", "C-CONFIRMED"):
+        with pytest.raises(ValueError, match="already exists"):
+            state.bank_update(BankConfig(taken, 1.0), create=True)
+    with pytest.raises(ValueError, match="already exists"):
+        state.exchange_update(
+            CollaborationConfigBase("C-CONFIRMED", api, True), create=True
+        )
+    with pytest.raises(ValueError, match="does not exist"):
+        state.bank_update(BankConfig("MISSING", 1.0))
+    state.bank_update(BankConfig("C-CONFIRMED", 0.5))  # No-op, but allowed
+    with pytest.raises(NotImplementedError):
+        state.bank_update(BankConfig("NEW", 1.0), rename_from="C-CONFIRMED")
+
+
+def test_bank_content_lifecycle(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    for name in ("A", "B"):
+        state.bank_update(BankConfig(name, 1.0), create=True)
+
+    a1 = state.bank_add_content("A", {VideoMD5Signal: "a1"})
+    b1 = state.bank_add_content(
+        "B",
+        {VideoMD5Signal: "b1", RawTextSignal: "text"},
+        BankContentConfig(
+            id=0,
+            disable_until_ts=BankContentConfig.DISABLED,
+            collab_metadata={"C": ["k"]},
+            original_media_uri="file:///x",
+            bank=BankConfig("ignored", 1.0),
+        ),
+    )
+    state = _store_reopen(tmp_path)
+    a2 = state.bank_add_content("A", {VideoMD5Signal: "a2"})
+    assert (a1, b1, a2) == (1, 2, 3)
+
+    assert state.bank_content_get_signals([b1, a2, 99]) == {
+        b1: {"video_md5": "b1", "raw_text": "text"},
+        a2: {"video_md5": "a2"},
+    }
+    a1_cfg, b1_cfg = state.bank_content_get([a1, b1, 99])
+    assert a1_cfg == BankContentConfig(
+        id=a1,
+        disable_until_ts=BankContentConfig.ENABLED,
+        collab_metadata={},
+        original_media_uri=None,
+        bank=BankConfig("A", 1.0),
+    )
+    assert not b1_cfg.enabled
+    assert b1_cfg.collab_metadata == {"C": ["k"]}
+    assert b1_cfg.original_media_uri == "file:///x"
+    assert b1_cfg.bank == BankConfig("B", 1.0)
+
+    # Disabling
+    state.bank_content_update(
+        replace(a1_cfg, disable_until_ts=BankContentConfig.DISABLED)
+    )
+    (a1_cfg,) = state.bank_content_get([a1])
+    assert not a1_cfg.enabled
+    assert state.bank_content_get_signals([a1]) == {a1: {"video_md5": "a1"}}
+    with pytest.raises(ValueError, match="can't be moved"):
+        state.bank_content_update(replace(a1_cfg, bank=BankConfig("B", 1.0)))
+    with pytest.raises(KeyError):
+        state.bank_content_update(replace(a1_cfg, id=99))
+
+    # Removal
+    assert state.bank_remove_content("B", a1) == 0
+    assert state.bank_remove_content("A", a1) == 1
+    assert state.bank_remove_content("A", a1) == 0
+    assert state.bank_content_get([a1]) == []
+
+    # Removed ids are not reused
+    assert state.bank_add_content("A", {VideoMD5Signal: "a3"}) == 4
+
+
+def test_bank_add_content_requires_stored_bank(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    for name in ("C", "MISSING"):
+        with pytest.raises(KeyError):
+            state.bank_add_content(name, {VideoMD5Signal: "x"})
+
+
+def test_bank_delete(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    for name in ("A", "B"):
+        state.bank_update(BankConfig(name, 1.0), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    b = state.bank_add_content("B", {VideoMD5Signal: "b"})
+
+    state.bank_delete("A")
+    state.bank_delete("A")
+    state.bank_delete("C")  # Collab banks aren't stored here
+    assert set(state.get_banks()) == {"B", "C"}
+    assert set(state.bank_content_get_signals([a, b])) == {b}
+
+    # Recreating the bank doesn't bring back its old content
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    assert state.bank_content_get([a]) == []
+
+
+def test_bank_content_left_by_interrupted_delete_is_ignored(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    # Simulate an interruption after the bank was dropped from the bank list
+    with dbm.open(str(state.bank_content_db_path), "w") as db:
+        db["_banks"] = "{}"
+
+    assert state.bank_content_get([a]) == []
+    assert state.bank_content_get_signals([a]) == {}
+    assert state.bank_remove_content("A", a) == 0
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    assert state.bank_content_get([a]) == []
+    state.bank_delete("A")
+    with dbm.open(str(state.bank_content_db_path), "r") as db:
+        assert str(a).encode() not in db.keys()
+
+
+def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
+    class CustomPathStore(FileCollaborationConfigStore):
+        def path_for_collab_config(self, config: CollaborationConfigBase) -> Path:
+            return self.collab_dir / f"custom-{config.name}.json"
+
+    state = CustomPathStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
+    collab = CollaborationConfigBase(
+        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+
+    state.exchange_update(collab, create=True)
+
+    path = state.path_for_collab_config(collab)
+    assert list(state.collab_dir.iterdir()) == [path]
+    assert state.exchange_get(collab.name) == collab
+    with pytest.raises(ValueError, match="already exists"):
+        state.exchange_update(collab, create=True)
+
+    updated = replace(collab, enabled=False)
+    state.exchange_update(updated)
+    reloaded = CustomPathStore([StaticSampleSignalExchangeAPI], tmp_path)
+    assert reloaded.exchanges_get() == {collab.name: updated}
+
+    state.exchange_delete(collab.name)
+    assert state.exchange_get(collab.name) is None
+    assert not path.exists()
+    state.exchange_delete(collab.name)
+    with pytest.raises(ValueError, match="does not exist"):
+        state.exchange_update(collab)
+
+
+def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
+    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state.collab_dir.mkdir()
+    collab = CollaborationConfigBase(
+        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+    assert state.exchange_get(collab.name) is None
+    state.update_collab(collab)
+    with pytest.raises(ValueError, match="already exists"):
+        state.exchange_update(replace(collab, enabled=False), create=True)
+    assert state.exchange_get(collab.name) == collab
+
+    state.delete_collab(collab)
+    assert state.exchange_get(collab.name) is None
+
+
+@pytest.mark.parametrize("copy_state", [False, True])
+def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -> None:
+    class RedirectableStore(FileCollaborationConfigStore):
+        redirect: Path | None = None
+
+        @property
+        def collab_dir(self) -> Path:
+            return self.redirect or super().collab_dir
+
+    original = RedirectableStore([StaticSampleSignalExchangeAPI], tmp_path / "original")
+    other = FileCollaborationConfigStore(
+        [StaticSampleSignalExchangeAPI], tmp_path / "other"
+    )
+    original.collab_dir.mkdir(parents=True)
+    other.collab_dir.mkdir(parents=True)
+    collab = CollaborationConfigBase(
+        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+    original.update_collab(collab)
+    original_path = original.path_for_collab_config(collab)
+    redirected_collab = replace(collab, enabled=False)
+    other.update_collab(redirected_collab)
+
+    state = deepcopy(original) if copy_state else original
+    state.redirect = other.collab_dir
+
+    expected_path = other.collab_dir / "fixture.json"
+    assert state.path_for_collab_config(collab) == expected_path
+    assert state.get_collab_names_without_loading() == [str(expected_path)]
+    assert state.exchanges_get() == {"fixture": redirected_collab}
+    state.delete_collab(collab)
+    assert not expected_path.exists()
+    assert original_path.is_file()
+
+
+def test_bank_yield_content(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    for name in ("A", "B"):
+        state.bank_update(BankConfig(name, 1.0), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a", RawTextSignal: "text"})
+    b = state.bank_add_content("B", {VideoMD5Signal: "b"})
+    c = state.bank_add_content("A", {RawTextSignal: "c"})
+    state.bank_content_update(
+        replace(state.bank_content_get([c])[0], disable_until_ts=0)
+    )
+    gone = state.bank_add_content("B", {VideoMD5Signal: "gone"})
+    state.bank_remove_content("B", gone)
+
+    def items(**kwargs) -> list:
+        return [
+            (i.bank_content_id, i.signal_type_name, i.signal_val)
+            for i in state.bank_yield_content(**kwargs)
+        ]
+
+    everything = [
+        (a, "video_md5", "a"),
+        (a, "raw_text", "text"),
+        (b, "video_md5", "b"),
+        (c, "raw_text", "c"),  # Disabled content is included
+    ]
+    assert items() == everything
+    assert items(batch_size=1) == everything
+    assert items(signal_type=VideoMD5Signal) == [everything[0], everything[2]]
+
+    # Can be written to while iterating
+    for item in state.bank_yield_content(batch_size=1):
+        state.bank_add_content("A", {VideoMD5Signal: item.signal_val})
+    state.bank_delete("B")
+    assert [i for i, *_ in items()] == [a, a, c, 5, 6, 7, 8]

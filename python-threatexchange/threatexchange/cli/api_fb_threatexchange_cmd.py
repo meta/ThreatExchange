@@ -295,7 +295,7 @@ class FBThreatExchangeQueryCommand(command_base.Command):
     def _resolve_privacy_groups(self, settings: CLISettings) -> t.List[int]:
         groups = list(self.privacy_groups)
         for name in self.collabs:
-            collab = settings.get_collab(name)
+            collab = settings.exchanges.exchange_get(name)
             if collab is None:
                 raise CommandError.user(f"No such collab '{name}'")
             if not isinstance(collab, FBThreatExchangeCollabConfig):

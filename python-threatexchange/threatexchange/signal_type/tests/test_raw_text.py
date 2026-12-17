@@ -1,29 +1,24 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import pytest
-from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.signal_type.index import IndexMatch
+from threatexchange.signal_type.raw_text import LevenshteinLinearSearch, RawTextSignal
 from threatexchange.signal_type.tests.signal_type_test_helper import (
-    MatchesStrAutoTest,
+    SignalTypeAutoTest,
     THashValidateCase,
     TMatchesStrCase,
 )
 import typing as t
 
 
-class TestRawTextSignal(MatchesStrAutoTest):
+class TestRawTextSignal(SignalTypeAutoTest):
     TYPE = RawTextSignal
 
     def get_validate_hash_cases(self) -> t.Iterable[THashValidateCase]:
         return [
             ("a", "a"),  # Normal case
             ("a ", "a"),  # Whitespace is trimmed
+            ("", ValueError),
         ]
-
-    @pytest.mark.skip(
-        reason="RawTextSignal is not a FileHasher, compare_hash is not supported"
-    )
-    def test_compare_hash(self) -> None:
-        pass
 
     def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
         return [
@@ -35,17 +30,19 @@ class TestRawTextSignal(MatchesStrAutoTest):
             ("a a a a a a a a a", "aaaaaaaaa", True, 0),  # Normalization removes spaces
             ("a" * 19, "a" * 18 + "b", False, 1),  # Fails threshold 95%
             ("a" * 20, "a" * 19 + "b", True, 1),  # Meets threshold with 20 chars
+            # Case is ignored, and a small edit still matches
+            (
+                "The quick brown fox jumps over the lazy dog",
+                "the QUICK brown fox jumps over the lazy dogs",
+            ),
+            ("привет мир как дела", "привет мир как дела"),
+            ("東京タワーに行きます", "東京タワーに行きます"),
+            ("привет мир как дела", "пока", False),
         ]
 
-    @pytest.mark.parametrize(
-        "input_val, expected_str",
-        [
-            ("a", "a"),
-            ("a ", "a"),
-        ],
-    )
-    def test_validate_signal_str(self, input_val: str, expected_str: str) -> None:
-        validated = self.TYPE.validate_signal_str(input_val)
-        assert validated == expected_str, (
-            f"Expected {expected_str} for input {input_val}, but got " f"{validated}"
-        )
+    def test_index_loads_old_pickle_state(self) -> None:
+        idx = LevenshteinLinearSearch.__new__(LevenshteinLinearSearch)
+        idx.__setstate__({"state": [("Hello World", 1)]})
+        assert vars(idx) == {"normalized_state": [("helloworld", 1)]}
+        matches: t.List[IndexMatch[int]] = idx.query("hello world")
+        assert [m.metadata for m in matches] == [1]

@@ -10,7 +10,7 @@ import random
 import string
 import typing as t
 
-from weighted_levenshtein import lev
+from rapidfuzz.distance import Levenshtein
 
 from threatexchange import common
 from threatexchange.content_type.content_base import ContentType
@@ -65,6 +65,7 @@ class RawTextSignal(
     """
 
     INDICATOR_TYPE = "TEXT_STRING"
+    DEFAULT_PCT_DIFF_THRESHOLD = 5.0
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -72,12 +73,15 @@ class RawTextSignal(
 
     @classmethod
     def matches_str(
-        cls, signal: str, haystack: str, pct_diff_threshold: float = 5.0
+        cls,
+        signal: str,
+        haystack: str,
+        pct_diff_threshold: float = DEFAULT_PCT_DIFF_THRESHOLD,
     ) -> signal_base.SignalComparisonResult:
         assert 0 < pct_diff_threshold <= 100
         a = common.normalize_string(signal)
         b = common.normalize_string(haystack)
-        max_match_distance = len(a) - len(a) * (100 - pct_diff_threshold) / 100
+        max_match_distance = cls._max_match_distance(a, pct_diff_threshold)
 
         ldiff = abs(len(a) - len(b))
 
@@ -86,12 +90,17 @@ class RawTextSignal(
                 ldiff, max_match_distance
             )
 
-        distance: float = lev(a, b)
+        distance = Levenshtein.distance(a, b)
 
         return signal_base.SignalComparisonResult(
             distance <= max_match_distance,
             RawTextDistance.from_levenshtein(a, distance),
         )
+
+    @staticmethod
+    def _max_match_distance(normalized_signal: str, pct_diff_threshold: float) -> float:
+        n = len(normalized_signal)
+        return n - n * (100 - pct_diff_threshold) / 100
 
     @classmethod
     def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:
@@ -102,7 +111,7 @@ class RawTextSignal(
         """
         Generate eight space-separated groups of six lowercase ASCII letters.
 
-        These are synthetic strings for the ASCII-based matcher, not natural text.
+        These are synthetic strings, not natural text.
         """
         source = rng if rng is not None else random
         return " ".join(
@@ -125,6 +134,40 @@ class RawTextSignal(
         ]
 
 
-class LevenshteinLinearSearch(signal_base.TrivialLinearSearchMatchIndex):
-    _SIGNAL_TYPE = RawTextSignal
-    # Could also convert these on ingestion
+class LevenshteinLinearSearch(index.SignalTypeIndex[index.T]):
+    """Linear search over signals normalized once, when they are added."""
+
+    def __init__(self) -> None:
+        self.normalized_state: t.List[t.Tuple[str, index.T]] = []
+
+    def add(self, signal_str: str, entry: index.T) -> None:
+        self.normalized_state.append((common.normalize_string(signal_str), entry))
+
+    def query(self, query_hash: str) -> t.List[index.IndexMatch[index.T]]:
+        # Same result as matches_str on each entry, without its per-entry overhead
+        b = common.normalize_string(query_hash)
+        len_b = len(b)
+        pct = RawTextSignal.DEFAULT_PCT_DIFF_THRESHOLD
+        ret = []
+        for a, payload in self.normalized_state:
+            max_dist = RawTextSignal._max_match_distance(a, pct)
+            if abs(len(a) - len_b) > max_dist:
+                continue
+            distance = Levenshtein.distance(a, b, score_cutoff=int(max_dist))
+            if distance <= max_dist:
+                ret.append(
+                    index.IndexMatch(
+                        RawTextDistance.from_levenshtein(a, distance), payload
+                    )
+                )
+        return ret
+
+    def __setstate__(self, d: t.Dict[str, t.Any]) -> None:
+        """Implemented for pickle version compatibility."""
+        # 1.2.19 => next:
+        ### field 'state' (raw signals) replaced by 'normalized_state'
+        if "state" in d:
+            d["normalized_state"] = [
+                (common.normalize_string(s), entry) for s, entry in d.pop("state")
+            ]
+        self.__dict__ = d

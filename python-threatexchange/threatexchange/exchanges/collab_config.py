@@ -5,7 +5,6 @@ Settings used to inform a SignalExchangeAPI what to fetch
 """
 
 from dataclasses import dataclass
-import typing as t
 
 
 @dataclass
@@ -53,15 +52,3 @@ class CollaborationConfigWithDefaults(CollaborationConfigBase):
     # not_owners: t.Set[int] = field(default_factory=set)
     # only_tags: t.Set[str] = field(default_factory=set)
     # not_tags: t.Set[str] = field(default_factory=set)
-
-
-class CollaborationConfigStoreBase:
-    def get_all_collabs(self) -> t.List[CollaborationConfigBase]:
-        """
-        Get all CollaborationConfigs, already resolved to the correct type
-        """
-        raise NotImplementedError
-
-    def get_collab(self, name: str) -> t.Optional[CollaborationConfigBase]:
-        """Get a specific collab config by name"""
-        return next((c for c in self.get_all_collabs() if c.name == name), None)

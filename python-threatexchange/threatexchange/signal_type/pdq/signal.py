@@ -4,11 +4,10 @@
 Wrapper around the Photo PDQ signal type.
 """
 
+from dataclasses import dataclass, field
 import typing as t
-import re
 import random
 
-from threatexchange.signal_type.pdq.pdq_hasher import pdq_from_bytes
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.signal_type import signal_base
@@ -22,11 +21,14 @@ from threatexchange.signal_type.pdq.pdq_utils import (
 from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
 )
-from threatexchange.signal_type.pdq.pdq_index import PDQIndex
+
+# numpy and faiss are slow to import, so the modules using them load on first use
+if t.TYPE_CHECKING:
+    from threatexchange.signal_type.pdq.pdq_index import PDQIndex
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class PdqSignal(
-    bytes,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,
@@ -44,40 +46,13 @@ class PdqSignal(
     Which distance to use can differ based on the type of content being
     searched for. While the PDQ documentation suggests certain thresholds,
     they can sometimes vary depending on what you are comparing against.
-
-    Instances are immutable 32-byte values without instance attributes or
-    weak references. Use ``fromStr`` to parse hex text and ``str`` to produce
-    canonical lowercase hex.
     """
 
-    # All supporting signal bases must be slotted for this value to have no dict.
-    __slots__ = ()
-
-    def __new__(cls, packed: bytes) -> t.Self:
-        """Construct from exactly 32 immutable packed bytes in hex display order."""
-        # Normalize bytes subclasses without invoking their conversion overrides.
-        packed = bytes.__bytes__(packed)
-        if len(packed) != BITS_IN_PDQ // 8:
-            raise ValueError("PDQ hash must be 32 bytes")
-        return super().__new__(cls, packed)
-
-    @classmethod
-    def fromStr(cls, signal_str: str) -> t.Self:
-        """
-        Decode hex text with ``bytes.fromhex`` and require exactly 32 bytes.
-
-        Uppercase digits and ASCII whitespace between byte pairs are allowed.
-        """
-        return cls(bytes.fromhex(signal_str))
-
-    def __str__(self) -> str:
-        return self.hex()
-
-    INDICATOR_TYPE = "HASH_PDQ"
+    INDICATOR_TYPE: t.ClassVar[str] = "HASH_PDQ"
 
     # This may need to be updated (TODO make more configurable)
     # Images with less than quality 50 are too unreliable to match on
-    QUALITY_THRESHOLD = 50
+    QUALITY_THRESHOLD: t.ClassVar[int] = 50
 
     # Hamming distance used by get_similar_signal() for each SimilarityLevel.
     # For reference, two unrelated random hashes average 128 bits apart.
@@ -89,20 +64,38 @@ class PdqSignal(
         SimilarityLevel.FAR: 90,
     }
 
+    as_bytes: bytes
+
+    def __post_init__(self) -> None:
+        if len(self.as_bytes) != BITS_IN_PDQ // 8:
+            raise ValueError("PDQ hash must be 32 bytes")
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Decode hex text with ``bytes.fromhex`` and require exactly 32 bytes.
+
+        Uppercase digits and ASCII whitespace between byte pairs are allowed.
+        """
+        return cls(bytes.fromhex(signal_str))
+
+    def __str__(self) -> str:
+        return self.as_bytes.hex()
+
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
         return [PhotoContent]
 
     @classmethod
-    def get_index_cls(cls) -> t.Type[PDQIndex]:
+    def get_index_cls(cls) -> t.Type["PDQIndex"]:
+        from threatexchange.signal_type.pdq.pdq_index import PDQIndex
+
         return PDQIndex
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
         """PDQ hash contains 64 hexidecimal characters."""
-        if not re.match("^[0-9a-f]{64}$", signal_str):
-            raise ValueError("invalid PDQ hash")
-        return signal_str
+        return str(cls(bytes.fromhex(signal_str)))
 
     @classmethod
     def compare_hash(
@@ -118,6 +111,8 @@ class PdqSignal(
 
     @classmethod
     def hash_from_bytes(cls, bytes_: bytes) -> str:
+        from threatexchange.signal_type.pdq.pdq_hasher import pdq_from_bytes
+
         pdq_hash, quality = pdq_from_bytes(bytes_)
         if quality < cls.QUALITY_THRESHOLD:
             return ""

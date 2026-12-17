@@ -17,19 +17,21 @@ from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
-    TCollabConfig,
     TSignalExchangeAPICls,
 )
 from threatexchange.content_type import content_base
-from threatexchange.exchanges import fetch_state
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
-from threatexchange.cli.cli_state import CliSimpleState, CliIndexStore
-from threatexchange.cli.collab_config_store import FileCollaborationConfigStore
+from threatexchange.classifier.classifier import Classifier
+from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
+from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
+from threatexchange.cli.storage.file_collaboration_config_store import (
+    FileCollaborationConfigStore,
+)
 from threatexchange.storage import interfaces as iface
-from threatexchange.storage.local_dbm import DBMStore
 from threatexchange.utils import dataclass_json
 
 CONFIG_FILENAME = "config.json"
@@ -47,7 +49,7 @@ class CLiConfig:
     # Every item needs a default for backwards compatibility
 
 
-class CliState(FileCollaborationConfigStore):
+class CliState:
     """
     A wrapper around stateful information stored for the CLI.
 
@@ -59,11 +61,16 @@ class CliState(FileCollaborationConfigStore):
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
     ):
-        super().__init__(fetch_types, dir)
+        self._dir = dir.expanduser()
+        self.collab_config_store = FileCollaborationConfigStore(fetch_types, dir)
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
-        for d in (self.collab_dir, self.index_dir, self.fetched_state_dir):
+        for d in (
+            self.collab_config_store.collab_dir,
+            self.index_dir,
+            self.fetched_state_dir,
+        ):
             if not d.is_dir():
                 d.mkdir(parents=True)
         cfg = self.config_file
@@ -86,6 +93,10 @@ class CliState(FileCollaborationConfigStore):
     def config_file(self) -> pathlib.Path:
         return self._dir / "config.json"
 
+    @property
+    def core_iface_configs_file(self) -> pathlib.Path:
+        return self._dir / "core_iface_configs.json"
+
     def get_persistent_config(self) -> CLiConfig:
         return dataclass_json.dataclass_load_file(
             self.config_file, CLiConfig, default=CLiConfig()
@@ -93,12 +104,6 @@ class CliState(FileCollaborationConfigStore):
 
     def update_persistent_config(self, config: CLiConfig):
         dataclass_json.dataclass_dump_file(self.config_file, config)
-
-    def dir_for_fetched_state(
-        self,
-        api: t.Type[SignalExchangeAPI],
-    ) -> pathlib.Path:
-        return self.fetched_state_dir / f"{api.get_name()}/"
 
 
 @dataclass
@@ -108,80 +113,66 @@ class _SignalExchangeAccessor:
     _parent: "CLISettings"
 
     def get_all(self) -> t.ValuesView[TSignalExchangeAPICls]:
-        return self._parent._mapping.exchange.api_by_name.values()
-
-    def get_instance_for_collab(self, collab: TCollabConfig) -> SignalExchangeAPI[
-        TCollabConfig,
-        fetch_state.FetchCheckpointBase,
-        fetch_state.FetchedSignalMetadata,
-        t.Any,
-        t.Any,
-    ]:
-        api_cls = self._parent._mapping.exchange.api_by_name[collab.api]
-        return api_cls.for_collab(collab)
+        return self._parent.exchanges.exchange_apis_get_installed().values()
 
     def __iter__(self) -> t.Iterator[TSignalExchangeAPICls]:
         yield from self.get_all()
 
 
-@dataclass
-class _FetchStoreAccessor:
-    """Convenience wrapper for operations on the state"""
-
-    _parent: "CLISettings"
-
-    def empty(self) -> bool:
-        """Return the collabs with stored state"""
-        collabs = self._parent.get_all_collabs()
-        return not any(
-            collab for collab in collabs if self.get_for_collab(collab).exists(collab)
-        )
-
-    def get_for_api(self, api: t.Type[SignalExchangeAPI]) -> CliSimpleState:
-        return CliSimpleState(api, self._parent._state.dir_for_fetched_state(api))
-
-    def get_for_collab(
-        self, collab: collab_config.CollaborationConfigBase
-    ) -> CliSimpleState:
-        return self.get_for_api(self._parent._mapping.exchange.api_by_name[collab.api])
-
-
-class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
+class CLISettings:
     """
-    A God object for all miscellanious persisted state to make the CLI work
+    A God object for all miscellanious persisted state to make the CLI work.
+
+    Passed into
     """
 
     def __init__(
         self,
         mapping: FunctionalityMapping,
         cli_state: CliState,
-        storage: DBMStore,
+        *,
+        classifier_types: t.Sequence[t.Type[Classifier]] = (),
     ) -> None:
         self._mapping = mapping
         self._state = cli_state
-        # TODO: switch to a unified store once DBMStore covers all CLI storage needs
-        self._storage = storage
         self._sample_message_printed = False
         self._config: t.Optional[CLiConfig] = None
         self.index = CliIndexStore(cli_state.index_dir)
-        self.fetched_state = _FetchStoreAccessor(self)
+        self.fetched_state = FetchStoreAccessor(
+            lambda: cli_state.fetched_state_dir,
+            mapping.exchange.api_by_name,
+            lambda: get_collabs_with_sample(self),
+        )
         self.apis = _SignalExchangeAccessor(self)
+        self.core_iface_configs = CoreIfaceConfigs(
+            cli_state.core_iface_configs_file,
+            signal_types=mapping.signal_and_content.signal_type_by_name.values(),
+            content_types=mapping.signal_and_content.content_by_name.values(),
+            classifier_types=classifier_types,
+        )
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
         )
 
-    def _create_or_update_signal_type_override(
-        self, signal_type: str, enabled_ratio: float
-    ) -> None:
-        self._storage._create_or_update_signal_type_override(signal_type, enabled_ratio)
+    @property
+    def exchanges(self) -> iface.ISignalExchangeStore:
+        return self._state.collab_config_store
 
-    def get_signal_type_configs(self) -> t.Mapping[str, iface.SignalTypeConfig]:
-        """Return all installed signal types, merged with any stored overrides."""
-        return self._storage.get_signal_type_configs()
+    @property
+    def banks(self) -> iface.IBankStore:
+        return self._state.collab_config_store
 
-    def get_content_type_configs(self) -> t.Mapping[str, iface.ContentTypeConfig]:
-        """Return all installed content types, merged with any stored overrides."""
-        return self._storage.get_content_type_configs()
+    @property
+    def signal_types(self) -> iface.ISignalTypeConfigStore:
+        return self.core_iface_configs
+
+    @property
+    def content_types(self) -> iface.IContentTypeConfigStore:
+        return self.core_iface_configs
+
+    @property
+    def classifiers(self) -> iface.IClassifierTypeConfigStore:
+        return self.core_iface_configs
 
     def get_content_type(self, name: str) -> t.Type[content_base.ContentType]:
         """Get a content type by name."""
@@ -207,26 +198,8 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
     ) -> t.List[t.Type[signal_base.SignalType]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
-    @property
-    def in_demo_mode(self) -> bool:
-        """Has no live collabs"""
-        return not self._state.get_all_collabs()
-
-    def get_all_collabs(
-        self, *, default_to_sample: bool = True
-    ) -> t.List[collab_config.CollaborationConfigBase]:
-        if self.in_demo_mode and default_to_sample:
-            return [self._get_sample_collab()]
-        # Should this check whether the APIs are all valid?
-        return self._state.get_all_collabs()
-
-    def get_collab(
-        self,
-        name: str,
-    ) -> t.Optional[collab_config.CollaborationConfigBase]:
-        return self._state.get_collab(name)
-
-    def _get_sample_collab(self) -> collab_config.CollaborationConfigBase:
+    def get_sample_collab(self) -> collab_config.CollaborationConfigBase:
+        """Return the demo collaboration, announcing it once per CLI session."""
         if not self._sample_message_printed:
             print(
                 (
@@ -237,11 +210,14 @@ class CLISettings(iface.ISignalTypeConfigStore, iface.IContentTypeConfigStore):
             )
             self._sample_message_printed = True
         return collab_config.CollaborationConfigBase(
-            "Sample Signals", StaticSampleSignalExchangeAPI.get_name(), enabled=True
+            "SAMPLE_SIGNALS", StaticSampleSignalExchangeAPI.get_name(), enabled=True
         )
 
-    def get_collabs_for_api(
-        self, api: SignalExchangeAPI
-    ) -> t.List[collab_config.CollaborationConfigBase]:
-        api_name = api.get_name()
-        return [c for c in self.get_all_collabs() if c.api == api_name]
+
+def get_collabs_with_sample(
+    settings: CLISettings,
+) -> t.List[collab_config.CollaborationConfigBase]:
+    """Select the sample for fetch and dataset commands, not for config lookups."""
+    return list(settings.exchanges.exchanges_get().values()) or [
+        settings.get_sample_collab()
+    ]

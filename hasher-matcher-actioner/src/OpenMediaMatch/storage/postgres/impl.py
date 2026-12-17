@@ -617,9 +617,12 @@ class DefaultOMMStore(IFlaskUnifiedStore):
             .options(
                 joinedload(database.BankContent.imported_from).joinedload(
                     database.ExchangeData.collab
-                )
+                ),
+                joinedload(database.BankContent.bank),
             )
             .filter(database.BankContent.id.in_(ids))
+            # Lookup responses list matches in this order; the join alone loses it
+            .order_by(database.BankContent.id)
             .all()
         )
         return [b.as_storage_iface_cls() for b in contents]

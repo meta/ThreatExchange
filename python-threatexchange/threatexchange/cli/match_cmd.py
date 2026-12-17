@@ -11,23 +11,27 @@ import logging
 import pathlib
 import typing as t
 import tempfile
-from datetime import datetime
-import textwrap
+
 
 from threatexchange import common
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import FlexInputAction
+from threatexchange.cli.content_input import (
+    ContentInput,
+    parse_hash_rows,
+    resolve_inputs,
+    signal_types_for_content,
+    validate_signal,
+)
+from threatexchange.cli.helpers import restore_dashdash
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import (
-    BytesHasher,
     SignalType,
     MatchesStr,
-    TextHasher,
     FileHasher,
 )
 from threatexchange.signal_type.index import (
@@ -37,12 +41,10 @@ from threatexchange.signal_type.index import (
     SignalSimilarityInfo,
     T,
 )
-from threatexchange.storage.interfaces import (
-    SignalQueryHistoryRecord,
-    ISignalQueryHistoryStore,
-)
+from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 TMatcher = t.Callable[[pathlib.Path], t.List[IndexMatch]]
+TGetIndex = t.Callable[[t.Type[SignalType]], t.Optional[SignalTypeIndex]]
 
 
 @dataclass
@@ -68,17 +70,40 @@ class MatchCommand(command_base.Command):
     even if you can fetch them. Any matches will be printed to screen.
 
     # Input
-    You can pass in data to the command in a few different ways:
+    The arguments are an optional content type or signal type, followed by
+    the inputs. A file named like a type can be given as ./photo.
     ```
-    # As an input file that contains one signal
+    # A file, with its content type inferred from it
+    $ threatexchange match my_photo.jpg
+
+    # A file, with an explicit content type
     $ threatexchange match photo my_photo.jpg
 
-    # As stdin
-    $ echo This is my cool text | threatexchange match text -
+    # Inline text
+    $ threatexchange match -- This is my cool text
 
-    # Inline
-    $ threatexchange match text -- This is my cool text
+    # As stdin, which can also be the output of the hash command
+    $ echo This is my cool text | threatexchange match text -
+    $ threatexchange hash photo my_photo.jpg | threatexchange match
+
+    # Signal values, by naming the signal type
+    $ threatexchange match pdq <hash>
+    $ threatexchange match -S pdq <hash>
+
+    # The signals from an earlier match, by the id it printed
+    $ threatexchange match m244083ed-f3e3-4468-8104-cc0b9add7f36
     ```
+
+    Without a content type, files and URLs are matched by their extension,
+    or by their contents if the extension is unknown. Input where every line
+    looks like "<signal type> <value>" (as the hash command prints) is matched
+    as signal values. Anything that is not a file, URL, `-` or `--` is a
+    signal value, which needs --only-signal (-S) or a leading signal type.
+
+    A match history id is "m" followed by a UUID, and is read as one even if
+    a file with the same name exists. A leading content type or signal type
+    limits which of its signals are matched. Matching one doesn't record a
+    new id. See `threatexchange dataset history`.
 
     # Output
     The output of this command is in the following format:
@@ -105,15 +130,7 @@ class MatchCommand(command_base.Command):
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
-        ap.add_argument(
-            "content_type",
-            **common.argparse_choices_pre_type_kwargs(
-                sorted(settings.get_content_type_configs().keys()),
-                settings.get_content_type,
-            ),
-            help="what kind of content to match",
-        )
-
+        content_types = sorted(settings.content_types.get_content_type_configs())
         ap.add_argument(
             "--only-signal",
             "-S",
@@ -132,14 +149,21 @@ class MatchCommand(command_base.Command):
                 "match precomputed signals. With multiple signal types and no -S,"
                 " each row must start with '<signal_type> <signal_value>' as printed"
                 " by ordinary hash output. With -S, a matching prefix is optional."
+                " Only needed when a content type is given, or to force input"
+                " that could be content to be read as signals."
             ),
         )
 
         ap.add_argument(
-            "files",
+            "inputs",
             nargs=argparse.REMAINDER,
-            action=FlexInputAction,
-            help="list of files or -- to interpret remainder as a string",
+            metavar="[content_type|signal_type] input",
+            help=(
+                f"optional content type ({', '.join(content_types)}) or signal type,"
+                " then files, URLs, - for stdin, -- to interpret the remainder as"
+                " text, match history ids (m<uuid>), or signal values."
+                " With no inputs, reads stdin."
+            ),
         )
 
         ap.add_argument(
@@ -168,97 +192,85 @@ class MatchCommand(command_base.Command):
 
     def __init__(
         self,
-        content_type: t.Type[ContentType],
+        inputs: t.List[str],
         only_signal: t.Optional[t.Type[SignalType]],
         hashes: bool,
-        files: list[tuple[pathlib.Path, SignalQueryHistoryRecord]],
         show_false_positives: bool,
         hide_disputed: bool,
         all: bool,
         rotations: bool = False,
     ) -> None:
-        self.content_type = content_type
+        self.inputs = restore_dashdash(inputs)
         self.only_signal = only_signal
         self.as_hashes = hashes
         self.show_false_positives = show_false_positives
         self.hide_disputed = hide_disputed
-        self.files = files
         self.all = all
         self.rotations = rotations
 
-        if only_signal and content_type not in only_signal.get_content_types():
-            raise CommandError(
-                f"{only_signal.get_name()} does not "
-                f"apply to {content_type.get_name()}",
-                2,
-            )
-
-        if self.rotations and not issubclass(content_type, PhotoContent):
-            raise CommandError(
-                "--rotations flag is only available for Photo content type", 2
-            )
-
     def execute(self, settings: CLISettings) -> None:
+        inputs = self._resolve_inputs(settings)
+
         if not settings.index.list():
-            if not settings.in_demo_mode:
+            if settings.exchanges.exchanges_get():
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
 
-        signal_types = settings.get_signal_types_for_content(self.content_type)
+        indices: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
 
-        if self.only_signal:
-            signal_types = [self.only_signal]
-        types: t.Tuple[type, ...] = (FileHasher, MatchesStr)
-        if self.as_hashes:
-            types = (BytesHasher, TextHasher, FileHasher)
-        signal_types = [s for s in signal_types if issubclass(s, types)]
-        # Infer from the applicable types, even if only one of them has an index.
-        hash_types_by_name = (
-            {s.get_name(): s for s in signal_types}
-            if self.as_hashes and len(signal_types) > 1
-            else {}
-        )
+        def get_index(s_type: t.Type[SignalType]) -> t.Optional[SignalTypeIndex]:
+            if self.only_signal not in (None, s_type):
+                return None
+            if s_type not in indices:
+                indices[s_type] = settings.index.load(s_type)
+                if indices[s_type] is None:
+                    logging.info("No index for %s, skipping", s_type.get_name())
+            return indices[s_type]
 
-        logging.info(
-            "Signal types that apply: %s",
-            ", ".join(s.get_name() for s in signal_types) or "None!",
-        )
-
-        indices: t.Dict[t.Type[SignalType], SignalTypeIndex] = {}
-        for s_type in signal_types:
-            index = settings.index.load(s_type)
-            if index is None:
-                logging.info("No index for %s, skipping", s_type.get_name())
-                continue
-            indices[s_type] = index
-
-        if not indices and not hash_types_by_name:
-            self.stderr("No data to match against")
-            return
         with settings.history as history:
-            for path, hist_record in self.files:
-                results: t.Iterable[
-                    t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]
-                ]
+            for inp in inputs:
+                results: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]
 
-                if self.as_hashes:
+                if inp.path is None:
+                    results = _match_history_record(
+                        inp.record, inp.hash_types, get_index
+                    )
+                elif inp.content_type is None:
                     results = _match_hashes(
-                        path,
-                        indices,
-                        hash_types_by_name,
-                        strip_prefix=self.only_signal is not None,
+                        inp.path,
+                        inp.hash_types,
+                        get_index,
+                        strip_prefix=inp.strip_prefix,
                     )
                 else:
-                    self.stderr(f"m{hist_record.id}")
-                    results = [
-                        (s_type, result)
-                        for s_type, index in indices.items()
-                        for result in _match_file(
-                            path, s_type, index, hist_record, rotations=self.rotations
+                    signal_types = self._signal_types_for_content(
+                        settings, inp.content_type
+                    )
+                    logging.info(
+                        "Signal types that apply to %s: %s",
+                        inp.path,
+                        ", ".join(s.get_name() for s in signal_types) or "None!",
+                    )
+                    results = []
+                    for s_type in signal_types:
+                        index = get_index(s_type)
+                        if index is None:
+                            continue
+                        results.extend(
+                            (s_type, result)
+                            for result in _match_file(
+                                inp.path,
+                                s_type,
+                                index,
+                                inp.record,
+                                rotations=self.rotations,
+                            )
                         )
-                    ]
-                    history.append(hist_record)
+                    if inp.record.signal_type_name_to_signal:
+                        self.stderr(f"m{inp.record.id}")
+                        inp.record.content_type_name = inp.content_type.get_name()
+                        history.append(inp.record)
 
                 seen = set()  # TODO - maybe take the highest certainty?
                 for s_type, r in results:
@@ -277,8 +289,67 @@ class MatchCommand(command_base.Command):
                             s_type.get_name(), distance_str, f"({collab})", fetched_data
                         )
 
-        if not indices:
+        if not any(indices.values()):
             self.stderr("No data to match against")
+
+    def _signal_types_for_content(
+        self, settings: CLISettings, content_type: t.Type[ContentType]
+    ) -> t.List[t.Type[SignalType]]:
+        return signal_types_for_content(settings, content_type, self.only_signal)
+
+    def _resolve_inputs(self, settings: CLISettings) -> t.List[ContentInput]:
+        ret = resolve_inputs(
+            settings,
+            self.inputs,
+            only_signal=self.only_signal,
+            as_hashes=self.as_hashes,
+            verb="match",
+        )
+        for inp in ret:
+            if inp.path is None and self.rotations:
+                raise CommandError.user(
+                    "--rotations can't be used with match history ids, "
+                    "since the hashes of rotations are not recorded"
+                )
+            if (
+                self.rotations
+                and inp.content_type is not None
+                and not issubclass(inp.content_type, PhotoContent)
+            ):
+                raise CommandError(
+                    "--rotations flag is only available for Photo content type", 2
+                )
+        return ret
+
+
+def _match_history_record(
+    record: SignalQueryHistoryRecord,
+    hash_types: t.Sequence[t.Type[SignalType]],
+    get_index: TGetIndex,
+) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    """
+    Match the signals recorded by an earlier match.
+
+    Signals of other types, or without an index, are skipped.
+    """
+    types_by_name = {s_type.get_name(): s_type for s_type in hash_types}
+    ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
+    matched_any_type = False
+    for st_name, signal in record.signal_type_name_to_signal.items():
+        s_type = types_by_name.get(st_name)
+        index = None if s_type is None else get_index(s_type)
+        if s_type is None or index is None:
+            logging.info(
+                "Skipping %s from m%s, which doesn't apply", st_name, record.id
+            )
+            continue
+        matched_any_type = True
+        ret.extend(_query_signal(s_type, index, signal, f"m{record.id}"))
+    if not matched_any_type:
+        MatchCommand.stderr(
+            f"m{record.id} has no signals that apply, so nothing was matched"
+        )
+    return ret
 
 
 def _match_file(
@@ -335,76 +406,33 @@ def _match_file(
     return all_matches
 
 
-def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType]) -> str:
-    """
-    Remove a leading "<signal_type name> " from a line, if present.
-
-    This is the format the hash command prints, e.g. "pdq <hash>".
-
-    This is ambiguous for a signal type whose values can start with its own
-    name, since "<name> foo" would be read as "foo". None of the signal types
-    that --hashes supports (hash-based ones, such as pdq or the md5 types) can
-    look like that today.
-    """
-    parts = line.split(None, 1)
-    if len(parts) == 2 and parts[0] == s_type.get_name():
-        return parts[1]
-    return line
-
-
 def _match_hashes(
     path: pathlib.Path,
-    indices: t.Mapping[t.Type[SignalType], SignalTypeIndex],
-    hash_types_by_name: t.Mapping[str, t.Type[SignalType]],
+    hash_types: t.Sequence[t.Type[SignalType]],
+    get_index: TGetIndex,
     *,
     strip_prefix: bool,
 ) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
     """
-    Route ordinary hash rows in input order, or use the sole candidate type.
+    Match rows of signal values (see parse_hash_rows).
 
     Known types without an index are skipped, not reinterpreted as another type.
     Collect results before printing so a bad row does not partially print a file.
     """
     ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
-    for line_number, line in enumerate(path.read_text().splitlines(), 1):
-        hash = line.strip()
-        if not hash:
-            continue
-        if hash_types_by_name:
-            parts = hash.split(None, 1)
-            # The unletterbox format has a leading space; ordinary hash rows do not.
-            if (
-                line[0].isspace()
-                or len(parts) != 2
-                or parts[0] not in hash_types_by_name
-            ):
-                choices = ", ".join(hash_types_by_name)
-                raise CommandError(
-                    f"{path}:{line_number}: expected '<signal_type> <signal_value>' "
-                    f"at the start of the line (one of: {choices}); "
-                    "use --only-signal (-S) for bare values",
-                    2,
-                )
-            s_type = hash_types_by_name[parts[0]]
-            hash = parts[1]
-        else:
-            (s_type,) = indices
-            if strip_prefix:
-                hash = _strip_signal_type_prefix(hash, s_type)
-        index = indices.get(s_type)
+    for s_type, hash in parse_hash_rows(path, hash_types, strip_prefix=strip_prefix):
+        index = get_index(s_type)
         if index is None:
             continue
-        try:
-            hash = s_type.validate_signal_str(hash)
-        except Exception:
-            logging.exception("%s failed verification on %s", s_type.get_name(), hash)
-            hash_repr = repr(hash)
-            if len(hash_repr) > 50:
-                hash_repr = hash_repr[:47] + "..."
-            raise CommandError(
-                f"{hash_repr} from {path} is not a valid hash for {s_type.get_name()}",
-                2,
-            )
-        matches = index.query(hash)
-        ret.extend((s_type, _IndexMatchWithRotation(match=match)) for match in matches)
+        ret.extend(_query_signal(s_type, index, hash, str(path)))
     return ret
+
+
+def _query_signal(
+    s_type: t.Type[SignalType], index: SignalTypeIndex, signal: str, source: str
+) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    """Validate a signal from source (for error messages), then query it"""
+    signal = validate_signal(s_type, signal, source)
+    return [
+        (s_type, _IndexMatchWithRotation(match=match)) for match in index.query(signal)
+    ]
