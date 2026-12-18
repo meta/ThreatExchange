@@ -42,6 +42,8 @@ with warnings.catch_warnings():
     from threatexchange.signal_type.pdq import signal
 
 from threatexchange.classifier.classifier import Classifier
+from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
+from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.cli.exceptions import CommandError
 from threatexchange import interface_validation
 from threatexchange.content_type.content_base import ContentType
@@ -104,6 +106,13 @@ _DEFAULT_SIGNAL_TYPES: t.Sequence[t.Type[SignalType]] = [
     url_signal.URLSignal,
     url_md5.UrlMD5Signal,
     trend_query.TrendQuerySignal,
+]
+
+# Each classifier's get_default_enabled_ratio() decides whether it runs
+# before it is configured with `config classifier edit`.
+_DEFAULT_CLASSIFIERS: t.Sequence[t.Type[Classifier]] = [
+    DummyTextClassifier,
+    OpenAIModerationClassifier,
 ]
 
 
@@ -294,7 +303,7 @@ def _get_settings(
         CLISettings(
             interface_validation.FunctionalityMapping(signals, apis),
             state,
-            classifier_types=extensions.classifier_types,
+            classifier_types=list(_DEFAULT_CLASSIFIERS) + extensions.classifier_types,
         ),
         extensions,
     )

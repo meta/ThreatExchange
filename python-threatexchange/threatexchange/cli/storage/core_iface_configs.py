@@ -44,9 +44,10 @@ class CoreIfaceConfigs(
 
     Only currently installed types are returned, but overrides are retained
     when an extension is removed. Unconfigured signal and content types are
-    on by default; unconfigured classifiers are off by default. Unknown
-    top-level keys are left untouched on write, and a write
-    only replaces the section it changes.
+    on by default. Unconfigured classifiers use their
+    `Classifier.get_default_enabled_ratio()`, which is off unless the
+    classifier overrides it. Unknown top-level keys are left untouched on
+    write, and a write only replaces the section it changes.
 
     Use one writer at a time: concurrent updates can overwrite one another.
     """
@@ -163,9 +164,17 @@ class CoreIfaceConfigs(
         types = self._classifier_types_by_name()
         ratios = self._section(self._read(), _CLASSIFIERS)
         return {
-            name: ClassifierTypeConfig(float(ratios.get(name, 0.0)), classifier_type)
+            name: ClassifierTypeConfig(
+                float(ratios.get(name, classifier_type.get_default_enabled_ratio())),
+                classifier_type,
+            )
             for name, classifier_type in types.items()
         }
+
+    def get_configured_classifier_names(self) -> set[str]:
+        """Names of installed classifiers whose ratio is stored, not defaulted."""
+        types = self._classifier_types_by_name()
+        return set(self._section(self._read(), _CLASSIFIERS)) & set(types)
 
     def set_classifier_enabled_ratio(self, name: str, enabled_ratio: float) -> None:
         """Persist the ratio of a uniquely named, installed classifier."""

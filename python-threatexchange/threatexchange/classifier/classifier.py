@@ -127,6 +127,17 @@ class Classifier(abc.ABC):
         pass
 
     @classmethod
+    def get_default_enabled_ratio(cls) -> float:
+        """
+        The enabled ratio to use when none has been configured.
+
+        Between 0.0 (off) and 1.0 (on). Defaults to off, because many
+        classifiers need credentials or cost money per call. Override this
+        for a classifier that is cheap and safe to run on everything.
+        """
+        return 0.0
+
+    @classmethod
     def get_with_default_settings(cls: t.Type[Self]) -> Self:
         """
         Create an instance with default settings.

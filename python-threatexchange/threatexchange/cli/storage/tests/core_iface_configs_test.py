@@ -155,3 +155,63 @@ def test_invalid_section_only_breaks_its_own_type(path: Path) -> None:
     with pytest.raises(ValueError, match="Invalid enabled ratio"):
         store.set_classifier_enabled_ratio(_CLASSIFIER, 1.0)
     assert path.read_text() == contents
+
+
+class _OnByDefaultClassifier(SyntheticClassifier):
+    @classmethod
+    def get_name(cls) -> str:
+        return "on_by_default"
+
+    @classmethod
+    def get_default_enabled_ratio(cls) -> float:
+        return 1.0
+
+
+def _store_with_default_on(path: Path) -> CoreIfaceConfigs:
+    return CoreIfaceConfigs(
+        path, classifier_types=[SyntheticClassifier, _OnByDefaultClassifier]
+    )
+
+
+def test_unconfigured_classifier_uses_its_default_ratio(path: Path) -> None:
+    store = _store_with_default_on(path)
+    configs = store.get_classifier_type_configs()
+    assert configs[_CLASSIFIER].enabled_ratio == 0.0
+    assert configs["on_by_default"].enabled_ratio == 1.0
+    assert store.get_enabled_classifier_types(seed=0) == {
+        "on_by_default": _OnByDefaultClassifier
+    }
+    assert store.get_configured_classifier_names() == set()
+    assert not path.exists()
+
+
+def test_configured_ratio_overrides_default(path: Path) -> None:
+    store = _store_with_default_on(path)
+    store.set_classifier_enabled_ratio("on_by_default", 0.0)
+    store.set_classifier_enabled_ratio(_CLASSIFIER, 0.0)
+    reloaded = _store_with_default_on(path)
+    configs = reloaded.get_classifier_type_configs()
+    assert configs["on_by_default"].enabled_ratio == 0.0
+    assert reloaded.get_enabled_classifier_types(seed=0) == {}
+    # A ratio equal to the default still counts as configured.
+    assert reloaded.get_configured_classifier_names() == {
+        "on_by_default",
+        _CLASSIFIER,
+    }
+
+
+def test_configured_names_skip_uninstalled(path: Path) -> None:
+    path.write_text(json.dumps({"classifiers": {"gone": 1.0, _CLASSIFIER: 0.5}}))
+    assert _store(path).get_configured_classifier_names() == {_CLASSIFIER}
+
+
+def test_invalid_default_ratio_errors(path: Path) -> None:
+    class BadDefault(SyntheticClassifier):
+        @classmethod
+        def get_default_enabled_ratio(cls) -> float:
+            return 2.0
+
+    with pytest.raises(ValueError, match="between 0.0 and 1.0"):
+        CoreIfaceConfigs(
+            path, classifier_types=[BadDefault]
+        ).get_classifier_type_configs()

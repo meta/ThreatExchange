@@ -17,6 +17,7 @@ import typing as t
 from threatexchange.exchanges.clients.fb_threatexchange.api import ThreatExchangeAPI
 from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
 from threatexchange import common, interface_validation
+from threatexchange.classifier.classifier import Classifier
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.exceptions import CommandError
@@ -714,6 +715,54 @@ class ConfigAPICommand(command_base.CommandWithSubcommands):
             print(name)
 
 
+class ConfigClassifierListCommand(command_base.Command):
+    """
+    List the installed classifiers.
+
+    For each, prints its name, its enabled ratio (and whether that is the
+    classifier's default or was set with `edit`), the content types it
+    accepts, and where it comes from: built-in, or the extension module that
+    declares it.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "list"
+
+    def execute(self, settings: CLISettings) -> None:
+        store = settings.core_iface_configs
+        try:
+            configs = store.get_classifier_type_configs()
+            configured = store.get_configured_classifier_names()
+        except ValueError as exc:
+            raise CommandError.user(str(exc)) from exc
+
+        sources: t.Dict[t.Type[Classifier], str] = {}
+        for module_name in settings.get_persistent_config().extensions:
+            manifest = ThreatExchangeExtensionManifest.load_from_module_name(
+                module_name
+            )
+            for classifier_type in manifest.classifiers:
+                sources[classifier_type] = module_name
+
+        rows = [("NAME", "ENABLED_RATIO", "CONTENT_TYPES", "SOURCE")]
+        for name, config in sorted(configs.items()):
+            origin = "configured" if name in configured else "default"
+            content_types = config.classifier_type.get_content_types()
+            rows.append(
+                (
+                    name,
+                    f"{config.enabled_ratio} ({origin})",
+                    ",".join(ct.get_name() for ct in content_types),
+                    sources.get(config.classifier_type, "built-in"),
+                )
+            )
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
+        for row in rows:
+            cells = [cell.ljust(width) for cell, width in zip(row, widths)]
+            print("  ".join([*cells, row[-1]]))
+
+
 class ConfigClassifierEditCommand(command_base.Command):
     """Edit the enabled ratio of an installed classifier."""
 
@@ -724,7 +773,9 @@ class ConfigClassifierEditCommand(command_base.Command):
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: argparse.ArgumentParser) -> None:
         ap.add_argument(
-            "name", metavar="NAME", help="classifier name from its extension"
+            "name",
+            metavar="NAME",
+            help="classifier name, from `config classifier list`",
         )
         ratio = ap.add_mutually_exclusive_group(required=True)
         ratio.add_argument(
@@ -766,13 +817,16 @@ class ConfigClassifierEditCommand(command_base.Command):
 
 
 class ConfigClassifierCommand(command_base.CommandWithSubcommands):
-    """Configure classifiers declared by installed extensions."""
+    """Configure built-in classifiers and those declared by extensions."""
 
-    _SUBCOMMANDS = [ConfigClassifierEditCommand]
+    _SUBCOMMANDS = [ConfigClassifierListCommand, ConfigClassifierEditCommand]
 
     @classmethod
     def get_name(cls) -> str:
         return "classifier"
+
+    def execute(self, settings: CLISettings) -> None:
+        ConfigClassifierListCommand().execute(settings)
 
 
 class ConfigCommand(command_base.CommandWithSubcommands):
