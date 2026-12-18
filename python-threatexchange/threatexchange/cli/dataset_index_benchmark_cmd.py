@@ -66,14 +66,14 @@ class IndexBenchmarkCommand(Command):
                 if self.stop_event.wait(1):
                     break
                 continue
-            if self.logger_numerator is None and self.logger_denominator is None:
+            if self.logger_numerator is None or self.logger_denominator is None:
                 print(f"{log_msg}")
             else:
                 print(f"{log_msg}: {self.logger_numerator/self.logger_denominator:.2%}")
             last_log = perf_counter()
 
     def start_logger(self, log_msg: str, numerator: int | None = None, denominator: int | None = None):
-        logger = threading.Thread(target=partial(self.runtime_logger, log_msg))
+        logger = threading.Thread(target=partial(self.runtime_logger, log_msg), daemon=True)
         self.stop_event = threading.Event()
         self.logger_numerator = numerator
         self.logger_denominator = denominator
