@@ -7,7 +7,12 @@ import typing as t
 
 import pytest
 
-from threatexchange.cli.storage.dbm_utils import delete_dbm, iter_dbm_items
+from threatexchange.cli.storage.dbm_utils import (
+    BufferedDbm,
+    dbm_transaction,
+    delete_dbm,
+    iter_dbm_items,
+)
 
 
 def _dbm_backends() -> t.List[str]:
@@ -86,3 +91,53 @@ def test_delete_dbm(tmp_path: pathlib.Path, backend: str) -> None:
     # Missing dbs and folders are fine
     delete_dbm(tmp_path / "A")
     delete_dbm(tmp_path / "no_folder" / "A")
+
+
+@pytest.mark.parametrize("backend", _dbm_backends())
+def test_dbm_transaction(tmp_path: pathlib.Path, backend: str) -> None:
+    mod = importlib.import_module(backend)
+    path = str(tmp_path / "db")
+    with mod.open(path, "c") as db:
+        for val in (b"1", b"2"):  # Can be used again on the same db
+            with dbm_transaction(db):
+                db[b"k"] = val
+                assert db[b"k"] == val
+        with pytest.raises(KeyboardInterrupt):
+            with dbm_transaction(db):
+                db[b"k"] = b"3"
+                raise KeyboardInterrupt
+    with mod.open(path, "c") as db:
+        # Also checks that dbm.sqlite3 still has what dbm_transaction needs
+        assert db[b"k"] == (b"2" if backend == "dbm.sqlite3" else b"3")
+
+
+@pytest.mark.parametrize("backend", _dbm_backends())
+def test_buffered_dbm(tmp_path: pathlib.Path, backend: str) -> None:
+    mod = importlib.import_module(backend)
+    with mod.open(str(tmp_path / "db"), "c") as db:
+        for key in (b"same", b"changed", b"deleted", b"readded"):
+            db[key] = b"old"
+        buf = BufferedDbm(db)
+        buf["changed"] = "new"
+        del buf[b"deleted"]
+        del buf["readded"]
+        buf[b"readded"] = b"new"
+        buf["temporary"] = b"new"
+        del buf["temporary"]
+        buf["added"] = "new"
+
+        expected = {
+            b"same": b"old",
+            b"changed": b"new",
+            b"readded": b"new",
+            b"added": b"new",
+        }
+        all_keys = [*expected, b"deleted", b"temporary"]
+        assert {k: buf.get(k) for k in all_keys if buf.get(k)} == expected
+        assert buf.get("deleted", b"default") == b"default"
+        assert {db[k] for k in db.keys()} == {b"old"}
+        assert len(db.keys()) == 4
+
+        buf.write_deletes()
+        buf.write_puts()
+        assert {k: db[k] for k in db.keys()} == expected
