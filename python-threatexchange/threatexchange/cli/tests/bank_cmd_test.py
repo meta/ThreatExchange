@@ -82,3 +82,31 @@ def test_bank_content_lists_in_batches(tmp_path: Path) -> None:
     ]
     listed = [(cfg.id, len(items)) for cfg, items in _iter_content(store, 2)]
     assert listed == [(i, 2) for i in ids]
+
+
+def test_bank_edit(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
+    te_cli.cli_call(
+        "config",
+        "collab",
+        "edit",
+        "local_file",
+        "--create",
+        "C",
+        f"--filename={tmp_path / 'unused.txt'}",
+    )
+    store = FileCollaborationConfigStore([], tmp_path)
+    store.bank_update(BankConfig("A", 1.0), create=True)
+
+    te_cli.cli_call("bank", "edit", "A", "--disable")
+    te_cli.cli_call("bank", "edit", "C", "--enabled-ratio", "0.25")
+    assert store.get_banks() == {"A": BankConfig("A", 0.0), "C": BankConfig("C", 0.25)}
+    te_cli.cli_call("bank", "edit", "A", "--enable")
+    assert store.get_bank("A") == BankConfig("A", 1.0)
+
+    te_cli.assert_cli_usage_error(("bank", "edit", "B", "--enable"), "No such bank")
+    te_cli.assert_cli_usage_error(
+        ("bank", "edit", "A", "--enabled-ratio", "2"), "between 0.0 and 1.0"
+    )
+    te_cli.assert_cli_usage_error(("bank", "edit", "A"))
+    te_cli.assert_cli_usage_error(("bank", "edit", "A", "--enable", "--disable"))
+    assert store.get_bank("A") == BankConfig("A", 1.0)
