@@ -13,7 +13,12 @@ import typing as t
 from dacite import WrongTypeError
 
 from threatexchange.cli import bank_names
-from threatexchange.cli.storage.dbm_utils import delete_dbm, iter_dbm_items
+from threatexchange.cli.storage.dbm_utils import (
+    BufferedDbm,
+    dbm_transaction,
+    delete_dbm,
+    iter_dbm_items,
+)
 from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
@@ -33,6 +38,9 @@ from threatexchange.utils import dataclass_json
 # so they never start with "_".
 _NEXT_ID_KEY = "_next_id"
 _BANKS_KEY = "_banks"
+
+# How many fetched records to write to disk at a time
+_COMMIT_BATCH_SIZE = 1000
 
 
 @dataclass
@@ -513,13 +521,15 @@ class FileCollaborationConfigStore(
         key: TUpdateRecordKey,
         content_id: t.Optional[int],
         signals: t.Dict[str, str],
+        new_ids: t.Iterator[int],
         now: int,
     ) -> t.Optional[int]:
         """
         Make a record's bank content match its signals, and return its id.
 
         Removes the content if there are no signals, creates it if there is
-        none yet, and updates it in place (keeping its id) if they changed.
+        none yet, with the next of new_ids, and updates it in place (keeping
+        its id) if they changed.
         """
         stored = None
         if content_id is not None:
@@ -532,7 +542,7 @@ class FileCollaborationConfigStore(
                 del bank_db[str(content_id)]
             return None
         if stored is None or content_id is None:
-            content_id = self._db_next_id(bank_db)
+            content_id = next(new_ids)
             # TODO(stage 6): apply the record's local opinion to disable_until_ts
             stored = _StoredBankContent(
                 bank=bank_name,
@@ -563,6 +573,10 @@ class FileCollaborationConfigStore(
         fetch_value_merge, and the exchange's bank is kept in sync: one bank
         content item per record with signals, whose collab_metadata points
         back at the record. A merge result of None deletes the record.
+
+        Records are written in batches: see _db_commit_batch. If this fails
+        partway, the records before the failure are still written, but not
+        the checkpoint, so the next fetch gets them again.
         """
         api_cls = self._api_cls_for(collab.name)
         status = self._read_status(collab.name)
@@ -572,38 +586,110 @@ class FileCollaborationConfigStore(
             self._open_exchange_data(collab.name) as data_db,
         ):
             self._db_ensure_bank(bank_db, collab.name)
-            for key, val in dat.items():
-                db_key = record_key_to_str(key).encode()
-                raw = data_db.get(db_key)
-                existing = (
-                    None if raw is None else _load_record(raw, api_cls.get_record_cls())
-                )
-                merged = api_cls.fetch_value_merge(
-                    None if existing is None else existing.value, val
-                )
-                if merged is None:
-                    if existing is not None:
-                        self._db_delete_record(
-                            data_db, bank_db, collab.name, db_key, existing
-                        )
-                    continue
-                local = RecordLocalState() if existing is None else existing.local
-                local.fetch_generation = status.fetch_generation
-                content_id = self._db_sync_record_content(
+            updates = list(dat.items())
+            for start in range(0, len(updates), _COMMIT_BATCH_SIZE):
+                self._db_commit_batch(
                     bank_db,
-                    collab.name,
-                    key,
-                    None if existing is None else existing.bank_content_id,
-                    self._record_to_signals(api_cls, collab, key, merged),
+                    data_db,
+                    api_cls,
+                    collab,
+                    updates[start : start + _COMMIT_BATCH_SIZE],
+                    status.fetch_generation,
                     now,
-                )
-                data_db[db_key] = _dump_record(
-                    _ExchangeDataRecord(merged, content_id, local)
                 )
         status.checkpoint = dataclass_json.dataclass_dump_dict(checkpoint)
         ts = checkpoint.get_progress_timestamp()
         status.checkpoint_ts = ts if ts is not None else now
         self._write_status(collab.name, status)
+
+    def _db_commit_batch(
+        self,
+        bank_db: t.Any,
+        data_db: t.Any,
+        api_cls: TSignalExchangeAPICls,
+        collab: collab_config.CollaborationConfigBase,
+        updates: t.Sequence[t.Tuple[TUpdateRecordKey, t.Any]],
+        fetch_generation: int,
+        now: int,
+    ) -> None:
+        """
+        Merge a batch of fetched updates, then write it all to disk at once.
+
+        The two dbms can't be written atomically together, so the order is
+        what keeps an interruption from leaving content no record points to:
+        removed content goes before its record, and new content comes after
+        its record. The next fetch gets the same updates again, and replaces
+        any content that's missing.
+
+        Content ids are reserved on disk first, so nothing else that adds
+        content meanwhile gets the same ones, and the ids in records whose
+        content is missing are never reused.
+        """
+        with dbm_transaction(bank_db):
+            reserved = self._db_reserve_ids(bank_db, len(updates))
+        ids = iter(reserved)
+        bank_buf = BufferedDbm(bank_db)
+        data_buf = BufferedDbm(data_db)
+        try:
+            for key, val in updates:
+                self._db_commit_record(
+                    bank_buf,
+                    data_buf,
+                    api_cls,
+                    collab,
+                    key,
+                    val,
+                    ids,
+                    fetch_generation,
+                    now,
+                )
+        finally:
+            with dbm_transaction(bank_db):
+                # Return unused ids, unless others were taken after them
+                if int(bank_db[_NEXT_ID_KEY]) == reserved.stop:
+                    bank_db[_NEXT_ID_KEY] = str(next(ids, reserved.stop))
+                bank_buf.write_deletes()
+            with dbm_transaction(data_db):
+                data_buf.write_deletes()
+                data_buf.write_puts()
+            with dbm_transaction(bank_db):
+                bank_buf.write_puts()
+
+    def _db_commit_record(
+        self,
+        bank_db: BufferedDbm,
+        data_db: BufferedDbm,
+        api_cls: TSignalExchangeAPICls,
+        collab: collab_config.CollaborationConfigBase,
+        key: TUpdateRecordKey,
+        val: t.Any,
+        new_ids: t.Iterator[int],
+        fetch_generation: int,
+        now: int,
+    ) -> None:
+        """Merge one fetched update into its record, and sync its bank content."""
+        db_key = record_key_to_str(key).encode()
+        raw = data_db.get(db_key)
+        existing = None if raw is None else _load_record(raw, api_cls.get_record_cls())
+        merged = api_cls.fetch_value_merge(
+            None if existing is None else existing.value, val
+        )
+        if merged is None:
+            if existing is not None:
+                self._db_delete_record(data_db, bank_db, collab.name, db_key, existing)
+            return
+        local = RecordLocalState() if existing is None else existing.local
+        local.fetch_generation = fetch_generation
+        content_id = self._db_sync_record_content(
+            bank_db,
+            collab.name,
+            key,
+            None if existing is None else existing.bank_content_id,
+            self._record_to_signals(api_cls, collab, key, merged),
+            new_ids,
+            now,
+        )
+        data_db[db_key] = _dump_record(_ExchangeDataRecord(merged, content_id, local))
 
     def exchange_get_data(
         self, collab_name: str, key: TUpdateRecordKey
@@ -669,11 +755,11 @@ class FileCollaborationConfigStore(
         return stored
 
     @staticmethod
-    def _db_next_id(db: t.Any) -> int:
-        """Take the next content id."""
-        content_id = int(db.get(_NEXT_ID_KEY, b"1"))
-        db[_NEXT_ID_KEY] = str(content_id + 1)
-        return content_id
+    def _db_reserve_ids(db: t.Any, count: int) -> range:
+        """Take the next content ids."""
+        first = int(db.get(_NEXT_ID_KEY, b"1"))
+        db[_NEXT_ID_KEY] = str(first + count)
+        return range(first, first + count)
 
     @classmethod
     def _db_ensure_bank(cls, db: t.Any, name: str) -> t.Dict[str, _StoredBank]:
@@ -863,7 +949,7 @@ class FileCollaborationConfigStore(
         with self._open_bank_db() as db:
             if bank_name not in self._db_live_banks(db):
                 raise KeyError(f"No such bank: {bank_name!r}")
-            content_id = self._db_next_id(db)
+            (content_id,) = self._db_reserve_ids(db, 1)
             stored = _StoredBankContent(
                 bank=bank_name,
                 signals={st.get_name(): val for st, val in content_signals.items()},

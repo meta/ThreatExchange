@@ -6,6 +6,8 @@ and the bank content each exchange gets from its records.
 """
 
 from dataclasses import replace
+import dbm
+import importlib
 import json
 import pathlib
 import time
@@ -267,6 +269,129 @@ def test_commit_fetch_signal_changes(tmp_path: pathlib.Path) -> None:
     store.exchange_commit_fetch(collab, CP1, {1: FakeIdRecord(pdq=PDQ_A)}, CP1)
     [new_content_id] = _bank_content(store, "EX")
     assert new_content_id != content_id
+
+
+@pytest.mark.parametrize("backend", ["gnu", "ndbm", "dumb", "sqlite3"])
+def test_commit_in_batches(
+    tmp_path: pathlib.Path, backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batches give the same result as one, on every dbm backend"""
+    try:
+        mod = importlib.import_module(f"dbm.{backend}")
+    except ImportError:
+        pytest.skip(f"no dbm.{backend} on this platform")
+    monkeypatch.setattr(dbm, "_defaultmod", mod)
+    # dbm.open only fills this in when it picks the default itself
+    monkeypatch.setitem(getattr(dbm, "_modules"), f"dbm.{backend}", mod)
+    monkeypatch.setattr(fccs, "_COMMIT_BATCH_SIZE", 2)
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    records = {i: FakeIdRecord(pdq=f"{i:064x}") for i in range(5)}
+    store.exchange_commit_fetch(collab, None, dict(records), CP1)
+    assert dbm.whichdb(str(store.bank_content_db_path)) == f"dbm.{backend}"
+
+    updates: t.Dict[int, t.Optional[FakeIdRecord]] = {
+        0: None,
+        1: FakeIdRecord(md5=MD5_A),
+        3: FakeIdRecord(tags=["no signals"]),
+        5: FakeIdRecord(pdq=PDQ_A),
+    }
+    store.exchange_commit_fetch(collab, CP1, updates, CP2)
+    assert {i: signals for i, (_, signals) in _bank_content(store, "EX").items()} == {
+        2: {"video_md5": MD5_A},
+        3: {"pdq": f"{2:064x}"},
+        5: {"pdq": f"{4:064x}"},
+        6: {"pdq": PDQ_A},
+    }
+    assert store.exchange_get_fetch_status("EX").fetched_items == 5
+    assert store.exchange_get_fetch_checkpoint("EX") == CP2
+
+
+def test_failed_commit_keeps_records_before_failure(tmp_path: pathlib.Path) -> None:
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    dat: dict = {1: FakeIdRecord(pdq=PDQ_A), 2: "not a record"}
+    with pytest.raises(Exception):
+        store.exchange_commit_fetch(collab, None, dat, CP1)
+    assert store.exchange_get_data("EX", 1) == FakeIdRecord(pdq=PDQ_A)
+    assert _signals(store, "EX") == [{"pdq": PDQ_A}]
+    assert store.exchange_get_fetch_checkpoint("EX") is None
+
+
+@pytest.mark.parametrize("completed_steps", [0, 1, 2, 3])
+def test_interrupted_commit_is_repaired_by_next_fetch(
+    tmp_path: pathlib.Path, completed_steps: int
+) -> None:
+    """Stopping between the writes to the two dbms doesn't orphan content"""
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    old = {i: FakeIdRecord(pdq=f"{i:064x}") for i in range(3)}
+    store.exchange_commit_fetch(collab, None, dict(old), CP1)
+
+    updates: t.Dict[int, t.Optional[FakeIdRecord]] = {
+        0: None,
+        1: FakeIdRecord(pdq=PDQ_A),
+        3: FakeIdRecord(pdq=PDQ_B),
+    }
+    real, steps = fccs.dbm_transaction, 0
+
+    def interrupted(db: t.Any) -> t.Any:
+        nonlocal steps
+        steps += 1
+        if steps > completed_steps:
+            raise KeyboardInterrupt
+        return real(db)
+
+    with patch.object(fccs, "dbm_transaction", interrupted):
+        with pytest.raises(KeyboardInterrupt):
+            store.exchange_commit_fetch(collab, CP1, dict(updates), CP2)
+    assert store.exchange_get_fetch_checkpoint("EX") == CP1
+
+    def check_points_back() -> None:
+        for content_id, (cfg, _) in _bank_content(store, "EX").items():
+            [key] = cfg.collab_metadata["EX"]
+            with store._open_exchange_data("EX") as db:
+                record = fccs._load_record(db[key.encode()], FakeIdRecord)
+            assert record.bank_content_id == content_id
+
+    check_points_back()
+    # An id in a record whose content wasn't written isn't given to others
+    store.bank_update(iface.BankConfig("OTHER", 1.0), create=True)
+    other_id = store.bank_add_content("OTHER", {PdqSignal: PDQ_A})
+
+    store.exchange_commit_fetch(collab, CP1, dict(updates), CP2)
+    check_points_back()
+    assert _signals(store, "EX") == [
+        {"pdq": f"{2:064x}"},
+        {"pdq": PDQ_A},
+        {"pdq": PDQ_B},
+    ]
+    assert store.bank_content_get_signals([other_id]) == {other_id: {"pdq": PDQ_A}}
+
+
+def test_content_added_during_commit_gets_its_own_id(tmp_path: pathlib.Path) -> None:
+    """Such as `tx label` running during a fetch. Some dbms lock it out instead."""
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    store.bank_update(iface.BankConfig("OTHER", 1.0), create=True)
+    if dbm.whichdb(str(store.bank_content_db_path)) != "dbm.sqlite3":
+        pytest.skip("needs a dbm that can be opened twice")
+    added = []
+    real = FakeIdKeyedAPI.fetch_value_merge
+
+    def add_then_merge(old: t.Any, new: t.Any) -> t.Any:
+        added.append(store.bank_add_content("OTHER", {PdqSignal: PDQ_B}))
+        return real(old, new)
+
+    with patch.object(FakeIdKeyedAPI, "fetch_value_merge", add_then_merge):
+        store.exchange_commit_fetch(
+            collab, None, {i: FakeIdRecord(pdq=PDQ_A) for i in range(2)}, CP1
+        )
+    assert len(_bank_content(store, "EX")) == 2
+    assert list(_bank_content(store, "OTHER")) == added
+    new_id = store.bank_add_content("OTHER", {PdqSignal: PDQ_B})
+    assert new_id not in added
+    assert len(_bank_content(store, "EX")) == 2
 
 
 def test_commit_keeps_disabled_content_disabled(tmp_path: pathlib.Path) -> None:
