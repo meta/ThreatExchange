@@ -423,6 +423,31 @@ def test_exchange_delete_order(tmp_path: pathlib.Path) -> None:
     assert store.exchange_get("EX") is None
 
 
+def test_fetch_after_interrupted_exchange_bank_delete(tmp_path: pathlib.Path) -> None:
+    """The next fetch finishes deleting the bank, so old content isn't kept"""
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
+    (old_id,) = _bank_content(store, "EX")
+    with patch.object(
+        FileCollaborationConfigStore,
+        "_db_finish_delete",
+        side_effect=KeyboardInterrupt,
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            store.exchange_delete("EX")
+    assert store.exchange_get("EX") == collab
+    assert _bank_content(store, "EX") == {}
+    # Still listed, as every exchange's bank is
+    assert store.get_bank("EX") == iface.BankConfig("EX", 1.0)
+
+    _fetch(store, collab, {2: FakeIdRecord(pdq=PDQ_B)})
+    content = _bank_content(store, "EX")
+    assert [signals for _, signals in content.values()] == [{"pdq": PDQ_B}]
+    assert old_id not in content
+    assert store.bank_content_get_signals([old_id]) == {}
+
+
 def test_commit_creates_missing_bank(tmp_path: pathlib.Path) -> None:
     """Exchanges made before exchanges had banks get one on their next fetch"""
     store = _store(tmp_path)

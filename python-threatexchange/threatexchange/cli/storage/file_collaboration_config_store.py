@@ -1,6 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import dbm
 import json
 import logging
@@ -51,10 +51,11 @@ class _StoredBankContent:
 class _StoredBank:
     """One bank's config, stored by name under the _banks key."""
 
-    # The first content id the bank could hold. Content with a lower id is
-    # left over from an earlier bank with the same name.
-    first_id: int
     matching_enabled_ratio: float = 1.0
+    # Set when deleting the bank starts, and the entry is dropped once all
+    # its content is removed. A deleted bank doesn't exist, and its content
+    # is ignored; creating a bank with its name finishes the delete first.
+    deleted: bool = False
 
 
 @dataclass
@@ -621,9 +622,8 @@ class FileCollaborationConfigStore(
     #
     # All banks and their content live in one dbm, keyed by content id,
     # with the next content id and the bank names under reserved keys.
-    # Each bank name maps to its _StoredBank: the first id it could hold, so
-    # content left from an earlier bank with the same name is never mistaken
-    # for its own, and its matching_enabled_ratio.
+    # Each bank name maps to its _StoredBank: its matching_enabled_ratio, and
+    # whether it's being deleted (see _delete_bank).
     #
     # Each exchange has a bank of the same name, whose content is made by
     # fetching: it can be disabled, but not added, removed or deleted
@@ -637,13 +637,18 @@ class FileCollaborationConfigStore(
     def _db_banks(db: t.Any) -> t.Dict[str, _StoredBank]:
         ret = {}
         for name, val in json.loads(db.get(_BANKS_KEY, b"{}")).items():
-            # Before ratios were stored, each bank stored only its first id
+            # Before ratios were stored, each bank stored only an int
             if isinstance(val, int):
-                ret[name] = _StoredBank(first_id=val)
+                ret[name] = _StoredBank()
             else:
                 # Not dacite: this runs for every content lookup
                 ret[name] = _StoredBank(**val)
         return ret
+
+    @classmethod
+    def _db_live_banks(cls, db: t.Any) -> t.Dict[str, _StoredBank]:
+        """The banks that exist: all but those being deleted."""
+        return {n: b for n, b in cls._db_banks(db).items() if not b.deleted}
 
     @staticmethod
     def _db_write_banks(db: t.Any, banks: t.Dict[str, _StoredBank]) -> None:
@@ -659,7 +664,7 @@ class FileCollaborationConfigStore(
             return None
         stored = dataclass_json.dataclass_loads(raw.decode(), _StoredBankContent)
         bank = cls._db_banks(db).get(stored.bank)
-        if bank is None or content_id < bank.first_id:
+        if bank is None or bank.deleted:
             return None
         return stored
 
@@ -672,10 +677,41 @@ class FileCollaborationConfigStore(
 
     @classmethod
     def _db_ensure_bank(cls, db: t.Any, name: str) -> t.Dict[str, _StoredBank]:
-        """Create a bank if it's missing, and return all banks."""
+        """
+        Create a bank if it's missing, and return all banks.
+
+        If an earlier bank with the name is still being deleted, that delete
+        is finished first, so none of its content ends up in the new bank.
+        """
         banks = cls._db_banks(db)
-        if name not in banks:
-            banks[name] = _StoredBank(first_id=int(db.get(_NEXT_ID_KEY, b"1")))
+        existing = banks.get(name)
+        if existing is not None and existing.deleted:
+            banks = cls._db_finish_delete(db, name)
+            existing = None
+        if existing is None:
+            banks[name] = _StoredBank()
+            cls._db_write_banks(db, banks)
+        return banks
+
+    @classmethod
+    def _db_finish_delete(cls, db: t.Any, name: str) -> t.Dict[str, _StoredBank]:
+        """
+        Remove all content of a bank marked deleted, then the bank itself.
+
+        Returns the remaining banks.
+        """
+        # Collect first: deleting keys while iterating is unsafe in some dbms
+        to_delete = [
+            k
+            for k in db.keys()
+            if not k.startswith(b"_")
+            and dataclass_json.dataclass_loads(db[k].decode(), _StoredBankContent).bank
+            == name
+        ]
+        for k in to_delete:
+            del db[k]
+        banks = cls._db_banks(db)
+        if banks.pop(name, None) is not None:
             cls._db_write_banks(db, banks)
         return banks
 
@@ -689,7 +725,7 @@ class FileCollaborationConfigStore(
 
     def _stored_bank_names(self) -> t.List[str]:
         with self._open_bank_db() as db:
-            return list(self._db_banks(db))
+            return list(self._db_live_banks(db))
 
     def _check_not_exchange_bank(self, bank_name: str, action: str) -> None:
         if bank_name in self.exchanges_get():
@@ -700,7 +736,7 @@ class FileCollaborationConfigStore(
 
     def get_banks(self) -> t.Mapping[str, iface.BankConfig]:
         with self._open_bank_db() as db:
-            stored = self._db_banks(db)
+            stored = self._db_live_banks(db)
         # Exchange banks are listed even before their first fetch creates them
         names = dict.fromkeys([*self.exchanges_get(), *stored])
         return {
@@ -730,7 +766,7 @@ class FileCollaborationConfigStore(
             )
         collab_names = self.exchanges_get()
         with self._open_bank_db() as db:
-            banks = self._db_banks(db)
+            banks = self._db_live_banks(db)
             exists = bank.name in banks or bank.name in collab_names
             if create and exists:
                 raise ValueError(f"Bank {bank.name!r} already exists")
@@ -745,29 +781,21 @@ class FileCollaborationConfigStore(
         """
         Delete a bank and its content. An exchange's bank can't be deleted.
 
-        The bank is removed first, so if this is interrupted, the leftover
-        content is ignored, and deleting a bank with that name removes it.
+        The bank is marked deleted first, so if this is interrupted, its
+        remaining content is ignored. Deleting it again, or creating a bank
+        with its name, finishes the delete.
         """
         self._check_not_exchange_bank(name, "delete")
         self._delete_bank(name)
 
     def _delete_bank(self, name: str) -> None:
+        """Mark a bank deleted, then remove its content, then the bank."""
         with self._open_bank_db() as db:
             banks = self._db_banks(db)
-            if banks.pop(name, None) is not None:
-                self._db_write_banks(db, banks)
-            # Collect first: deleting keys while iterating is unsafe in some dbms
-            to_delete = [
-                k
-                for k in db.keys()
-                if not k.startswith(b"_")
-                and dataclass_json.dataclass_loads(
-                    db[k].decode(), _StoredBankContent
-                ).bank
-                == name
-            ]
-            for k in to_delete:
-                del db[k]
+            # Marked even if it isn't stored, in case its content is
+            banks[name] = replace(banks.get(name, _StoredBank()), deleted=True)
+            self._db_write_banks(db, banks)
+            self._db_finish_delete(db, name)
 
     def bank_content_get(
         self, id: t.Iterable[int]
@@ -833,7 +861,7 @@ class FileCollaborationConfigStore(
                 "it holds what was fetched for the collaboration with that name"
             )
         with self._open_bank_db() as db:
-            if bank_name not in self._db_banks(db):
+            if bank_name not in self._db_live_banks(db):
                 raise KeyError(f"No such bank: {bank_name!r}")
             content_id = self._db_next_id(db)
             stored = _StoredBankContent(

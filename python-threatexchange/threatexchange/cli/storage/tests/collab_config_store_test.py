@@ -5,6 +5,8 @@ import dbm
 import json
 from dataclasses import replace
 from pathlib import Path
+import typing as t
+from unittest.mock import patch
 
 import pytest
 
@@ -114,7 +116,7 @@ def test_bank_configs_stored_before_ratios(tmp_path: Path) -> None:
     state = _store(tmp_path)
     state.bank_update(BankConfig("A", 1.0), create=True)
     a = state.bank_add_content("A", {VideoMD5Signal: "a"})
-    # Before ratios, each bank stored only the first id it could hold
+    # Before ratios, each bank stored only an int
     with dbm.open(str(state.bank_content_db_path), "w") as db:
         db["_banks"] = json.dumps({"A": a, "OLD": a + 1})
 
@@ -218,22 +220,62 @@ def test_bank_delete(tmp_path: Path) -> None:
     assert state.bank_content_get([a]) == []
 
 
-def test_bank_content_left_by_interrupted_delete_is_ignored(tmp_path: Path) -> None:
-    state = _store(tmp_path)
-    state.bank_update(BankConfig("A", 1.0), create=True)
-    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
-    # Simulate an interruption after the bank was dropped from the bank list
-    with dbm.open(str(state.bank_content_db_path), "w") as db:
-        db["_banks"] = "{}"
+def _interrupted_delete(state: FileCollaborationConfigStore, name: str) -> None:
+    """Delete a bank, interrupted after it's marked deleted"""
+    with patch.object(
+        FileCollaborationConfigStore,
+        "_db_finish_delete",
+        side_effect=KeyboardInterrupt,
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            state.bank_delete(name)
 
+
+def _stored_ids(state: FileCollaborationConfigStore) -> t.Set[int]:
+    with dbm.open(str(state.bank_content_db_path), "r") as db:
+        keys: t.List[bytes] = list(t.cast(t.Any, db).keys())
+        return {int(k) for k in keys if not k.startswith(b"_")}
+
+
+def test_interrupted_bank_delete(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    state.bank_update(BankConfig("A", 0.5), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    _interrupted_delete(state, "A")
+
+    # The bank is gone, and its remaining content is ignored
+    assert a in _stored_ids(state)
+    assert state.get_banks() == {}
     assert state.bank_content_get([a]) == []
     assert state.bank_content_get_signals([a]) == {}
+    assert list(state.bank_yield_content()) == []
     assert state.bank_remove_content("A", a) == 0
-    state.bank_update(BankConfig("A", 1.0), create=True)
-    assert state.bank_content_get([a]) == []
+    with pytest.raises(KeyError):
+        state.bank_add_content("A", {VideoMD5Signal: "b"})
+    with pytest.raises(ValueError, match="does not exist"):
+        state.bank_update(BankConfig("A", 1.0))
+
+    # Deleting it again finishes the delete
     state.bank_delete("A")
+    assert _stored_ids(state) == set()
     with dbm.open(str(state.bank_content_db_path), "r") as db:
-        assert str(a).encode() not in db.keys()
+        assert json.loads(db["_banks"]) == {}
+
+
+def test_create_finishes_interrupted_bank_delete(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    state.bank_update(BankConfig("A", 0.5), create=True)
+    a = state.bank_add_content("A", {VideoMD5Signal: "a"})
+    state.bank_update(BankConfig("B", 1.0), create=True)
+    b = state.bank_add_content("B", {VideoMD5Signal: "b"})
+    _interrupted_delete(state, "A")
+
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    assert _stored_ids(state) == {b}
+    assert state.get_banks() == {"A": BankConfig("A", 1.0), "B": BankConfig("B", 1.0)}
+    a2 = state.bank_add_content("A", {VideoMD5Signal: "a2"})
+    assert a2 > a
+    assert [c.id for c in state.bank_content_get([a, a2])] == [a2]
 
 
 def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
