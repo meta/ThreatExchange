@@ -72,8 +72,12 @@ class IndexBenchmarkCommand(Command):
                 print(f"{log_msg}: {self.logger_numerator/self.logger_denominator:.2%}")
             last_log = perf_counter()
 
-    def start_logger(self, log_msg: str, numerator: int | None = None, denominator: int | None = None):
-        logger = threading.Thread(target=partial(self.runtime_logger, log_msg), daemon=True)
+    def start_logger(
+        self, log_msg: str, numerator: int | None = None, denominator: int | None = None
+    ):
+        logger = threading.Thread(
+            target=partial(self.runtime_logger, log_msg), daemon=True
+        )
         self.stop_event = threading.Event()
         self.logger_numerator = numerator
         self.logger_denominator = denominator
@@ -106,7 +110,11 @@ class IndexBenchmarkCommand(Command):
         rng = random.Random(seed)
 
         # Build a dataset
-        dataset_size = max(self.num_queries, self.build_with_num_signals) if self.build_with_num_signals is not None else self.num_queries
+        dataset_size = (
+            max(self.num_queries, self.build_with_num_signals)
+            if self.build_with_num_signals is not None
+            else self.num_queries
+        )
         next_hash: t.Callable[[], str] = generate
         source = "synthetic"
 
@@ -133,7 +141,7 @@ class IndexBenchmarkCommand(Command):
             if index is None:
                 raise CommandError.user(f"No saved index for {name}")
             # Use the dataset as the query list
-            query_list = dataset[:self.num_queries]
+            query_list = dataset[: self.num_queries]
             index_source = "Saved"
         else:
             if build_count <= 0:
@@ -144,16 +152,20 @@ class IndexBenchmarkCommand(Command):
             # Use the dataset to populate the index
             print("Starting index build")
             self.start_logger("Building index...")
-            index = self.signal_type.get_index_cls().build([(h, i) for i, h in enumerate(dataset[:build_count])])
+            index = self.signal_type.get_index_cls().build(
+                [(h, i) for i, h in enumerate(dataset[:build_count])]
+            )
             self.stop_logger()
             print("Index built, building query set")
             # If the signal type can generate similar hashes, do that, otherwise use a subset of the dataset
-            query_list = dataset[:self.num_queries]
+            query_list = dataset[: self.num_queries]
             if generate_similar is not None:
                 self.start_logger("Building query set: ", 0, self.num_queries)
                 for i, value in enumerate(query_list):
                     self.logger_numerator = i
-                    query_list[i] = generate_similar(value, similarity=SimilarityLevel.CLOSE)
+                    query_list[i] = generate_similar(
+                        value, similarity=SimilarityLevel.CLOSE
+                    )
                 self.stop_logger()
             build_elapsed = perf_counter() - started
             index_source = "Synthetic"
@@ -174,9 +186,7 @@ class IndexBenchmarkCommand(Command):
         if generate_similar is not None:
             print(f"Returned entries: {returned}")
             print(f"Match rate: {returned/self.num_queries:.2%}")
-        print(
-            f"Approximate index size: {len(serialized_index) // 1024:,d}KB"
-        )
+        print(f"Approximate index size: {len(serialized_index) // 1024:,d}KB")
 
     def _benchmark(
         self, index: SignalTypeIndex[t.Any], query_list: list[str]

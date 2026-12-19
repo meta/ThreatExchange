@@ -188,7 +188,7 @@ def test_seed_makes_dataset_reproducible(
 
 
 def test_unseeded_run_reports_a_seed_that_reproduces_it(
-    te_cli: ThreatExchangeCLIE2eHelper
+    te_cli: ThreatExchangeCLIE2eHelper,
 ) -> None:
     out = te_cli.cli_call(*ARGS, "url", "-b", "3", "-q", "3")
     match = re.search(r"^using random seed of\s+(\d+)$", out, re.M)
@@ -198,9 +198,7 @@ def test_unseeded_run_reports_a_seed_that_reproduces_it(
     assert not re.search(r"^Seed:", out, re.M)
 
 
-def test_seeded_run_reports_the_seed(
-    te_cli: ThreatExchangeCLIE2eHelper
-) -> None:
+def test_seeded_run_reports_the_seed(te_cli: ThreatExchangeCLIE2eHelper) -> None:
     seed = "7"
 
     out = te_cli.cli_call(*ARGS, "url", "-b", "3", "-q", "3", "--seed", seed)
@@ -385,7 +383,7 @@ def test_runtime_logger_is_quiet_before_five_seconds(
     monkeypatch.setattr(benchmark, "perf_counter", lambda: 4.9)
     # Make the wait return as if one second passed, and then stop
     monkeypatch.setattr(
-        command.stop_event, "wait", lambda _timeout: command.stop_event.set() or True
+        command.stop_event, "wait", lambda _timeout: command.stop_event.set()
     )
     command.runtime_logger("Working")
     assert capsys.readouterr().out == ""
