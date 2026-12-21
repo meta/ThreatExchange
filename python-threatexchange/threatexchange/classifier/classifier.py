@@ -123,8 +123,17 @@ class Classifier(abc.ABC):
     @classmethod
     @abc.abstractmethod
     def get_content_types(cls) -> t.List[t.Type[content_base.ContentType]]:
-        """Return the content types this classifier can process."""
+        """
+        Return the content types this classifier can process.
+
+        If that depends on how an instance is configured, return
+        [ContentType] (meaning any) and override get_supported_content_types().
+        """
         pass
+
+    def get_supported_content_types(self) -> t.List[t.Type[content_base.ContentType]]:
+        """Return the content types that this instance can process."""
+        return self.get_content_types()
 
     @classmethod
     def get_default_enabled_ratio(cls) -> float:
