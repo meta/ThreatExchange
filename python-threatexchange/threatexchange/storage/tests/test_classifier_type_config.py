@@ -27,7 +27,7 @@ class OffClassifier(Classifier):
         return []
 
     def classify(
-        self, content_type: type[ContentType], content_val: str
+        self, content: ContentType
     ) -> ClassificationResult[ClassificationInfo]:
         raise AssertionError("Eligibility must not run classifiers")
 

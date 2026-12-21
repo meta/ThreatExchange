@@ -89,7 +89,7 @@ class ClassifyTextCommand(command_base.Command):
 
         classifier = self._make_classifier()
         try:
-            result = classifier.classify(TextContent, text)
+            result = classifier.classify(TextContent.fromStr(text))
         except Exception as e:
             raise CommandError.external_dependency(f"API error: {e}") from e
 

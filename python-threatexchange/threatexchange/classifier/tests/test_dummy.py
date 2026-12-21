@@ -2,12 +2,15 @@
 
 """Tests for the DummyTextClassifier."""
 
+import pytest
+
 from threatexchange.classifier.classifier import (
     ClassificationInfo,
     ClassificationResult,
 )
 from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.content_type.text import TextContent
+from threatexchange.content_type.url import URLContent
 
 CLASSIFIER = DummyTextClassifier()
 
@@ -17,10 +20,15 @@ def test_basic_ifaces() -> None:
     assert DummyTextClassifier.get_content_types() == [TextContent]
 
 
+def test_classify_unsupported_content_type() -> None:
+    with pytest.raises(ValueError, match="Unsupported content type"):
+        CLASSIFIER.classify(URLContent())
+
+
 def test_classify_empty_string() -> None:
-    result = CLASSIFIER.classify(TextContent, "")
+    result = CLASSIFIER.classify(TextContent.fromStr(""))
     assert result == DummyTextClassifier.get_with_default_settings().classify(
-        TextContent, ""
+        TextContent.fromStr("")
     )
     assert not result.has_match
     assert set(result.labels) == {

@@ -26,15 +26,17 @@ class _LocalTextClassifier(Classifier):
         return [TextContent]
 
     def classify(
-        self, content_type: type[ContentType], content_val: str
+        self, content: ContentType
     ) -> ClassificationResult[ClassificationInfo]:
-        assert content_type is TextContent
+        assert isinstance(content, TextContent)
         return ClassificationResult(
             {
                 "starts_with_hello": ClassificationInfo(
-                    content_val.startswith("hello")
+                    content.value.startswith("hello")
                 ),
-                "has_digit": ClassificationInfo(any(c.isdigit() for c in content_val)),
+                "has_digit": ClassificationInfo(
+                    any(c.isdigit() for c in content.value)
+                ),
             }
         )
 

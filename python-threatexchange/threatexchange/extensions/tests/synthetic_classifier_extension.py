@@ -19,7 +19,7 @@ class SyntheticClassifier(Classifier):
         return [TextContent]
 
     def classify(
-        self, content_type: type[ContentType], content_val: str
+        self, content: ContentType
     ) -> ClassificationResult[ClassificationInfo]:
         raise AssertionError("Loading the manifest must not run inference")
 

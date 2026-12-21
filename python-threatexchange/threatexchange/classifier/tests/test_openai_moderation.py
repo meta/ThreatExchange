@@ -2,8 +2,11 @@
 
 """Tests for the OpenAI Moderation classifier."""
 
-import pytest
+import base64
 import typing as t
+
+from PIL import Image
+import pytest
 
 from threatexchange.classifier.openai_moderation import (
     MissingAPIKeyError,
@@ -102,22 +105,18 @@ def test_classify_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     classifier = OpenAIModerationClassifier()
 
     # Via classify() with TextContent
-    result = classifier.classify(TextContent, "test")
+    result = classifier.classify(TextContent.fromStr("test"))
     assert "hate" in result.positive_labels
 
     # Via classify_text()
     result = classifier.classify_text("test")
     assert "harassment" in result.positive_labels
 
-    # Via classify() with PhotoContent
-    result = classifier.classify(PhotoContent, "https://example.com/image.jpg")
-    assert "hate" in result.positive_labels
-
     # Wrong content type
     from threatexchange.content_type.url import URLContent
 
     with pytest.raises(ValueError, match="Unsupported content type"):
-        classifier.classify(URLContent, "test")
+        classifier.classify(URLContent())
 
 
 def test_classification_info() -> None:
@@ -164,14 +163,18 @@ def test_classify_image(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     # Test local file (base64 encoded)
     test_image = tmp_path / "test.png"
-    test_image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)  # Minimal PNG header
+    Image.new("RGB", (1, 1)).save(test_image)
+    b64 = base64.b64encode(test_image.read_bytes()).decode()
 
-    result = classifier.classify_image(str(test_image))
-    assert result.has_match
-    payload = captured_payloads[-1]
-    assert payload["input"][0]["type"] == "image_url"
-    url = payload["input"][0]["image_url"]["url"]
-    assert url.startswith("data:image/png;base64,")
+    for result in (
+        classifier.classify_image(str(test_image)),
+        classifier.classify(PhotoContent.fromPath(test_image)),
+    ):
+        assert result.has_match
+        payload = captured_payloads.pop()
+        assert payload["input"][0]["type"] == "image_url"
+        url = payload["input"][0]["image_url"]["url"]
+        assert url == f"data:image/png;base64,{b64}"
 
 
 def test_classify_multi(monkeypatch: pytest.MonkeyPatch) -> None:
