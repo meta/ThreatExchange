@@ -211,6 +211,15 @@ class CLISettings:
     ) -> t.List[t.Type[signal_base.SignalType]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
+    def make_classifier(self, classifier_type: t.Type[Classifier]) -> Classifier:
+        """
+        Create an instance of an installed classifier.
+
+        Raises whatever the classifier does if it can't be created, for example
+        because its credentials are missing.
+        """
+        return classifier_type.get_with_default_settings()
+
     # Demo mode: see demo_mode.py
 
     def in_demo_mode(self) -> bool:
