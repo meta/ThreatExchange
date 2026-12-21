@@ -149,7 +149,7 @@ class CLISettings:
         self._config: t.Optional[CLiConfig] = None
         # Payloads are fetched records. Being replaced by indices, below.
         self.index = CliIndexStore(cli_state.index_dir)
-        # Payloads are bank content ids. Nothing in the CLI reads these yet.
+        # Payloads are bank content ids. Only label reads these so far.
         self.indices = FileSignalTypeIndexStore(cli_state.index_dir)
         self.fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,

@@ -459,6 +459,44 @@ def _set_record_local(
         db[db_key] = febs._dump_record(record)
 
 
+def test_set_opinion(tmp_path: pathlib.Path) -> None:
+    store = _store(tmp_path)
+    collab = CollaborationConfigBase("EX", FakeIdKeyedAPI.get_name(), True)
+    store.exchange_update(collab, create=True)
+    record = FakeIdRecord(pdq=PDQ_A)
+    store.exchange_commit_fetch(collab, None, {1: record}, CP1)
+    content = _bank_content(store, "EX")
+    positive = SignalOpinionCategory.POSITIVE_CLASS
+    negative = SignalOpinionCategory.NEGATIVE_CLASS
+
+    store.exchange_set_opinion("EX", 1, positive, [VideoMD5Signal])
+    local = _record_local(store, "EX", 1)
+    assert (local.opinion, local.opinion_synced) == ("POSITIVE_CLASS", False)
+    assert local.opinion_signal_types == ["video_md5"]
+    assert local.opinion_ts is not None
+
+    # The same opinion adds signal types, and needs syncing again
+    _set_record_local(store, "EX", 1, opinion_synced=True, last_sync_error="x")
+    store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
+    local = _record_local(store, "EX", 1)
+    assert local.opinion_signal_types == ["pdq", "video_md5"]
+    assert (local.opinion_synced, local.last_sync_error) == (False, None)
+
+    # Another opinion replaces it
+    store.exchange_set_opinion("EX", 1, negative, [PdqSignal])
+    local = _record_local(store, "EX", 1)
+    assert local.opinion == "NEGATIVE_CLASS"
+    assert local.opinion_signal_types == ["pdq"]
+
+    # What was fetched isn't changed
+    assert store.exchange_get_data("EX", 1) == record
+    assert _bank_content(store, "EX") == content
+    with pytest.raises(KeyError, match="No data"):
+        store.exchange_set_opinion("EX", 2, positive, [PdqSignal])
+    with pytest.raises(KeyError, match="No such collaboration"):
+        store.exchange_set_opinion("NOPE", 1, positive, [PdqSignal])
+
+
 def _fetch(
     store: FileExchangeAndBankStore,
     collab: CollaborationConfigBase,

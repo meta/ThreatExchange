@@ -390,6 +390,21 @@ def test_bank_ratio_seeded(store: FakeBankStore) -> None:
     assert {matched(seed) for seed in range(20)} == {True, False}
 
 
+def test_default_seed_is_from_signals(store: FakeBankStore) -> None:
+    store.add_bank("HALF", 0.5)
+    texts = [TextContent.fromStr(f"some text, number {i}") for i in range(20)]
+    for v in texts:
+        store.add("HALF", {RawTextSignal: v.value})
+    m = matcher(store)
+    # SHA256 has no index, so it doesn't affect the draw
+    results = [
+        m.match_signals({RawTextSignal: v.value, VideoSHA256Signal: SHA256})
+        for v in texts
+    ]
+    assert results == [m.classify(v) for v in texts]
+    assert {r.has_match for r in results} == {True, False}
+
+
 def test_one_draw_per_query(store: FakeBankStore) -> None:
     store.add_bank("LOW", 0.3)
     store.add_bank("HIGH", 0.7)
@@ -447,6 +462,18 @@ def test_global_ignore(store: FakeBankStore) -> None:
     store.add_bank("LATER")
     store.add("LATER", {VideoMD5Signal: MD5})
     assert matcher(store).match_signals({VideoMD5Signal: MD5}).labels == {}
+
+
+def test_without_applying_ignore_banks(store: FakeBankStore) -> None:
+    store.add_bank("OFF", 0.0)
+    for bank in ("A", "A-IGNORE", "GLOBAL-IGNORE", "OFF"):
+        store.add(bank, {VideoMD5Signal: MD5})
+    store.add("B", {VideoMD5Signal: MD5}, ts=BankContentConfig.DISABLED)
+    result = matcher(store).match_signals(
+        {VideoMD5Signal: MD5}, apply_ignore_banks=False
+    )
+    # Disabled content and banks still don't match
+    assert set(result.labels) == {"A", "A-IGNORE", "GLOBAL-IGNORE"}
 
 
 def test_ignore_hit_on_other_signal_type(store: FakeBankStore) -> None:

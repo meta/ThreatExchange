@@ -23,6 +23,7 @@ from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
     FetchedSignalMetadata,
+    SignalOpinionCategory,
     TUpdateRecordKey,
 )
 from threatexchange.exchanges.signal_exchange_api import (
@@ -100,15 +101,39 @@ class RecordLocalState:
     It's deleted with the record.
     """
 
-    # Set by `tx label`, and sent to the API (later stages)
+    # Set by `tx label` (see exchange_set_opinion). Sending it to the API is
+    # a later stage.
     opinion: t.Optional[str] = None  # a SignalOpinionCategory name
     opinion_ts: t.Optional[int] = None
+    # Names of the signal types that labeled content matched the record on
+    opinion_signal_types: t.List[str] = field(default_factory=list)
     opinion_synced: bool = True
     # A match not yet reported to the API (a later stage)
     pending_seen_ts: t.Optional[int] = None
     last_sync_error: t.Optional[str] = None
     # See _ExchangeStatus.fetch_generation
     fetch_generation: int = 0
+
+    def set_opinion(
+        self,
+        opinion: SignalOpinionCategory,
+        signal_types: t.Iterable[t.Type[SignalType]],
+        now: int,
+    ) -> None:
+        """
+        Replace the opinion with this one, as not yet synced.
+
+        If the earlier opinion was the same, its signal types are kept too,
+        as they may not have been sent yet.
+        """
+        names = {s.get_name() for s in signal_types}
+        if self.opinion == opinion.name:
+            names.update(self.opinion_signal_types)
+        self.opinion = opinion.name
+        self.opinion_ts = now
+        self.opinion_signal_types = sorted(names)
+        self.opinion_synced = False
+        self.last_sync_error = None
 
 
 @dataclass
@@ -710,6 +735,30 @@ class FileExchangeAndBankStore(
         if raw is None:
             raise KeyError(f"No data for key {key!r} in collaboration {collab_name!r}")
         return _load_record(raw, record_cls).value
+
+    def exchange_set_opinion(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+        signal_types: t.Iterable[t.Type[SignalType]],
+    ) -> None:
+        """
+        Store our opinion in the record's local state, as not yet synced.
+
+        See RecordLocalState.set_opinion.
+        """
+        record_cls = self._api_cls_for(collab_name).get_record_cls()
+        db_key = record_key_to_str(key).encode()
+        with self._open_exchange_data(collab_name) as db:
+            raw = db.get(db_key)
+            if raw is None:
+                raise KeyError(
+                    f"No data for key {key!r} in collaboration {collab_name!r}"
+                )
+            record = _load_record(raw, record_cls)
+            record.local.set_opinion(opinion, signal_types, int(time.time()))
+            db[db_key] = _dump_record(record)
 
     # IBankStore
     #

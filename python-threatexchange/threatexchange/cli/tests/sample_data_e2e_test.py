@@ -86,9 +86,9 @@ def test_demo_mode(
     assert te_cli.cli_call("bank", "list") == "SAMPLE_SIGNALS\n"
     assert f"SAMPLE_SIGNALS pdq {sample_pdq}" in te_cli.cli_call("bank", "content")
     assert "(SAMPLE_SIGNALS)" in te_cli.cli_call("match", "pdq", sample_pdq)
-    assert te_cli.cli_call(
-        "label", "confirmed", "--bank", "pdq", sample_pdq
-    ).startswith("SAMPLE_SIGNALS-CONFIRMED ")
+    labeled = te_cli.cli_call("label", "confirmed", "--bank", "pdq", sample_pdq)
+    assert f'SAMPLE_SIGNALS ["pdq", "{sample_pdq}"] POSITIVE_CLASS\n' in labeled
+    assert labeled.splitlines()[-1].startswith("SAMPLE_SIGNALS-CONFIRMED ")
     te_cli.cli_call("label", "ignore", "--global", "pdq", sample_pdq)
     capsys.readouterr()
 

@@ -44,9 +44,10 @@ from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.index import SignalTypeIndex
 from threatexchange.exchanges import auth
 from threatexchange.exchanges.fetch_state import (
-    FetchCheckpointBase,
     CollaborationConfigBase,
+    FetchCheckpointBase,
     FetchedSignalMetadata,
+    SignalOpinionCategory,
     TUpdateRecordKey,
 )
 from threatexchange.exchanges.signal_exchange_api import (
@@ -446,6 +447,25 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         This is only stored if the configuration for the exchange enables it,
         otherwise an exception should be thrown.
         """
+
+    def exchange_set_opinion(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+        signal_types: t.Iterable[t.Type[SignalType]],
+    ) -> None:
+        """
+        Store our own opinion of a fetched record, to share with the exchange.
+
+        This only stores it, as not yet shared: nothing is sent to the API.
+        The signal types are those that content matched the record on, which
+        some APIs need. Raises KeyError if there is no such record.
+
+        Optional and experimental: it's being tried out in the CLI, so other
+        implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
 
 
 @dataclass
