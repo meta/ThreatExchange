@@ -32,7 +32,6 @@ from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.signal_base import (
-    BytesHasher,
     FileHasher,
     SignalType,
     SimpleSignalType,
@@ -44,7 +43,9 @@ from threatexchange.storage.interfaces import (
     BankConfig,
     BankContentConfig,
     BankContentIterationItem,
+    ContentTypeConfig,
     IBankStore,
+    IContentTypeConfigStore,
     ISignalTypeConfigStore,
     ISignalTypeIndexStore,
     SignalTypeConfig,
@@ -180,6 +181,27 @@ class FakeSignalTypeStore(ISignalTypeConfigStore):
         raise NotImplementedError
 
 
+class FakeContentTypeStore(IContentTypeConfigStore):
+    def __init__(
+        self,
+        content_types: t.Iterable[t.Type[ContentType]],
+        disabled: t.Container[t.Type[ContentType]] = (),
+    ) -> None:
+        self.configs = {
+            c.get_name(): ContentTypeConfig(c not in disabled, c) for c in content_types
+        }
+
+    def get_content_type_configs(self) -> t.Mapping[str, ContentTypeConfig]:
+        return self.configs
+
+
+ALL_CONTENT_TYPES: t.List[t.Type[ContentType]] = [
+    FileContent,
+    PhotoContent,
+    TextContent,
+    URLContent,
+    VideoContent,
+]
 ALL_SIGNAL_TYPES: t.List[t.Type[SignalType]] = [
     PdqSignal,
     RawTextSignal,
@@ -200,9 +222,12 @@ def matcher(
     store: FakeBankStore,
     ignore_policy: IgnorePolicy = no_ignore_banks,
     signal_types: t.Iterable[t.Type[SignalType]] = ALL_SIGNAL_TYPES,
+    content_types: t.Iterable[t.Type[ContentType]] = ALL_CONTENT_TYPES,
+    disabled_content: t.Container[t.Type[ContentType]] = (),
 ) -> SignalTypeMatchClassifier:
     return SignalTypeMatchClassifier(
         FakeSignalTypeStore(signal_types),
+        FakeContentTypeStore(content_types, disabled_content),
         FakeIndexStore(store.build_indices()),
         store,
         ignore_policy,
@@ -272,7 +297,10 @@ def test_similarity_info_is_kept(store: FakeBankStore) -> None:
     content_id = store.add("A", {VideoMD5Signal: MD5})
     index = DistanceIndex([(5, content_id), (5, content_id)])
     result = SignalTypeMatchClassifier(
-        FakeSignalTypeStore([]), FakeIndexStore({VideoMD5Signal: index}), store
+        FakeSignalTypeStore([]),
+        FakeContentTypeStore([]),
+        FakeIndexStore({VideoMD5Signal: index}),
+        store,
     ).match_signals({VideoMD5Signal: MD5})
     # The repeated index entry is reported once
     assert result.labels == {
@@ -296,7 +324,10 @@ def test_result_str(store: FakeBankStore) -> None:
         VideoMD5Signal: DistanceIndex([(12, far), (2, near)]),
     }
     result = SignalTypeMatchClassifier(
-        FakeSignalTypeStore([]), FakeIndexStore(indices), store
+        FakeSignalTypeStore([]),
+        FakeContentTypeStore([]),
+        FakeIndexStore(indices),
+        store,
     ).match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
     assert ids(result) == {"A": [far, near, exact]}
     assert str(result) == "A(video_md5:2/video_sha256)"
@@ -436,14 +467,27 @@ def test_ignore_hit_must_pass_filters(store: FakeBankStore) -> None:
     assert set(result.labels) == {"A", "OFF"}
 
 
-def test_name_and_content_types() -> None:
+def test_name() -> None:
     assert SignalTypeMatchClassifier.get_name() == "signal_type_match"
-    assert set(SignalTypeMatchClassifier.get_content_types()) == {
+
+
+def test_supported_content_types(store: FakeBankStore) -> None:
+    assert SignalTypeMatchClassifier.get_content_types() == [ContentType]
+    # Nothing hashes FileContent
+    assert set(matcher(store).get_supported_content_types()) == {
         PhotoContent,
-        VideoContent,
         TextContent,
         URLContent,
+        VideoContent,
     }
+    # Needs a signal type for the content type
+    m = matcher(store, signal_types=[PdqSignal])
+    assert m.get_supported_content_types() == [PhotoContent]
+    # Needs the content type to be installed and enabled
+    m = matcher(store, content_types=[PhotoContent, TextContent])
+    assert m.get_supported_content_types() == [PhotoContent, TextContent]
+    m = matcher(store, disabled_content=[PhotoContent, URLContent])
+    assert m.get_supported_content_types() == [TextContent, VideoContent]
 
 
 def test_no_default_settings() -> None:
@@ -498,11 +542,16 @@ def test_classify_url(store: FakeBankStore) -> None:
     assert ids(matcher(store).classify(URLContent, url)) == {"A": [a], "B": [b]}
 
 
-def test_classify_text_with_bytes_and_file_hashers(store: FakeBankStore) -> None:
-    class FakeTextSignal(SimpleSignalType):
+def test_classify_extension_content_type(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    class AudioContent(ContentType):
+        pass
+
+    class AudioSignal(SimpleSignalType, FileHasher):
         @classmethod
         def get_content_types(cls) -> t.List[t.Type[ContentType]]:
-            return [TextContent]
+            return [AudioContent]
 
         @classmethod
         def get_index_cls(cls) -> t.Type[SignalTypeIndex]:
@@ -520,20 +569,16 @@ def test_classify_text_with_bytes_and_file_hashers(store: FakeBankStore) -> None
         def get_examples() -> t.List[str]:
             return []
 
-    class TextBytesSignal(FakeTextSignal, BytesHasher):
-        @classmethod
-        def hash_from_bytes(cls, bytes_: bytes) -> str:
-            return f"bytes {bytes_.decode()}"
-
-    class TextFileSignal(FakeTextSignal, FileHasher):
         @classmethod
         def hash_from_file(cls, file: pathlib.Path) -> str:
-            return f"file {file.read_text()}"
+            return f"audio {file.read_text()}"
 
-    a = store.add("A", {TextBytesSignal: "bytes hi"})
-    b = store.add("B", {TextFileSignal: "file hi"})
-    m = matcher(store, signal_types=[TextBytesSignal, TextFileSignal])
-    assert ids(m.classify(TextContent, "hi")) == {"A": [a], "B": [b]}
+    audio = tmp_path / "a.wav"
+    audio.write_text("beep")
+    a = store.add("A", {AudioSignal: "audio beep"})
+    m = matcher(store, signal_types=[AudioSignal], content_types=[AudioContent])
+    assert m.get_supported_content_types() == [AudioContent]
+    assert ids(m.classify(AudioContent, str(audio))) == {"A": [a]}
 
 
 def test_classify_skips_hashing_without_index(store: FakeBankStore) -> None:
@@ -545,6 +590,8 @@ def test_classify_skips_hashing_without_index(store: FakeBankStore) -> None:
 def test_classify_unsupported_content_type(store: FakeBankStore) -> None:
     with pytest.raises(ValueError, match="Unsupported content type"):
         matcher(store).classify(FileContent, "file")
+    with pytest.raises(ValueError, match="Unsupported content type"):
+        matcher(store, disabled_content=[URLContent]).classify(URLContent, "a.com")
 
 
 def test_classify_is_repeatable(store: FakeBankStore) -> None:

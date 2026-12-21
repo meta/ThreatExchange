@@ -21,7 +21,6 @@ cli/bank_names.py), so the policy is passed in rather than built in here.
 from dataclasses import dataclass, field
 import pathlib
 import random
-import tempfile
 import typing as t
 
 from threatexchange.classifier.classifier import (
@@ -30,17 +29,12 @@ from threatexchange.classifier.classifier import (
     Classifier,
 )
 from threatexchange.content_type.content_base import ContentType
-from threatexchange.content_type.photo import PhotoContent
-from threatexchange.content_type.text import TextContent
-from threatexchange.content_type.url import URLContent
-from threatexchange.content_type.video import VideoContent
 from threatexchange.signal_type.index import (
     NO_DISTANCE_STR,
     SignalSimilarityInfo,
     SignalTypeIndex,
 )
 from threatexchange.signal_type.signal_base import (
-    BytesHasher,
     FileHasher,
     MatchesStr,
     SignalType,
@@ -48,16 +42,13 @@ from threatexchange.signal_type.signal_base import (
 )
 from threatexchange.storage.interfaces import (
     IBankStore,
+    IContentTypeConfigStore,
     ISignalTypeConfigStore,
     ISignalTypeIndexStore,
 )
 
 # bank name -> the names of the banks whose hits suppress its matches.
 IgnorePolicy = t.Callable[[str], t.Iterable[str]]
-
-# Content types whose content_val is the content itself, instead of a path.
-_STR_CONTENT_TYPES: t.Tuple[t.Type[ContentType], ...] = (TextContent, URLContent)
-_FILE_CONTENT_TYPES: t.Tuple[t.Type[ContentType], ...] = (PhotoContent, VideoContent)
 
 
 def no_ignore_banks(bank_name: str) -> t.Iterable[str]:
@@ -105,36 +96,52 @@ class SignalTypeMatchClassifier(Classifier):
     """
     Labels content with the names of the banks it matches.
 
+    Which content it supports comes from the enabled content and signal types
+    in the config stores, so types from extensions work too.
+
     Only banks that match are in the result: there are no negative labels.
     """
 
     def __init__(
         self,
         signal_types: ISignalTypeConfigStore,
+        content_types: IContentTypeConfigStore,
         indices: ISignalTypeIndexStore,
         banks: IBankStore,
         ignore_policy: IgnorePolicy = no_ignore_banks,
     ) -> None:
         self.signal_types = signal_types
+        self.content_types = content_types
         self.indices = indices
         self.banks = banks
         self.ignore_policy = ignore_policy
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
-        """
-        Every content type this knows how to read.
+        """Any: see get_supported_content_types() for what an instance supports."""
+        return [ContentType]
 
-        Which ones can match depends on the enabled signal types, which are
-        only known to an instance.
-        """
-        return [*_FILE_CONTENT_TYPES, *_STR_CONTENT_TYPES]
+    def get_supported_content_types(self) -> t.List[t.Type[ContentType]]:
+        """The enabled content types that an enabled signal type can hash."""
+        return [
+            config.content_type
+            for config in self.content_types.get_content_type_configs().values()
+            if config.enabled and self._get_signal_types(config.content_type)
+        ]
+
+    def _get_signal_types(
+        self, content_type: t.Type[ContentType]
+    ) -> t.List[t.Type[SignalType]]:
+        enabled = self.signal_types.get_enabled_signal_types_for_content_type(
+            content_type
+        )
+        return [s for s in enabled.values() if issubclass(s, (FileHasher, MatchesStr))]
 
     @classmethod
     def get_with_default_settings(cls) -> t.Self:
         """Not supported: there are no default stores to match against."""
         raise NotImplementedError(
-            f"{cls.__name__} needs signal type, index and bank stores: "
+            f"{cls.__name__} needs config, index and bank stores: "
             "construct it directly"
         )
 
@@ -144,31 +151,24 @@ class SignalTypeMatchClassifier(Classifier):
         """
         Hash the content and match it against the banks.
 
-        For photos and videos, content_val is the path of a local file. For
-        text and URLs, it is the text or URL itself.
+        How content_val is read depends on the signal type. For TextHasher and
+        MatchesStr (text and URLs), it is the text itself. For any other
+        FileHasher (photos and videos), it is the path of a local file.
 
         The bank coin flip is seeded with the content's signals, so the same
         content gets the same result every time.
         """
-        content: t.Union[str, pathlib.Path]
-        if content_type in _STR_CONTENT_TYPES:
-            content = content_val
-        elif content_type in _FILE_CONTENT_TYPES:
-            content = pathlib.Path(content_val)
-        else:
+        if content_type not in self.get_supported_content_types():
             raise ValueError(f"Unsupported content type: {content_type.get_name()}")
 
         signals: t.Dict[t.Type[SignalType], str] = {}
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
-        enabled = self.signal_types.get_enabled_signal_types_for_content_type(
-            content_type
-        )
-        for signal_type in enabled.values():
+        for signal_type in self._get_signal_types(content_type):
             # Check for an index first, because hashing can be slow
             index = self.indices.get_signal_type_index(signal_type)
             if index is None:
                 continue
-            signal = _get_signal(signal_type, content)
+            signal = _get_signal(signal_type, content_val)
             if signal:
                 signals[signal_type] = signal
                 indices[signal_type] = index
@@ -258,9 +258,7 @@ def _is_closer(a: SignalSimilarityInfo, b: SignalSimilarityInfo) -> bool:
         return False  # Not every similarity info can be ordered
 
 
-def _get_signal(
-    signal_type: t.Type[SignalType], content: t.Union[str, pathlib.Path]
-) -> str:
+def _get_signal(signal_type: t.Type[SignalType], content_val: str) -> str:
     """
     Return what to query the signal type's index with.
 
@@ -268,17 +266,8 @@ def _get_signal(
     photo below the PDQ quality threshold.
     """
     if issubclass(signal_type, MatchesStr):
-        # These are matched against the text itself, not a hash of it
-        return content if isinstance(content, str) else content.read_text()
-    if not issubclass(signal_type, FileHasher):
-        return ""  # Can't be generated from content
-    if isinstance(content, pathlib.Path):
-        return signal_type.hash_from_file(content)
+        return content_val  # Matched against the text itself, not a hash of it
     if issubclass(signal_type, TextHasher):
-        return signal_type.hash_from_str(content)
-    if issubclass(signal_type, BytesHasher):
-        return signal_type.hash_from_bytes(content.encode())
-    with tempfile.NamedTemporaryFile() as tmp:
-        tmp.write(content.encode())
-        tmp.flush()
-        return signal_type.hash_from_file(pathlib.Path(tmp.name))
+        return signal_type.hash_from_str(content_val)
+    assert issubclass(signal_type, FileHasher)
+    return signal_type.hash_from_file(pathlib.Path(content_val))
