@@ -2,12 +2,12 @@
 
 """File-backed storage for indices of bank content."""
 
-import json
 import logging
 import pathlib
+import pickle
 import typing as t
 from collections.abc import Iterable
-from dataclasses import asdict
+from dataclasses import dataclass
 
 from threatexchange.signal_type.index import SignalTypeIndex
 from threatexchange.signal_type.signal_base import SignalType
@@ -17,12 +17,20 @@ from threatexchange.storage.interfaces import (
 )
 
 
+@dataclass
+class _StoredIndex:
+    """The contents of an index file."""
+
+    checkpoint: SignalTypeIndexBuildCheckpoint
+    index: SignalTypeIndex[int]
+
+
 class FileSignalTypeIndexStore(ISignalTypeIndexStore):
     """
     Stores one file per signal type: its index of bank content ids.
 
-    The first line of a file is the build checkpoint as JSON, and the rest is
-    the serialized index. Loaded indices are cached.
+    Each file is a pickled _StoredIndex. What was loaded is cached, including
+    that there is no index.
     """
 
     # CliIndexStore keeps its indices in the same directory, as .index files
@@ -30,22 +38,26 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
 
     def __init__(self, index_dir: pathlib.Path) -> None:
         self.dir = index_dir
-        self._cache: dict[type[SignalType], SignalTypeIndex[int]] = {}
+        self._cache: dict[type[SignalType], t.Optional[_StoredIndex]] = {}
 
     def _index_file(self, signal_type: type[SignalType]) -> pathlib.Path:
         return self.dir / f"{signal_type.get_name()}{self.FILE_EXTENSION}"
 
+    def _load(self, signal_type: type[SignalType]) -> t.Optional[_StoredIndex]:
+        if signal_type not in self._cache:
+            path = self._index_file(signal_type)
+            stored = None
+            if path.exists():
+                with path.open("rb") as fin:
+                    stored = pickle.load(fin)
+            self._cache[signal_type] = stored
+        return self._cache[signal_type]
+
     def get_signal_type_index(
         self, signal_type: type[SignalType]
     ) -> t.Optional[SignalTypeIndex[int]]:
-        if signal_type not in self._cache:
-            path = self._index_file(signal_type)
-            if not path.exists():
-                return None
-            with path.open("rb") as fin:
-                fin.readline()  # The checkpoint
-                self._cache[signal_type] = signal_type.get_index_cls().deserialize(fin)
-        return self._cache[signal_type]
+        stored = self._load(signal_type)
+        return None if stored is None else stored.index
 
     def store_signal_type_index(
         self,
@@ -55,17 +67,15 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
     ) -> None:
         self._cache.pop(signal_type, None)
         with self._index_file(signal_type).open("wb") as fout:
-            fout.write(json.dumps(asdict(checkpoint)).encode() + b"\n")
-            index.serialize(fout)
+            pickle.dump(
+                _StoredIndex(checkpoint, index), fout, protocol=pickle.HIGHEST_PROTOCOL
+            )
 
     def get_last_index_build_checkpoint(
         self, signal_type: type[SignalType]
     ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
-        path = self._index_file(signal_type)
-        if not path.exists():
-            return None
-        with path.open("rb") as fin:
-            return SignalTypeIndexBuildCheckpoint(**json.loads(fin.readline()))
+        stored = self._load(signal_type)
+        return None if stored is None else stored.checkpoint
 
     def clear(self, only_types: t.Optional[Iterable[type[SignalType]]] = None) -> None:
         """Delete the indices of these signal types, or all of them if None."""

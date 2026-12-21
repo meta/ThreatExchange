@@ -37,6 +37,20 @@ def test_store_and_load(tmp_path: Path) -> None:
     assert [m.metadata for m in index.query(pdq)] == [8]
 
 
+def test_missing_index_is_cached(tmp_path: Path) -> None:
+    store = FileSignalTypeIndexStore(tmp_path)
+    assert store.get_signal_type_index(URLSignal) is None
+    index = URLSignal.get_index_cls().build([("a.com", 1)])
+    FileSignalTypeIndexStore(tmp_path).store_signal_type_index(
+        URLSignal, index, _CHECKPOINT
+    )
+    # Not looked up on disk again
+    assert store.get_signal_type_index(URLSignal) is None
+    # Storing through the same store replaces the cached miss
+    store.store_signal_type_index(URLSignal, index, _CHECKPOINT)
+    assert store.get_signal_type_index(URLSignal) is not None
+
+
 def test_separate_from_cli_index_store(tmp_path: Path) -> None:
     store = FileSignalTypeIndexStore(tmp_path)
     old_store = CliIndexStore(tmp_path)
