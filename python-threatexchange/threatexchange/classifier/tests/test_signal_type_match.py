@@ -1,0 +1,567 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+import pathlib
+import random
+import time
+import typing as t
+
+from PIL import Image
+import pytest
+
+from threatexchange.classifier.classifier import ClassificationResult
+from threatexchange.classifier.signal_type_match import (
+    BankMatch,
+    BankMatchInfo,
+    IgnorePolicy,
+    SignalTypeMatchClassifier,
+    no_ignore_banks,
+)
+from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.file import FileContent
+from threatexchange.content_type.photo import PhotoContent
+from threatexchange.content_type.text import TextContent
+from threatexchange.content_type.url import URLContent
+from threatexchange.content_type.video import VideoContent
+from threatexchange.signal_type.index import (
+    IndexMatch,
+    SignalSimilarityInfoWithIntDistance,
+    SignalTypeIndex,
+)
+from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.pdq.signal import PdqSignal
+from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.signal_type.sha256 import VideoSHA256Signal
+from threatexchange.signal_type.signal_base import (
+    BytesHasher,
+    FileHasher,
+    SignalType,
+    SimpleSignalType,
+    TrivialSignalTypeIndex,
+)
+from threatexchange.signal_type.url import URLSignal
+from threatexchange.signal_type.url_md5 import UrlMD5Signal
+from threatexchange.storage.interfaces import (
+    BankConfig,
+    BankContentConfig,
+    BankContentIterationItem,
+    IBankStore,
+    ISignalTypeConfigStore,
+    ISignalTypeIndexStore,
+    SignalTypeConfig,
+    SignalTypeIndexBuildCheckpoint,
+)
+
+MD5 = "a" * 32
+OTHER_MD5 = "b" * 32
+SHA256 = "c" * 64
+
+
+class FakeBankStore(IBankStore):
+    """In-memory IBankStore holding just what the classifier reads."""
+
+    def __init__(self) -> None:
+        self.banks: t.Dict[str, BankConfig] = {}
+        self.contents: t.Dict[int, BankContentConfig] = {}
+        self.signals: t.Dict[int, t.Dict[t.Type[SignalType], str]] = {}
+
+    def get_banks(self) -> t.Mapping[str, BankConfig]:
+        return self.banks
+
+    def bank_update(
+        self,
+        bank: BankConfig,
+        *,
+        create: bool = False,
+        rename_from: t.Optional[str] = None,
+    ) -> None:
+        self.banks[bank.name] = bank
+
+    def bank_delete(self, name: str) -> None:
+        raise NotImplementedError
+
+    def bank_content_get(self, id: t.Iterable[int]) -> t.Sequence[BankContentConfig]:
+        return [self.contents[i] for i in id if i in self.contents]
+
+    def bank_content_get_signals(
+        self, id: t.Iterable[int]
+    ) -> t.Dict[int, t.Dict[str, str]]:
+        raise NotImplementedError
+
+    def bank_content_update(self, val: BankContentConfig) -> None:
+        self.contents[val.id] = val
+
+    def bank_add_content(
+        self,
+        bank_name: str,
+        content_signals: t.Dict[t.Type[SignalType], str],
+        config: t.Optional[BankContentConfig] = None,
+    ) -> int:
+        content_id = len(self.contents) + 1
+        self.contents[content_id] = BankContentConfig(
+            id=content_id,
+            disable_until_ts=(
+                BankContentConfig.ENABLED if config is None else config.disable_until_ts
+            ),
+            collab_metadata={},
+            original_media_uri=None,
+            bank=self.banks[bank_name],
+        )
+        self.signals[content_id] = content_signals
+        return content_id
+
+    def bank_remove_content(self, bank_name: str, content_id: int) -> int:
+        raise NotImplementedError
+
+    def get_current_index_build_target(
+        self, signal_type: t.Type[SignalType]
+    ) -> SignalTypeIndexBuildCheckpoint:
+        raise NotImplementedError
+
+    def bank_yield_content(
+        self,
+        signal_type: t.Optional[t.Type[SignalType]] = None,
+        batch_size: int = 100,
+    ) -> t.Iterator[BankContentIterationItem]:
+        raise NotImplementedError
+
+    # Helpers for the tests
+    def add_bank(self, name: str, ratio: float = 1.0) -> None:
+        self.bank_update(BankConfig(name, ratio), create=True)
+
+    def add(
+        self, bank_name: str, signals: t.Dict[t.Type[SignalType], str], ts: int = 1
+    ) -> int:
+        cfg = BankContentConfig(0, ts, {}, None, self.banks[bank_name])
+        return self.bank_add_content(bank_name, signals, cfg)
+
+    def build_indices(self) -> t.Dict[t.Type[SignalType], SignalTypeIndex[int]]:
+        entries: t.Dict[t.Type[SignalType], t.List[t.Tuple[str, int]]] = {}
+        for content_id, signals in self.signals.items():
+            for signal_type, signal in signals.items():
+                entries.setdefault(signal_type, []).append((signal, content_id))
+        return {s: s.get_index_cls().build(e) for s, e in entries.items()}
+
+
+class FakeIndexStore(ISignalTypeIndexStore):
+    def __init__(
+        self, indices: t.Mapping[t.Type[SignalType], SignalTypeIndex[int]]
+    ) -> None:
+        self.indices = indices
+
+    def get_signal_type_index(
+        self, signal_type: t.Type[SignalType]
+    ) -> t.Optional[SignalTypeIndex[int]]:
+        return self.indices.get(signal_type)
+
+    def store_signal_type_index(
+        self,
+        signal_type: t.Type[SignalType],
+        index: SignalTypeIndex,
+        checkpoint: SignalTypeIndexBuildCheckpoint,
+    ) -> None:
+        raise NotImplementedError
+
+    def get_last_index_build_checkpoint(
+        self, signal_type: t.Type[SignalType]
+    ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
+        raise NotImplementedError
+
+
+class FakeSignalTypeStore(ISignalTypeConfigStore):
+    def __init__(self, signal_types: t.Iterable[t.Type[SignalType]]) -> None:
+        self.configs = {s.get_name(): SignalTypeConfig(1.0, s) for s in signal_types}
+
+    def get_signal_type_configs(self) -> t.Mapping[str, SignalTypeConfig]:
+        return self.configs
+
+    def _create_or_update_signal_type_override(
+        self, signal_type: str, enabled_ratio: float
+    ) -> None:
+        raise NotImplementedError
+
+
+ALL_SIGNAL_TYPES: t.List[t.Type[SignalType]] = [
+    PdqSignal,
+    RawTextSignal,
+    URLSignal,
+    UrlMD5Signal,
+    VideoMD5Signal,
+    VideoSHA256Signal,
+]
+
+
+def cli_ignore_policy(bank_name: str) -> t.List[str]:
+    """X-IGNORE covers X and X-CONFIRMED, GLOBAL-IGNORE covers everything."""
+    collab = bank_name.removesuffix("-CONFIRMED").removesuffix("-IGNORE")
+    return [f"{collab}-IGNORE", "GLOBAL-IGNORE"]
+
+
+def matcher(
+    store: FakeBankStore,
+    ignore_policy: IgnorePolicy = no_ignore_banks,
+    signal_types: t.Iterable[t.Type[SignalType]] = ALL_SIGNAL_TYPES,
+) -> SignalTypeMatchClassifier:
+    return SignalTypeMatchClassifier(
+        FakeSignalTypeStore(signal_types),
+        FakeIndexStore(store.build_indices()),
+        store,
+        ignore_policy,
+    )
+
+
+def ids(result: ClassificationResult[BankMatchInfo]) -> t.Dict[str, t.List[int]]:
+    assert all(i.is_match for i in result.labels.values())
+    return {
+        bank: [m.bank_content_id for m in info.matches]
+        for bank, info in result.labels.items()
+    }
+
+
+@pytest.fixture
+def store() -> FakeBankStore:
+    store = FakeBankStore()
+    for name in ("A", "A-CONFIRMED", "A-IGNORE", "B", "GLOBAL-IGNORE"):
+        store.add_bank(name)
+    return store
+
+
+def test_index_match(store: FakeBankStore) -> None:
+    a = store.add("A", {VideoMD5Signal: MD5})
+    b = store.add("B", {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    store.add("B", {VideoMD5Signal: OTHER_MD5})
+
+    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    assert ids(result) == {"A": [a], "B": [b]}
+    assert {m.signal_type for i in result.labels.values() for m in i.matches} == {
+        VideoMD5Signal
+    }
+    assert matcher(store).match_signals({VideoMD5Signal: "f" * 32}).labels == {}
+
+
+def test_match_on_several_signal_types(store: FakeBankStore) -> None:
+    b = store.add("B", {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    result = matcher(store).match_signals(
+        {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256}
+    )
+    assert [(m.bank_content_id, m.signal_type) for m in result.labels["B"].matches] == [
+        (b, VideoMD5Signal),
+        (b, VideoSHA256Signal),
+    ]
+
+
+def test_signal_type_without_index_is_skipped(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    assert m.match_signals({VideoSHA256Signal: SHA256}).labels == {}
+
+
+class DistanceIndex(SignalTypeIndex[int]):
+    """Returns the same (distance, content id) matches for every query."""
+
+    def __init__(self, matches: t.List[t.Tuple[int, int]]) -> None:
+        self.matches = matches
+
+    def query(self, query: str) -> t.List[IndexMatch[int]]:
+        return [
+            IndexMatch(SignalSimilarityInfoWithIntDistance(dist), content_id)
+            for dist, content_id in self.matches
+        ]
+
+
+def test_similarity_info_is_kept(store: FakeBankStore) -> None:
+    content_id = store.add("A", {VideoMD5Signal: MD5})
+    index = DistanceIndex([(5, content_id), (5, content_id)])
+    result = SignalTypeMatchClassifier(
+        FakeSignalTypeStore([]), FakeIndexStore({VideoMD5Signal: index}), store
+    ).match_signals({VideoMD5Signal: MD5})
+    # The repeated index entry is reported once
+    assert result.labels == {
+        "A": BankMatchInfo(
+            True,
+            [
+                BankMatch(
+                    content_id, VideoMD5Signal, SignalSimilarityInfoWithIntDistance(5)
+                )
+            ],
+        )
+    }
+
+
+def test_result_str(store: FakeBankStore) -> None:
+    far = store.add("A", {})
+    near = store.add("A", {})
+    exact = store.add("A", {VideoSHA256Signal: SHA256})
+    indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {
+        **store.build_indices(),
+        VideoMD5Signal: DistanceIndex([(12, far), (2, near)]),
+    }
+    result = SignalTypeMatchClassifier(
+        FakeSignalTypeStore([]), FakeIndexStore(indices), store
+    ).match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    assert ids(result) == {"A": [far, near, exact]}
+    assert str(result) == "A(video_md5:2/video_sha256)"
+
+
+def test_result_str_unordered_similarity(store: FakeBankStore) -> None:
+    # RawTextDistance doesn't support <
+    store.add("A", {RawTextSignal: "hello there, friend"})
+    store.add("A", {RawTextSignal: "hello there, friend"})
+    result = matcher(store).classify(TextContent, "hello there, friend")
+    assert str(result) == "A(raw_text:100%)"
+
+
+def test_content_deleted_since_index_build(store: FakeBankStore) -> None:
+    content_id = store.add("A", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    del store.contents[content_id]
+    assert m.match_signals({VideoMD5Signal: MD5}).labels == {}
+
+
+@pytest.mark.parametrize(
+    ("disable_until_ts", "matches"),
+    [
+        (BankContentConfig.ENABLED, True),
+        (BankContentConfig.DISABLED, False),
+        (int(time.time()) + 3600, False),
+        (int(time.time()) - 3600, True),
+    ],
+)
+def test_content_enabled(
+    store: FakeBankStore, disable_until_ts: int, matches: bool
+) -> None:
+    store.add("A", {VideoMD5Signal: MD5}, ts=disable_until_ts)
+    store.add("B", {VideoMD5Signal: MD5})
+    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    assert ("A" in result.labels) == matches
+    assert "B" in result.labels
+
+
+@pytest.mark.parametrize("seed", [None, 0, 1, "x" * 32])
+def test_bank_ratio_extremes(store: FakeBankStore, seed: t.Any) -> None:
+    store.add_bank("OFF", 0.0)
+    store.add_bank("ON", 1.0)
+    store.add("OFF", {VideoMD5Signal: MD5})
+    store.add("ON", {VideoMD5Signal: MD5})
+    assert set(
+        matcher(store).match_signals({VideoMD5Signal: MD5}, seed=seed).labels
+    ) == {"ON"}
+
+
+def test_bank_ratio_seeded(store: FakeBankStore) -> None:
+    store.add_bank("HALF", 0.5)
+    store.add("HALF", {VideoMD5Signal: MD5})
+    m = matcher(store)
+
+    def matched(seed: t.Union[int, str]) -> bool:
+        return "HALF" in m.match_signals({VideoMD5Signal: MD5}, seed=seed).labels
+
+    # Repeated queries with a seed agree
+    for seed in range(20):
+        assert len({matched(seed) for _ in range(5)}) == 1
+    # The seed drives the draw
+    for seed in range(20):
+        assert matched(seed) == (random.Random(seed).random() < 0.5)
+    # Both outcomes happen across seeds
+    assert {matched(seed) for seed in range(20)} == {True, False}
+
+
+def test_one_draw_per_query(store: FakeBankStore) -> None:
+    store.add_bank("LOW", 0.3)
+    store.add_bank("HIGH", 0.7)
+    store.add("LOW", {VideoMD5Signal: MD5})
+    store.add("HIGH", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    for seed in range(50):
+        result = m.match_signals({VideoMD5Signal: MD5}, seed=seed)
+        # A draw low enough for the 0.3 bank is low enough for the 0.7 one
+        if "LOW" in result.labels:
+            assert "HIGH" in result.labels
+
+
+def test_no_ignore_policy_reports_ignore_banks(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    store.add("A-IGNORE", {VideoMD5Signal: MD5})
+    assert set(matcher(store).match_signals({VideoMD5Signal: MD5}).labels) == {
+        "A",
+        "A-IGNORE",
+    }
+
+
+def test_collab_ignore(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    store.add("A-CONFIRMED", {VideoMD5Signal: MD5})
+    store.add("B", {VideoMD5Signal: MD5})
+    m = matcher(store, cli_ignore_policy)
+    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {
+        "A",
+        "A-CONFIRMED",
+        "B",
+    }
+
+    store.add("A-IGNORE", {VideoMD5Signal: MD5})
+    m = matcher(store, cli_ignore_policy)
+    # The ignore bank suppresses itself too under this policy
+    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"B"}
+
+
+def test_global_ignore(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    store.add("A-CONFIRMED", {VideoMD5Signal: MD5})
+    store.add("B", {VideoMD5Signal: MD5})
+    store.add("GLOBAL-IGNORE", {VideoMD5Signal: MD5})
+    assert (
+        matcher(store, cli_ignore_policy).match_signals({VideoMD5Signal: MD5}).labels
+        == {}
+    )
+
+
+def test_ignore_hit_on_other_signal_type(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    store.add("B", {VideoMD5Signal: MD5})
+    store.add("A-IGNORE", {VideoSHA256Signal: SHA256})
+    m = matcher(store, cli_ignore_policy)
+    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"A", "B"}
+    result = m.match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    assert set(result.labels) == {"B"}
+
+
+def test_ignore_hit_must_pass_filters(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    store.add("A-IGNORE", {VideoMD5Signal: MD5}, ts=BankContentConfig.DISABLED)
+    store.add_bank("OFF-IGNORE", 0.0)
+    store.add_bank("OFF")
+    store.add("OFF", {VideoMD5Signal: MD5})
+    store.add("OFF-IGNORE", {VideoMD5Signal: MD5})
+    result = matcher(store, cli_ignore_policy).match_signals({VideoMD5Signal: MD5})
+    assert set(result.labels) == {"A", "OFF"}
+
+
+def test_name_and_content_types() -> None:
+    assert SignalTypeMatchClassifier.get_name() == "signal_type_match"
+    assert set(SignalTypeMatchClassifier.get_content_types()) == {
+        PhotoContent,
+        VideoContent,
+        TextContent,
+        URLContent,
+    }
+
+
+def test_no_default_settings() -> None:
+    with pytest.raises(NotImplementedError, match="stores"):
+        SignalTypeMatchClassifier.get_with_default_settings()
+
+
+def test_classify_photo(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
+    photo = tmp_path / "photo.png"
+    pixels = random.Random(0).randbytes(16 * 16 * 3)
+    Image.frombytes("RGB", (16, 16), pixels).resize((256, 256)).save(photo)
+    pdq = PdqSignal.hash_from_file(photo)
+    assert pdq
+    a = store.add("A", {PdqSignal: pdq})
+    result = matcher(store).classify(PhotoContent, str(photo))
+    assert ids(result) == {"A": [a]}
+    assert str(result) == "A(pdq:0)"
+
+
+def test_classify_photo_without_hash(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    # A blank photo is below the PDQ quality threshold
+    photo = tmp_path / "blank.png"
+    Image.new("RGB", (256, 256)).save(photo)
+    assert PdqSignal.hash_from_file(photo) == ""
+    store.add("A", {PdqSignal: "0" * 64})
+    assert matcher(store).classify(PhotoContent, str(photo)).labels == {}
+
+
+def test_classify_video(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"not really a video")
+    md5 = VideoMD5Signal.hash_from_file(video)
+    sha256 = VideoSHA256Signal.hash_from_file(video)
+    a = store.add("A", {VideoMD5Signal: md5})
+    b = store.add("B", {VideoMD5Signal: md5, VideoSHA256Signal: sha256})
+    result = matcher(store).classify(VideoContent, str(video))
+    assert ids(result) == {"A": [a], "B": [b, b]}
+
+    # Only signal types in the config store are used
+    result = matcher(store, signal_types=[VideoSHA256Signal]).classify(
+        VideoContent, str(video)
+    )
+    assert ids(result) == {"B": [b]}
+
+
+def test_classify_url(store: FakeBankStore) -> None:
+    url = "https://example.invalid/a"
+    a = store.add("A", {URLSignal: url})
+    b = store.add("B", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
+    assert ids(matcher(store).classify(URLContent, url)) == {"A": [a], "B": [b]}
+
+
+def test_classify_text_with_bytes_and_file_hashers(store: FakeBankStore) -> None:
+    class FakeTextSignal(SimpleSignalType):
+        @classmethod
+        def get_content_types(cls) -> t.List[t.Type[ContentType]]:
+            return [TextContent]
+
+        @classmethod
+        def get_index_cls(cls) -> t.Type[SignalTypeIndex]:
+            return TrivialSignalTypeIndex
+
+        @classmethod
+        def validate_signal_str(cls, signal_str: str) -> str:
+            return signal_str
+
+        @classmethod
+        def fromStr(cls, signal_str: str) -> t.Self:
+            raise NotImplementedError
+
+        @staticmethod
+        def get_examples() -> t.List[str]:
+            return []
+
+    class TextBytesSignal(FakeTextSignal, BytesHasher):
+        @classmethod
+        def hash_from_bytes(cls, bytes_: bytes) -> str:
+            return f"bytes {bytes_.decode()}"
+
+    class TextFileSignal(FakeTextSignal, FileHasher):
+        @classmethod
+        def hash_from_file(cls, file: pathlib.Path) -> str:
+            return f"file {file.read_text()}"
+
+    a = store.add("A", {TextBytesSignal: "bytes hi"})
+    b = store.add("B", {TextFileSignal: "file hi"})
+    m = matcher(store, signal_types=[TextBytesSignal, TextFileSignal])
+    assert ids(m.classify(TextContent, "hi")) == {"A": [a], "B": [b]}
+
+
+def test_classify_skips_hashing_without_index(store: FakeBankStore) -> None:
+    # With no index there is nothing to hash for, so the file isn't read
+    result = matcher(store).classify(VideoContent, "/does/not/exist.mp4")
+    assert result.labels == {}
+
+
+def test_classify_unsupported_content_type(store: FakeBankStore) -> None:
+    with pytest.raises(ValueError, match="Unsupported content type"):
+        matcher(store).classify(FileContent, "file")
+
+
+def test_classify_is_repeatable(store: FakeBankStore) -> None:
+    store.add_bank("HALF", 0.5)
+    urls = [f"https://example.invalid/{i}" for i in range(20)]
+    for url in urls:
+        store.add("HALF", {URLSignal: url})
+    m = matcher(store)
+    runs = [[m.classify(URLContent, u).has_match for u in urls] for _ in range(3)]
+    assert runs[0] == runs[1] == runs[2]
+    assert set(runs[0]) == {True, False}
+
+
+def test_classify_applies_ignore_policy(store: FakeBankStore) -> None:
+    url = "https://example.invalid/a"
+    store.add("A", {URLSignal: url})
+    store.add("A-IGNORE", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
+    b = store.add("B", {URLSignal: url})
+    m = matcher(store, cli_ignore_policy)
+    assert ids(m.classify(URLContent, url)) == {"B": [b]}
