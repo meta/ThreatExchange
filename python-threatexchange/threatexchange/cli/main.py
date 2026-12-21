@@ -42,6 +42,7 @@ with warnings.catch_warnings():
     from threatexchange.signal_type.pdq import signal
 
 from threatexchange.classifier.classifier import Classifier
+from threatexchange.classifier.hma import HMAClassifier
 from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
 from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.cli.exceptions import CommandError
@@ -112,6 +113,7 @@ _DEFAULT_SIGNAL_TYPES: t.Sequence[t.Type[SignalType]] = [
 # before it is configured with `config classifier edit`.
 _DEFAULT_CLASSIFIERS: t.Sequence[t.Type[Classifier]] = [
     DummyTextClassifier,
+    HMAClassifier,
     OpenAIModerationClassifier,
 ]
 
