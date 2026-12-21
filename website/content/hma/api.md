@@ -209,6 +209,9 @@ This endpoint will hash *and* match in the same operation. Some deployments may 
 This endpoint uses a `multipart/form-data` request body. The field name is the ContentType (typically `photo` or `video`) to hash with.
 
 Endpoint: `POST /m/lookup`
+
+Add `?include_matched_signal=true` to include the stored signal for each match.
+
 Sample JSON response (SignalType to Bank Name to content matches):
 ```json
 {
@@ -253,6 +256,11 @@ SIGNAL_TYPES = [PdqSignal, VideoMD5Signal, CLIPSignal]
 Content matches in banks can be looked up by SignalType and value.
 
 Endpoint: `GET /m/lookup?signal_type=<type>&signal=<value>`
+
+Add `&include_matched_signal=true` to return each bank entry's stored signal in
+`matched_signal`. For a near match, this value can differ from the input signal.
+If the stored signal is no longer available, the value is `null`.
+
 Sample JSON response (Bank Name to content matches):
 ```json
 {

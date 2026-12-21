@@ -44,6 +44,7 @@ from OpenMediaMatch.schemas.matching import (
     CompareRequest,
     CompareResponse,
     IndexStatusResponse,
+    LookupOptions,
     LookupRequest,
     LookupResponse,
     MatchWithDistance as MatchWithDistanceModel,
@@ -64,7 +65,11 @@ class MatchWithDistancePayload(t.TypedDict):
     distance: str
 
 
-TMatchByBank = dict[str, list[MatchWithDistancePayload]]
+class BankMatchPayload(MatchWithDistancePayload):
+    matched_signal: t.NotRequired[str | None]
+
+
+TMatchByBank = dict[str, list[BankMatchPayload]]
 TBankMatchBySignalType = dict[str, TMatchByBank]
 
 
@@ -340,11 +345,21 @@ def lookup_get(query: LookupRequest) -> ResponseReturnValue:
 
         for signal_type in hashes.keys():
             signal = hashes[signal_type]
-            resp[signal_type] = lookup(signal, signal_type, banks=requested_banks)
+            resp[signal_type] = lookup(
+                signal,
+                signal_type,
+                banks=requested_banks,
+                include_matched_signal=query.include_matched_signal,
+            )
     else:
         if not query.signal or not query.signal_type:
             abort(400, "Either url or both signal and signal_type are required")
-        matches = lookup(query.signal, query.signal_type, banks=requested_banks)
+        matches = lookup(
+            query.signal,
+            query.signal_type,
+            banks=requested_banks,
+            include_matched_signal=query.include_matched_signal,
+        )
         return LookupResponse(**matches).model_dump()
 
     selected_st = query.signal_type
@@ -361,7 +376,7 @@ def lookup_get(query: LookupRequest) -> ResponseReturnValue:
     summary="Content lookup from file",
     description="Look up uploaded file content in the similarity index",
 )
-def lookup_post() -> ResponseReturnValue:
+def lookup_post(query: LookupOptions) -> ResponseReturnValue:
     """
     Look up the hash for the uploaded file in the similarity index.
     @see OpenMediaMatch.blueprints.hashing hash_media_from_form_data()
@@ -387,7 +402,11 @@ def lookup_post() -> ResponseReturnValue:
     for signal_type in hashes.keys():
         signal = hashes[signal_type]
         resp[signal_type] = lookup(
-            signal, signal_type, bypass_coinflip, requested_banks
+            signal,
+            signal_type,
+            bypass_coinflip,
+            requested_banks,
+            include_matched_signal=query.include_matched_signal,
         )
 
     return LookupResponse(**resp).model_dump()
@@ -398,6 +417,8 @@ def lookup(
     signal_type_name: str,
     bypass_coinflip: bool = False,
     banks: t.Optional[t.Set[str]] = None,
+    *,
+    include_matched_signal: bool = False,
 ) -> TMatchByBank:
     current_app.logger.debug("performing lookup")
     results_by_bank_content_id = {
@@ -430,16 +451,23 @@ def lookup(
     current_app.logger.debug(
         "lookup matches %d banks (%d enabled_banks)", len(all_banks), len(enabled_banks)
     )
+    matched_contents = [c for c in enabled_content if c.bank.name in enabled_banks]
+    stored_signals = (
+        storage.bank_content_get_signals([c.id for c in matched_contents])
+        if include_matched_signal and matched_contents
+        else {}
+    )
     results: TMatchByBank = {}
-    for content in enabled_content:
-        if content.bank.name not in enabled_banks:
-            continue
-
+    for content in matched_contents:
         matched_content = results_by_bank_content_id[content.id]
-        match: MatchWithDistancePayload = {
+        match: BankMatchPayload = {
             "bank_content_id": content.id,
             "distance": matched_content.similarity_info.pretty_str(),
         }
+        if include_matched_signal:
+            match["matched_signal"] = stored_signals.get(content.id, {}).get(
+                signal_type_name
+            )
         results.setdefault(content.bank.name, []).append(match)
     return results
 
