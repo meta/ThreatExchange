@@ -170,13 +170,17 @@ class SignalTypeMatchClassifier(Classifier):
 
     def match_signals(
         self,
-        signals: t.Mapping[t.Type[SignalType], str],
+        signals: t.Iterable[SignalType],
         *,
         seed: t.Optional[t.Union[int, str]] = None,
         apply_ignore_banks: bool = True,
     ) -> ClassificationResult[BankMatchInfo]:
         """
         Match signals that are already computed, without hashing any content.
+
+        Each signal is a SignalType instance (for example from fromStr()), and
+        its index is queried with str(signal). Pass at most one signal of each
+        type: a repeat raises ValueError.
 
         Signals of types without an index are skipped. The signal types don't
         need to be enabled: that only controls what classify() hashes.
@@ -193,13 +197,22 @@ class SignalTypeMatchClassifier(Classifier):
         they suppress nothing, and their matches are reported. That's for when
         what was ignored matters too, such as to change how it was labeled.
         """
+        signal_strs: t.Dict[t.Type[SignalType], str] = {}
+        for signal in signals:
+            signal_type = type(signal)
+            if signal_type in signal_strs:
+                raise ValueError(
+                    f"More than one {signal_type.get_name()} signal: "
+                    "pass at most one of each type"
+                )
+            signal_strs[signal_type] = str(signal)
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
-        for signal_type in signals:
+        for signal_type in signal_strs:
             index = self.indices.get_signal_type_index(signal_type)
             if index is not None:
                 indices[signal_type] = index
         return self._match(
-            signals, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
+            signal_strs, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
         )
 
     def _match(
