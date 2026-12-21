@@ -34,6 +34,9 @@ from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
 from threatexchange.cli.storage.file_collaboration_config_store import (
     FileCollaborationConfigStore,
 )
+from threatexchange.cli.storage.signal_type_index_store import (
+    FileSignalTypeIndexStore,
+)
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
 
@@ -144,7 +147,10 @@ class CLISettings:
         self._state = cli_state
         self._demo_message_printed = False
         self._config: t.Optional[CLiConfig] = None
+        # Payloads are fetched records. Being replaced by indices, below.
         self.index = CliIndexStore(cli_state.index_dir)
+        # Payloads are bank content ids. Nothing in the CLI reads these yet.
+        self.indices = FileSignalTypeIndexStore(cli_state.index_dir)
         self.fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,

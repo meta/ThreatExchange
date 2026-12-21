@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.cli_state import CliIndexStore
@@ -30,6 +31,7 @@ from threatexchange.interface_validation import (
 )
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.url import URLSignal
+from threatexchange.storage.interfaces import BankConfig
 
 SPECIAL_SIGNAL = 'https://example.invalid/a,"quoted"\n雪'
 SECOND_COLLAB = "Second,\n雪"
@@ -402,3 +404,57 @@ def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) ->
     assert te_cli.cli_call("dataset", "csv", "-s", "url").startswith(
         "signal_type,signal_str,collab,category,tags\n"
     )
+
+
+def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
+    banks = selected_data.banks
+    ids = []
+    for name, text in (("A", "first text"), ("B", "first text"), ("B", "other words")):
+        if name not in banks.get_banks():
+            banks.bank_update(BankConfig(name, 1.0), create=True)
+        ids.append(banks.bank_add_content(name, {RawTextSignal: text}))
+
+    # Collaboration and tag filters don't apply to bank content
+    run(selected_data, "rebuild-indices", "-c", "First", "-t", "absent")
+    assert selected_data.index.load(RawTextSignal) is None
+    index = selected_data.indices.get_signal_type_index(RawTextSignal)
+    assert index is not None
+    assert {m.metadata for m in index.query("first text")} == {ids[0], ids[1]}
+    assert selected_data.indices.get_signal_type_index(URLSignal) is None
+    checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
+    assert checkpoint is not None
+    assert checkpoint.last_item_id == ids[2]
+    assert checkpoint.total_hash_count == 3
+
+    classifier = SignalTypeMatchClassifier(
+        selected_data.signal_types,
+        selected_data.content_types,
+        selected_data.indices,
+        banks,
+    )
+    result = classifier.classify(TextContent.fromStr("first text"))
+    assert set(result.labels) == {"A", "B"}
+
+    # Only the selected signal types are rebuilt
+    banks.bank_delete("A")
+    banks.bank_delete("B")
+    run(selected_data, "rebuild-indices", "-s", "url")
+    assert selected_data.indices.get_signal_type_index(RawTextSignal) is not None
+    # A type with no bank content left loses its index
+    run(selected_data, "rebuild-indices", "-s", "raw_text")
+    assert selected_data.indices.get_signal_type_index(RawTextSignal) is None
+
+
+def test_fetch_builds_and_clear_removes_bank_indices(tmp_path: Path) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    FetchCommand().execute(settings)
+    index = settings.indices.get_signal_type_index(RawTextSignal)
+    assert index is not None
+    item = next(settings.banks.bank_yield_content(RawTextSignal))
+    assert item.bank_content_id in {m.metadata for m in index.query(item.signal_val)}
+
+    run(settings, "rebuild-indices", "--clear", "-s", "raw_text")
+    assert settings.indices.get_signal_type_index(RawTextSignal) is None
+    assert settings.indices.get_signal_type_index(URLSignal) is not None
+    run(settings, "rebuild-indices", "--clear")
+    assert not list(settings.indices.dir.iterdir())
