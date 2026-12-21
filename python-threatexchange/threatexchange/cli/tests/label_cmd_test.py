@@ -4,13 +4,18 @@ import pathlib
 
 import pytest
 
+from threatexchange.cli.storage import file_exchange_and_bank_store as febs
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
+    RecordLocalState,
+    record_key_to_str,
 )
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
 )
+from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
+from threatexchange.exchanges.impl.file_api import LocalFileSignalExchangeAPI
 from threatexchange.storage.interfaces import BankConfig
 
 PHOTO = str(
@@ -20,6 +25,7 @@ PHOTO_PDQ = "f8f8f0cee0f4a84f06370a22038f63f0b36e2ed596621e1d33e6b39c4e9c9b22"
 # A PDQ index with only one hash doesn't match after it's saved and loaded,
 # so exchanges also get a hash that matches nothing here.
 OTHER_PDQ = "0" * 64
+PHOTO_KEY = f'["pdq", "{PHOTO_PDQ}"]'
 A_PDQ = "a" * 64
 B_PDQ = "b" * 64
 
@@ -60,6 +66,19 @@ def _label_bank_content(cli: ThreatExchangeCLIE2eHelper) -> str:
     )
 
 
+def _store(cli: ThreatExchangeCLIE2eHelper) -> FileExchangeAndBankStore:
+    return FileExchangeAndBankStore([LocalFileSignalExchangeAPI], cli._state_dir)
+
+
+def _opinion(
+    cli: ThreatExchangeCLIE2eHelper, name: str, signal: str, s_type: str = "pdq"
+) -> RecordLocalState:
+    """What's stored locally for a record of a local file exchange"""
+    with _store(cli)._open_exchange_data(name) as db:
+        raw = db[record_key_to_str((s_type, signal)).encode()]
+    return febs._load_record(raw, FetchedSignalMetadata).local
+
+
 def test_bank_to_exchange_without_matches(
     cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
 ) -> None:
@@ -89,22 +108,33 @@ def test_bank_to_matched_exchanges(
     _add_exchange(cli, tmp_path, "NOT_IT", A_PDQ)
     _fetch(cli)
 
-    # Without --bank, matches are required, but nothing is recorded yet
-    assert cli.cli_call("confirmed", PHOTO) == ""
+    # Without --bank, matches are required, and only opinions are stored
+    cli.assert_cli_output(
+        ("confirmed", PHOTO),
+        [f"ALSO {PHOTO_KEY} POSITIVE_CLASS", f"HAS_IT {PHOTO_KEY} POSITIVE_CLASS"],
+    )
     cli.assert_cli_usage_error(("confirmed", "pdq", B_PDQ), "No exchange matches")
     cli.assert_cli_usage_error(("confirmed", "-e", "NOT_IT", PHOTO), "No exchange")
     assert _label_bank_content(cli) == ""
 
     # Content ids 1-6 are the fetched content of the exchanges
     cli.assert_cli_output(
-        ("ignore", "--bank", PHOTO), ["ALSO-IGNORE 7", "HAS_IT-IGNORE 8"]
+        ("ignore", "--bank", PHOTO),
+        [
+            f"ALSO {PHOTO_KEY} NEGATIVE_CLASS",
+            f"HAS_IT {PHOTO_KEY} NEGATIVE_CLASS",
+            "ALSO-IGNORE 7",
+            "HAS_IT-IGNORE 8",
+        ],
     )
     cli.assert_cli_output(
-        ("confirmed", "--bank", "-e", "HAS_IT", PHOTO), "HAS_IT-CONFIRMED 9"
+        ("confirmed", "--bank", "-e", "HAS_IT", PHOTO),
+        [f"HAS_IT {PHOTO_KEY} POSITIVE_CLASS", "HAS_IT-CONFIRMED 9"],
     )
     # Nothing is added if any input doesn't match
     cli.assert_cli_usage_error(("confirmed", "--bank", PHOTO, "--", "x"))
-    cli.assert_cli_usage_error(("confirmed", "--bank", "-S", "pdq", A_PDQ, B_PDQ))
+    cli.assert_cli_usage_error(("ignore", "--bank", "-S", "pdq", A_PDQ, B_PDQ))
+    assert _opinion(cli, "NOT_IT", A_PDQ).opinion is None
     assert len(_label_bank_content(cli).splitlines()) == 3
 
 
@@ -179,5 +209,83 @@ def test_match_history_id(
     assert history_id.startswith("m")
 
     # Content ids 1-2 are the fetched content of EX
-    cli.assert_cli_output(("confirmed", "--bank", history_id), "EX-CONFIRMED 3")
+    cli.assert_cli_output(
+        ("confirmed", "--bank", history_id),
+        [f"EX {PHOTO_KEY} POSITIVE_CLASS", "EX-CONFIRMED 3"],
+    )
     assert _bank_content(cli, "3") == f"pdq {PHOTO_PDQ}\n"
+
+
+def test_opinions(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
+    _add_exchange(cli, tmp_path, "EX", A_PDQ, B_PDQ)
+    _add_exchange(cli, tmp_path, "OTHER", A_PDQ)
+    _fetch(cli)
+
+    # A near match, which is an opinion of the record it matched
+    near = "b" + A_PDQ[1:]
+    cli.assert_cli_output(
+        ("ignore", "-e", "EX", "pdq", near), f'EX ["pdq", "{A_PDQ}"] NEGATIVE_CLASS'
+    )
+    local = _opinion(cli, "EX", A_PDQ)
+    assert local.opinion == "NEGATIVE_CLASS"
+    assert local.opinion_signal_types == ["pdq"]
+    assert not local.opinion_synced
+    assert _opinion(cli, "EX", B_PDQ).opinion is None
+    assert _opinion(cli, "OTHER", A_PDQ).opinion is None
+
+    # It's kept by fetching, and can be changed
+    _fetch(cli)
+    assert _opinion(cli, "EX", A_PDQ) == local
+    cli.cli_call("confirmed", "pdq", A_PDQ)
+    assert _opinion(cli, "EX", A_PDQ).opinion == "POSITIVE_CLASS"
+    assert _opinion(cli, "OTHER", A_PDQ).opinion == "POSITIVE_CLASS"
+
+
+def test_relabel_after_ignoring(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    _add_exchange(cli, tmp_path, "EX", A_PDQ)
+    _fetch(cli)
+    cli.cli_call("ignore", "--bank", "pdq", A_PDQ)
+    cli.cli_call("ignore", "--global", "pdq", A_PDQ)
+    # So that the ignore banks are in the indices
+    cli.cli_call("tx", "dataset", "rebuild-indices")
+    # The matches in the ignore banks aren't exchange records
+    cli.assert_cli_output(
+        ("confirmed", "pdq", A_PDQ), f'EX ["pdq", "{A_PDQ}"] POSITIVE_CLASS'
+    )
+
+
+def test_global_ignore_stores_no_opinion(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    _add_exchange(cli, tmp_path, "EX", A_PDQ)
+    _fetch(cli)
+    cli.assert_cli_output(("ignore", "--global", "pdq", A_PDQ), "GLOBAL-IGNORE 3")
+    assert _opinion(cli, "EX", A_PDQ).opinion is None
+
+
+def test_bank_matching_settings_apply(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    _add_exchange(cli, tmp_path, "OFF", A_PDQ)
+    _add_exchange(cli, tmp_path, "ON", A_PDQ)
+    _fetch(cli)
+    _store(cli).bank_update(BankConfig("OFF", 0.0))
+    cli.assert_cli_output(
+        ("confirmed", "pdq", A_PDQ), f'ON ["pdq", "{A_PDQ}"] POSITIVE_CLASS'
+    )
+    cli.assert_cli_usage_error(
+        ("confirmed", "-e", "OFF", "pdq", A_PDQ), "No exchange matches"
+    )
+
+
+def test_fetch_hint(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
+    args = ("confirmed", "pdq", B_PDQ)
+    _add_exchange(cli, tmp_path, "EX", A_PDQ)
+    cli.assert_cli_usage_error(args, "need to fetch")
+    _fetch(cli)
+    cli.assert_cli_usage_error(args, "No exchange matches signal value$")
+    _add_exchange(cli, tmp_path, "NEW", A_PDQ)
+    cli.assert_cli_usage_error(args, "need to fetch")
+    cli.assert_cli_usage_error((*args[:1], "-e", "EX", *args[1:]), "signal value$")

@@ -23,6 +23,7 @@ from threatexchange.exchanges import collab_config
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
     FetchedSignalMetadata,
+    SignalOpinionCategory,
     TUpdateRecordKey,
 )
 from threatexchange.exchanges.signal_exchange_api import (
@@ -100,9 +101,12 @@ class RecordLocalState:
     It's deleted with the record.
     """
 
-    # Set by `tx label`, and sent to the API (later stages)
+    # Set by `tx label` (see exchange_set_opinion). Sending it to the API is
+    # a later stage.
     opinion: t.Optional[str] = None  # a SignalOpinionCategory name
     opinion_ts: t.Optional[int] = None
+    # Names of the signal types that labeled content matched the record on
+    opinion_signal_types: t.List[str] = field(default_factory=list)
     opinion_synced: bool = True
     # A match not yet reported to the API (a later stage)
     pending_seen_ts: t.Optional[int] = None
@@ -710,6 +714,39 @@ class FileExchangeAndBankStore(
         if raw is None:
             raise KeyError(f"No data for key {key!r} in collaboration {collab_name!r}")
         return _load_record(raw, record_cls).value
+
+    def exchange_set_opinion(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+        signal_types: t.Iterable[t.Type[SignalType]],
+    ) -> None:
+        """
+        Store our opinion in the record's local state, as not yet synced.
+
+        It replaces any earlier opinion. If that was the same, its signal
+        types are kept too, as they may not have been sent yet.
+        """
+        record_cls = self._api_cls_for(collab_name).get_record_cls()
+        db_key = record_key_to_str(key).encode()
+        with self._open_exchange_data(collab_name) as db:
+            raw = db.get(db_key)
+            if raw is None:
+                raise KeyError(
+                    f"No data for key {key!r} in collaboration {collab_name!r}"
+                )
+            record = _load_record(raw, record_cls)
+            local = record.local
+            names = {s.get_name() for s in signal_types}
+            if local.opinion == opinion.name:
+                names.update(local.opinion_signal_types)
+            local.opinion = opinion.name
+            local.opinion_ts = int(time.time())
+            local.opinion_signal_types = sorted(names)
+            local.opinion_synced = False
+            local.last_sync_error = None
+            db[db_key] = _dump_record(record)
 
     # IBankStore
     #

@@ -6,9 +6,11 @@ Label command, for curating content you've confirmed or want to ignore.
 
 from argparse import ArgumentParser, ArgumentTypeError
 import argparse
+from dataclasses import dataclass
 import typing as t
 
 from threatexchange import common
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.content_input import (
@@ -20,8 +22,11 @@ from threatexchange.cli.content_input import (
 )
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    record_key_from_str,
+)
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.signal_type.index import SignalTypeIndex
+from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.signal_type.signal_base import FileHasher, SignalType
 from threatexchange.storage.interfaces import BankConfig
 
@@ -30,6 +35,9 @@ TSignals = t.Dict[t.Type[SignalType], str]
 
 class _LabelCommandBase(command_base.Command):
     """Shared arguments and behavior of the label subcommands."""
+
+    # Our opinion of the exchange records that labeled content matches
+    _OPINION: t.ClassVar[SignalOpinionCategory]
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
@@ -44,7 +52,7 @@ class _LabelCommandBase(command_base.Command):
             "--bank",
             "-b",
             action="store_true",
-            help="add the content to local banks",
+            help="also add the content to local banks",
         )
         ap.add_argument(
             "--only-signal",
@@ -103,31 +111,61 @@ class _LabelCommandBase(command_base.Command):
         )
         contents = [c for inp in inputs for c in self._read_contents(settings, inp)]
 
-        target_banks = self._fixed_banks() if self.bank else None
-        if target_banks is not None:
-            targets = [target_banks] * len(contents)
-        else:
-            targets = []
-            matcher = _Matcher(settings, self.exchange)
-            for source, signals in contents:
-                exchanges = matcher.matched_exchanges(signals)
-                if not exchanges:
-                    hint = "" if settings.index.list() else ". Do you need to fetch?"
-                    raise CommandError(f"No exchange matches {source}{hint}", 2)
-                targets.append([self._bank_for(e) for e in exchanges])
-            if not self.bank:
-                # TODO: Record the label on the matched fetched data, which
-                # first needs fetched data to be stored as bank content.
-                return
+        # Match everything first, so nothing is stored if any input fails
+        matches = [self._get_matches(settings, *c) for c in contents]
+        for (_, signals), records in zip(contents, matches):
+            for record in records:
+                self._set_opinion(settings, record)
+            if self.bank:
+                self._add_to_banks(settings, signals, records)
 
-        # TODO: Skip content already in the bank, using the content ids
-        # matched by the index, once indices are built from bank content.
-        for (_, signals), banks in zip(contents, targets):
-            for bank in banks:
-                if settings.banks.get_bank(bank.name) is None:
-                    settings.banks.bank_update(bank, create=True)
-                content_id = settings.banks.bank_add_content(bank.name, signals)
-                print(bank.name, content_id)
+    def _get_matches(
+        self, settings: CLISettings, source: str, signals: TSignals
+    ) -> t.List["_MatchedRecord"]:
+        """
+        The exchange records to label, limited to --exchange.
+
+        Raises CommandError if there are none, unless the banks to add to
+        are already known without them.
+        """
+        records = _match_records(settings, signals, self.exchange)
+        if not records and not (self.bank and self._fixed_banks()):
+            raise CommandError(
+                f"No exchange matches {source}"
+                f"{_fetch_hint(settings, signals, self.exchange)}",
+                2,
+            )
+        return records
+
+    def _set_opinion(self, settings: CLISettings, record: "_MatchedRecord") -> None:
+        # TODO: Send it to the exchange, if its API supports that. Until then,
+        # it's only kept locally, marked as not synced.
+        settings.exchanges.exchange_set_opinion(
+            record.exchange.name,
+            record_key_from_str(record.key),
+            self._OPINION,
+            record.signal_types,
+        )
+        print(record.exchange.name, record.key, self._OPINION.name)
+
+    def _add_to_banks(
+        self,
+        settings: CLISettings,
+        signals: TSignals,
+        records: t.Sequence["_MatchedRecord"],
+    ) -> None:
+        banks = self._fixed_banks()
+        if banks is None:
+            # Several records can be from the same exchange
+            exchanges = {r.exchange.name: r.exchange for r in records}
+            banks = [self._bank_for(e) for e in exchanges.values()]
+        # TODO: Skip content already in the bank, once content added here is
+        # in the indices without rebuilding them.
+        for bank in banks:
+            if settings.banks.get_bank(bank.name) is None:
+                settings.banks.bank_update(bank, create=True)
+            content_id = settings.banks.bank_add_content(bank.name, signals)
+            print(bank.name, content_id)
 
     def _read_contents(
         self, settings: CLISettings, inp: ContentInput
@@ -182,41 +220,82 @@ class _LabelCommandBase(command_base.Command):
 _SOURCE_BY_KIND = {"stdin": "stdin", "raw_text": "text", "raw_hash": "signal value"}
 
 
-class _Matcher:
-    """Find the exchanges that signals match, using the local indices"""
+@dataclass
+class _MatchedRecord:
+    """A record fetched from an exchange, that content matched"""
 
-    def __init__(
-        self, settings: CLISettings, only: t.Optional[CollaborationConfigBase]
-    ) -> None:
-        self._settings = settings
-        self._only = only
-        self._indices: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
+    exchange: CollaborationConfigBase
+    key: str  # As in BankContentConfig.collab_metadata
+    signal_types: t.List[t.Type[SignalType]]  # What it matched on
 
-    def matched_exchanges(self, signals: TSignals) -> t.List[CollaborationConfigBase]:
-        names: t.Set[str] = set()
-        for s_type, val in signals.items():
-            if s_type not in self._indices:
-                self._indices[s_type] = self._settings.index.load(s_type)
-            index = self._indices[s_type]
-            if index is None:
+
+def _match_records(
+    settings: CLISettings,
+    signals: TSignals,
+    only: t.Optional[CollaborationConfigBase],
+) -> t.List[_MatchedRecord]:
+    """
+    Find the exchange records that signals match, sorted by exchange and key.
+
+    Banks' matching settings apply, but ignore banks don't, so content that
+    was labeled to be ignored can be labeled again.
+    """
+    result = SignalTypeMatchClassifier(
+        settings.signal_types, settings.content_types, settings.indices, settings.banks
+    ).match_signals(signals, apply_ignore_banks=False)
+    signal_types: t.Dict[int, t.List[t.Type[SignalType]]] = {}
+    for info in result.labels.values():
+        for match in info.matches:
+            signal_types.setdefault(match.bank_content_id, []).append(match.signal_type)
+
+    ret: t.List[_MatchedRecord] = []
+    for content in settings.banks.bank_content_get(signal_types):
+        # Only the content of exchange banks has collab_metadata
+        for name, keys in content.collab_metadata.items():
+            exchange = settings.exchanges.exchange_get(name)
+            if exchange is None or (only is not None and name != only.name):
                 continue
-            for match in index.query(val):
-                names.update(collab for collab, _ in match.metadata)
-        if self._only is not None:
-            names &= {self._only.name}
-        # Matches to collaborations that are no longer configured are skipped
-        exchanges = (self._settings.exchanges.exchange_get(n) for n in sorted(names))
-        return [e for e in exchanges if e is not None]
+            ret.extend(
+                _MatchedRecord(exchange, key, signal_types[content.id]) for key in keys
+            )
+    return sorted(ret, key=lambda r: (r.exchange.name, r.key))
+
+
+def _fetch_hint(
+    settings: CLISettings,
+    signals: TSignals,
+    only: t.Optional[CollaborationConfigBase],
+) -> str:
+    """
+    Suggest fetching, if that could be why nothing matched.
+
+    That includes exchanges last fetched by a version that didn't store
+    records as bank content: they have no fetch status either.
+    """
+    names = settings.exchanges.exchanges_get() if only is None else [only.name]
+    fetched = all(
+        settings.exchanges.exchange_get_fetch_status(n).last_fetch_complete_ts
+        for n in names
+    )
+    indexed = any(settings.indices.get_signal_type_index(s) for s in signals)
+    return "" if names and fetched and indexed else ". Do you need to fetch?"
 
 
 class LabelConfirmedCommand(_LabelCommandBase):
     """
     Confirm that content belongs in an exchange.
 
-    With --bank, adds the content to the <EXCHANGE>-CONFIRMED bank of the
-    --exchange, or of each exchange it matches, and prints "<bank> <id>"
-    for each content added. Without --exchange, content must match.
+    Stores a positive opinion of each exchange record the content matches,
+    and prints "<exchange> <record key> <opinion>" for each. Opinions aren't
+    sent to the exchange yet.
+
+    With --bank, also adds the content to the <EXCHANGE>-CONFIRMED bank of
+    the --exchange, or of each exchange it matches, and prints "<bank> <id>"
+    for each content added. Content must match, unless both --bank and
+    --exchange are given.
     """
+
+    _OPINION = SignalOpinionCategory.POSITIVE_CLASS
 
     @classmethod
     def get_name(cls) -> str:
@@ -231,12 +310,20 @@ class LabelIgnoreCommand(_LabelCommandBase):
     """
     Mark content as not belonging in an exchange, so it can be ignored.
 
-    With --bank, adds the content to the <EXCHANGE>-IGNORE bank of the
+    Stores a negative opinion of each exchange record the content matches,
+    and prints "<exchange> <record key> <opinion>" for each. Opinions aren't
+    sent to the exchange yet.
+
+    With --bank, also adds the content to the <EXCHANGE>-IGNORE bank of the
     --exchange, or of each exchange it matches, and prints "<bank> <id>"
-    for each content added. Without --exchange, content must match.
-    With --global, adds it to the GLOBAL-IGNORE bank instead, which
-    applies to every exchange.
+    for each content added. Content must match, unless both --bank and
+    --exchange are given.
+
+    With --global, only adds it to the GLOBAL-IGNORE bank, which applies to
+    every exchange, and stores no opinions.
     """
+
+    _OPINION = SignalOpinionCategory.NEGATIVE_CLASS
 
     @classmethod
     def get_name(cls) -> str:
@@ -276,17 +363,25 @@ class LabelIgnoreCommand(_LabelCommandBase):
             return [bank_names.ignore_bank(None)]
         return super()._fixed_banks()
 
+    def _get_matches(
+        self, settings: CLISettings, source: str, signals: TSignals
+    ) -> t.List[_MatchedRecord]:
+        if self.global_:
+            return []  # It isn't about any one exchange
+        return super()._get_matches(settings, source, signals)
+
 
 class LabelCommand(command_base.CommandWithSubcommands):
     """
     Label content as confirmed for an exchange, or to be ignored.
 
-    Takes the same inputs as the match command. Without --bank, the content
-    must match an exchange (the --exchange, if given), but nothing is
-    recorded yet.
+    Takes the same inputs as the match command. Labels are stored as your
+    opinion of the exchange records that the content matches. With --bank,
+    the content is also added to local banks.
 
     Examples:
     ```
+    $ threatexchange label confirmed photo.jpg
     $ threatexchange label confirmed --bank --exchange=MY_EXCHANGE photo.jpg
     $ threatexchange label ignore --bank photo.jpg
     $ threatexchange label ignore --global pdq <hash>

@@ -11,9 +11,9 @@ The flow the CLI is generally:
      $ threatexchange fetch
   3. Match data
      $ threatexchange match photo my_photo.jpg
-  4. Contribute labels to external APIs
-     $ threatexchange label photo my_photo.jpg dog
-     $ threatexchange label photo my_photo.jpg --false-positive
+  4. Label what matched as belonging in its exchanges, or not
+     $ threatexchange label confirmed photo my_photo.jpg
+     $ threatexchange label ignore photo my_photo.jpg
 
 Additionally, there are a number of utility commands:
   * threatexchange dataset

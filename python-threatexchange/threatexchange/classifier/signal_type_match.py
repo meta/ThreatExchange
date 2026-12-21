@@ -147,8 +147,8 @@ class SignalTypeMatchClassifier(Classifier):
         """
         Hash the content and match it against the banks.
 
-        The bank coin flip is seeded with the content's signals, so the same
-        content gets the same result every time.
+        The bank coin flip is seeded as in match_signals(), so the same content
+        gets the same result every time.
         """
         content_type = type(content)
         if content_type not in self.get_supported_content_types():
@@ -166,14 +166,14 @@ class SignalTypeMatchClassifier(Classifier):
                 signals[signal_type] = signal
                 indices[signal_type] = index
 
-        seed = "\n".join(sorted(f"{s.get_name()} {v}" for s, v in signals.items()))
-        return self._match(signals, indices, seed)
+        return self._match(signals, indices)
 
     def match_signals(
         self,
         signals: t.Mapping[t.Type[SignalType], str],
         *,
         seed: t.Optional[t.Union[int, str]] = None,
+        apply_ignore_banks: bool = True,
     ) -> ClassificationResult[BankMatchInfo]:
         """
         Match signals that are already computed, without hashing any content.
@@ -181,27 +181,34 @@ class SignalTypeMatchClassifier(Classifier):
         Signals of types without an index are skipped. The signal types don't
         need to be enabled: that only controls what classify() hashes.
 
-        The seed makes the bank coin flip repeatable: pass something derived
-        from the content (for example one of its hashes) so that the same
-        content gets the same result every time. Without a seed, the draw is
-        random.
+        The seed decides the bank coin flip. By default it's made from the
+        signals that have an index, so the same signals get the same result
+        every time, and the same one as classify() for content with them.
 
         Ignore banks are filtered like any other bank (disabled content and
         lost coin flips don't suppress anything), and a hit on any signal type
         suppresses matches from every signal type.
+
+        Without apply_ignore_banks, ignore banks are treated as normal ones:
+        they suppress nothing, and their matches are reported. That's for when
+        what was ignored matters too, such as to change how it was labeled.
         """
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
         for signal_type in signals:
             index = self.indices.get_signal_type_index(signal_type)
             if index is not None:
                 indices[signal_type] = index
-        return self._match(signals, indices, seed)
+        return self._match(
+            signals, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
+        )
 
     def _match(
         self,
         signals: t.Mapping[t.Type[SignalType], str],
         indices: t.Mapping[t.Type[SignalType], SignalTypeIndex[int]],
-        seed: t.Optional[t.Union[int, str]],
+        *,
+        seed: t.Optional[t.Union[int, str]] = None,
+        apply_ignore_banks: bool = True,
     ) -> ClassificationResult[BankMatchInfo]:
         # A content id that hits through several signal types is reported
         # once per signal type.
@@ -221,6 +228,8 @@ class SignalTypeMatchClassifier(Classifier):
         if not hits:
             return ClassificationResult({})
 
+        if seed is None:
+            seed = "\n".join(sorted(f"{s.get_name()} {signals[s]}" for s in indices))
         # random() is in [0, 1), so a ratio of 0.0 never matches and 1.0
         # always does. HMA compares with ratio >= coinflip, which lets 0.0
         # through on a draw of exactly 0.0.
@@ -232,7 +241,7 @@ class SignalTypeMatchClassifier(Classifier):
                 continue
             if not coinflip < content.bank.matching_enabled_ratio:
                 continue
-            if content.bank.suppresses:
+            if apply_ignore_banks and content.bank.suppresses:
                 suppressed |= content.bank.suppresses
                 continue
             by_bank.setdefault(content.bank.name, []).extend(hits[content.id])
