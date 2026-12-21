@@ -271,15 +271,15 @@ def _get_settings(
 
     extensions = _get_extended_functionality(config)
 
+    base_content_types: t.List[t.Type[ContentType]] = [
+        photo.PhotoContent,
+        video.VideoContent,
+        url.URLContent,
+        text.TextContent,
+        file.FileContent,
+    ]
     signals = interface_validation.SignalTypeMapping(
-        [
-            photo.PhotoContent,
-            video.VideoContent,
-            url.URLContent,
-            text.TextContent,
-            file.FileContent,
-        ]
-        + extensions.content_types,
+        base_content_types + extensions.content_types,
         list(_DEFAULT_SIGNAL_TYPES) + extensions.signal_types,
     )
     base_apis: t.List[t.Type[SignalExchangeAPI]] = [

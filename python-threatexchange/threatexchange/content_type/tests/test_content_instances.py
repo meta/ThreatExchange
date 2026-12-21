@@ -12,6 +12,7 @@ from threatexchange.content_type.content_base import (
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.text import TextContent
+from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 
 
@@ -100,6 +101,54 @@ def test_text() -> None:
     assert hash(text) == hash(TextContent.fromStr("hello"))
     assert text != TextContent.fromStr("world")
     assert repr(text) == "TextContent(value='hello')"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://example.com/a?b=c#d",
+        "HTTP://Example.com",
+        "http://localhost:5000",
+        "http://1.2.3.4/",
+        "https://[::1]/a",
+        "https://münchen.de/ü",
+    ],
+)
+def test_url(value: str) -> None:
+    url = URLContent.fromStr(value)
+    assert url.value == value
+    assert type(url).get_name() == "url"
+    assert url == URLContent.fromStr(f" {value}\n")
+    assert hash(url) == hash(URLContent.fromStr(value))
+    assert url != URLContent.fromStr("https://example.com/other")
+    assert url != TextContent.fromStr(value)
+    assert repr(url) == f"URLContent(value={value!r})"
+
+
+@pytest.mark.parametrize(
+    "value, error",
+    [
+        ("", "must start with http"),
+        (" \n", "must start with http"),
+        ("www.facebook.com", "must start with http"),
+        ("example.com:80/a", "must start with http"),
+        ("ftp://example.com/a", "must start with http"),
+        ("javascript:alert(1)", "must start with http"),
+        ("http:example.com", "must start with http"),
+        ("https://exa mple.com", "must not contain whitespace"),
+        ("https://example.com/\na", "must not contain whitespace"),
+        ("https://", "No host"),
+        ("https:///path", "No host"),
+        ("http://:80", "No host"),
+        ("https://*.com", "invalid label"),
+        ("https://example.com:port", "Failed to parse"),
+        ("https://example.com:99999", "Failed to parse"),
+        ("https://[::1", "Failed to parse"),
+    ],
+)
+def test_url_rejects_malformed(value: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        URLContent.fromStr(value)
 
 
 def test_backing_bases_are_abstract(tmp_path: Path) -> None:

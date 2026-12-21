@@ -473,10 +473,11 @@ def test_name() -> None:
 
 def test_supported_content_types(store: FakeBankStore) -> None:
     assert SignalTypeMatchClassifier.get_content_types() == [ContentType]
-    # Nothing hashes FileContent, and URLContent has no instances
+    # Nothing hashes FileContent
     assert set(matcher(store).get_supported_content_types()) == {
         PhotoContent,
         TextContent,
+        URLContent,
         VideoContent,
     }
     # Needs a signal type for the content type
@@ -485,7 +486,7 @@ def test_supported_content_types(store: FakeBankStore) -> None:
     # Needs the content type to be installed and enabled
     m = matcher(store, content_types=[PhotoContent, TextContent])
     assert m.get_supported_content_types() == [PhotoContent, TextContent]
-    m = matcher(store, disabled_content=[PhotoContent])
+    m = matcher(store, disabled_content=[PhotoContent, URLContent])
     assert m.get_supported_content_types() == [TextContent, VideoContent]
 
 
@@ -549,6 +550,32 @@ def test_classify_text(store: FakeBankStore) -> None:
     assert ids(m.classify(TextContent.fromStr(text))) == {"A": [a], "B": [b]}
 
 
+def test_classify_url(store: FakeBankStore) -> None:
+    url = "https://example.invalid/a"
+    a = store.add("A", {URLSignal: url})
+    b = store.add("B", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
+    m = matcher(store)
+    assert ids(m.classify(URLContent.fromStr(url))) == {"A": [a], "B": [b]}
+    # The MD5 ignores the scheme, but the URL signal is an exact match
+    http = URLContent.fromStr("http://example.invalid/a")
+    assert ids(m.classify(http)) == {"B": [b]}
+
+
+def test_classify_content_type_without_backing(store: FakeBankStore) -> None:
+    class BareContent(ContentType):
+        pass
+
+    class BareSignal(UrlMD5Signal):
+        @classmethod
+        def get_content_types(cls) -> t.List[t.Type[ContentType]]:
+            return [BareContent]
+
+    m = matcher(store, signal_types=[BareSignal], content_types=[BareContent])
+    assert m.get_supported_content_types() == []
+    with pytest.raises(ValueError, match="Unsupported content type"):
+        m.classify(BareContent())
+
+
 def test_classify_extension_content_type(
     store: FakeBankStore, tmp_path: pathlib.Path
 ) -> None:
@@ -609,10 +636,8 @@ def test_classify_unsupported_content_type(
     with pytest.raises(ValueError, match="Unsupported content type"):
         matcher(store).classify(FileContent.fromPath(file))
     with pytest.raises(ValueError, match="Unsupported content type"):
-        matcher(store).classify(URLContent())
-    with pytest.raises(ValueError, match="Unsupported content type"):
-        matcher(store, disabled_content=[TextContent]).classify(
-            TextContent.fromStr("text")
+        matcher(store, disabled_content=[URLContent]).classify(
+            URLContent.fromStr("https://example.com")
         )
 
 

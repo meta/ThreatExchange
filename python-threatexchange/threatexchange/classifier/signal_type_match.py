@@ -128,8 +128,8 @@ class SignalTypeMatchClassifier(Classifier):
         """
         The enabled content types that an enabled signal type can hash.
 
-        Types without a backing base (such as URLContent) have no instances to
-        classify, so they're left out.
+        Types without a backing base have no instances to classify, so
+        they're left out.
         """
         return [
             config.content_type
