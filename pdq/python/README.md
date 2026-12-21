@@ -4,11 +4,10 @@ This is a pure-Python implementation of PDQ.
 
 # Dependencies
 
-This uses the Python Image Library.
+Install Pillow in your Python environment.
 
 ```
-sudo pip3 install Image
-sudo pip3 install pillow
+python -m pip install Pillow
 ```
 
 # Computing photo hashes
@@ -32,10 +31,8 @@ d8f8f0cec0f4a84f0637022a278f67f0b36e2ed596621e1d33e6339c4e9c9b22,100,../../data/
 
 # Testing
 
-See also https://docs.python.org/3/library/unittest.html
+From `pdq/python`, run the same tests as CI.
 
 ```
-$ python -m unittest pdqhashing/tests/matrix_test.py
-$ python -m unittest pdqhashing/tests/hash256_test.py
-$ python -m unittest pdqhashing/tests/pdq_test.py
+python -m unittest discover -s pdqhashing/tests -p '*_test.py' -v
 ```
