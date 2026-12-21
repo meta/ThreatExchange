@@ -249,18 +249,18 @@ def test_index_match(store: FakeBankStore) -> None:
     b = store.add("B", {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
     store.add("B", {VideoMD5Signal: OTHER_MD5})
 
-    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    result = matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)])
     assert ids(result) == {"A": [a], "B": [b]}
     assert {m.signal_type for i in result.labels.values() for m in i.matches} == {
         VideoMD5Signal
     }
-    assert matcher(store).match_signals({VideoMD5Signal: "f" * 32}).labels == {}
+    assert matcher(store).match_signals([VideoMD5Signal.fromStr("f" * 32)]).labels == {}
 
 
 def test_match_on_several_signal_types(store: FakeBankStore) -> None:
     b = store.add("B", {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
     result = matcher(store).match_signals(
-        {VideoMD5Signal: MD5, VideoSHA256Signal: SHA256}
+        [VideoMD5Signal.fromStr(MD5), VideoSHA256Signal.fromStr(SHA256)]
     )
     assert [(m.bank_content_id, m.signal_type) for m in result.labels["B"].matches] == [
         (b, VideoMD5Signal),
@@ -268,10 +268,24 @@ def test_match_on_several_signal_types(store: FakeBankStore) -> None:
     ]
 
 
+def test_signals_can_be_any_iterable(store: FakeBankStore) -> None:
+    a = store.add("A", {VideoMD5Signal: MD5})
+    signals = (VideoMD5Signal.fromStr(s) for s in [MD5])
+    assert ids(matcher(store).match_signals(signals)) == {"A": [a]}
+
+
+def test_two_signals_of_one_type_raise(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    with pytest.raises(ValueError, match="More than one video_md5 signal"):
+        matcher(store).match_signals(
+            [VideoMD5Signal.fromStr(MD5), VideoMD5Signal.fromStr(OTHER_MD5)]
+        )
+
+
 def test_signal_type_without_index_is_skipped(store: FakeBankStore) -> None:
     store.add("A", {VideoMD5Signal: MD5})
     m = matcher(store)
-    assert m.match_signals({VideoSHA256Signal: SHA256}).labels == {}
+    assert m.match_signals([VideoSHA256Signal.fromStr(SHA256)]).labels == {}
 
 
 class DistanceIndex(SignalTypeIndex[int]):
@@ -295,7 +309,7 @@ def test_similarity_info_is_kept(store: FakeBankStore) -> None:
         FakeContentTypeStore([]),
         FakeIndexStore({VideoMD5Signal: index}),
         store,
-    ).match_signals({VideoMD5Signal: MD5})
+    ).match_signals([VideoMD5Signal.fromStr(MD5)])
     # The repeated index entry is reported once
     assert result.labels == {
         "A": BankMatchInfo(
@@ -322,7 +336,7 @@ def test_result_str(store: FakeBankStore) -> None:
         FakeContentTypeStore([]),
         FakeIndexStore(indices),
         store,
-    ).match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    ).match_signals([VideoMD5Signal.fromStr(MD5), VideoSHA256Signal.fromStr(SHA256)])
     assert ids(result) == {"A": [far, near, exact]}
     assert str(result) == "A(video_md5:2/video_sha256)"
 
@@ -339,7 +353,7 @@ def test_content_deleted_since_index_build(store: FakeBankStore) -> None:
     content_id = store.add("A", {VideoMD5Signal: MD5})
     m = matcher(store)
     del store.contents[content_id]
-    assert m.match_signals({VideoMD5Signal: MD5}).labels == {}
+    assert m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels == {}
 
 
 @pytest.mark.parametrize(
@@ -356,7 +370,7 @@ def test_content_enabled(
 ) -> None:
     store.add("A", {VideoMD5Signal: MD5}, ts=disable_until_ts)
     store.add("B", {VideoMD5Signal: MD5})
-    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    result = matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)])
     assert ("A" in result.labels) == matches
     assert "B" in result.labels
 
@@ -368,7 +382,7 @@ def test_bank_ratio_extremes(store: FakeBankStore, seed: t.Any) -> None:
     store.add("OFF", {VideoMD5Signal: MD5})
     store.add("ON", {VideoMD5Signal: MD5})
     assert set(
-        matcher(store).match_signals({VideoMD5Signal: MD5}, seed=seed).labels
+        matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)], seed=seed).labels
     ) == {"ON"}
 
 
@@ -378,7 +392,9 @@ def test_bank_ratio_seeded(store: FakeBankStore) -> None:
     m = matcher(store)
 
     def matched(seed: t.Union[int, str]) -> bool:
-        return "HALF" in m.match_signals({VideoMD5Signal: MD5}, seed=seed).labels
+        return (
+            "HALF" in m.match_signals([VideoMD5Signal.fromStr(MD5)], seed=seed).labels
+        )
 
     # Repeated queries with a seed agree
     for seed in range(20):
@@ -398,7 +414,9 @@ def test_default_seed_is_from_signals(store: FakeBankStore) -> None:
     m = matcher(store)
     # SHA256 has no index, so it doesn't affect the draw
     results = [
-        m.match_signals({RawTextSignal: v.value, VideoSHA256Signal: SHA256})
+        m.match_signals(
+            [RawTextSignal.fromStr(v.value), VideoSHA256Signal.fromStr(SHA256)]
+        )
         for v in texts
     ]
     assert results == [m.classify(v) for v in texts]
@@ -412,7 +430,7 @@ def test_one_draw_per_query(store: FakeBankStore) -> None:
     store.add("HIGH", {VideoMD5Signal: MD5})
     m = matcher(store)
     for seed in range(50):
-        result = m.match_signals({VideoMD5Signal: MD5}, seed=seed)
+        result = m.match_signals([VideoMD5Signal.fromStr(MD5)], seed=seed)
         # A draw low enough for the 0.3 bank is low enough for the 0.7 one
         if "LOW" in result.labels:
             assert "HIGH" in result.labels
@@ -423,7 +441,7 @@ def test_only_suppresses_matters_not_the_name(store: FakeBankStore) -> None:
     store.add_bank("QUIET", suppresses=["A"])
     for name in ("A", "B", "B-IGNORE", "QUIET"):
         store.add(name, {VideoMD5Signal: MD5})
-    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    result = matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)])
     assert set(result.labels) == {"B", "B-IGNORE"}
 
 
@@ -431,10 +449,10 @@ def test_ignore_banks_are_not_reported(store: FakeBankStore) -> None:
     store.add_bank("DANGLING", suppresses=["MISSING"])
     store.add("DANGLING", {VideoMD5Signal: MD5})
     m = matcher(store)
-    assert m.match_signals({VideoMD5Signal: MD5}).labels == {}
+    assert m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels == {}
     store.add("B", {VideoMD5Signal: MD5})
     m = matcher(store)
-    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"B"}
+    assert set(m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels) == {"B"}
 
 
 def test_collab_ignore(store: FakeBankStore) -> None:
@@ -442,7 +460,7 @@ def test_collab_ignore(store: FakeBankStore) -> None:
     store.add("A-CONFIRMED", {VideoMD5Signal: MD5})
     store.add("B", {VideoMD5Signal: MD5})
     m = matcher(store)
-    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {
+    assert set(m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels) == {
         "A",
         "A-CONFIRMED",
         "B",
@@ -450,7 +468,7 @@ def test_collab_ignore(store: FakeBankStore) -> None:
 
     store.add("A-IGNORE", {VideoMD5Signal: MD5})
     m = matcher(store)
-    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"B"}
+    assert set(m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels) == {"B"}
 
 
 def test_global_ignore(store: FakeBankStore) -> None:
@@ -461,7 +479,7 @@ def test_global_ignore(store: FakeBankStore) -> None:
     # It also applies to banks created after it
     store.add_bank("LATER")
     store.add("LATER", {VideoMD5Signal: MD5})
-    assert matcher(store).match_signals({VideoMD5Signal: MD5}).labels == {}
+    assert matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)]).labels == {}
 
 
 def test_without_applying_ignore_banks(store: FakeBankStore) -> None:
@@ -470,7 +488,7 @@ def test_without_applying_ignore_banks(store: FakeBankStore) -> None:
         store.add(bank, {VideoMD5Signal: MD5})
     store.add("B", {VideoMD5Signal: MD5}, ts=BankContentConfig.DISABLED)
     result = matcher(store).match_signals(
-        {VideoMD5Signal: MD5}, apply_ignore_banks=False
+        [VideoMD5Signal.fromStr(MD5)], apply_ignore_banks=False
     )
     # Disabled content and banks still don't match
     assert set(result.labels) == {"A", "A-IGNORE", "GLOBAL-IGNORE"}
@@ -481,8 +499,10 @@ def test_ignore_hit_on_other_signal_type(store: FakeBankStore) -> None:
     store.add("B", {VideoMD5Signal: MD5})
     store.add("A-IGNORE", {VideoSHA256Signal: SHA256})
     m = matcher(store)
-    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"A", "B"}
-    result = m.match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    assert set(m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels) == {"A", "B"}
+    result = m.match_signals(
+        [VideoMD5Signal.fromStr(MD5), VideoSHA256Signal.fromStr(SHA256)]
+    )
     assert set(result.labels) == {"B"}
 
 
@@ -493,7 +513,7 @@ def test_ignore_hit_must_pass_filters(store: FakeBankStore) -> None:
     store.add_bank("OFF")
     store.add("OFF", {VideoMD5Signal: MD5})
     store.add("OFF-IGNORE", {VideoMD5Signal: MD5})
-    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    result = matcher(store).match_signals([VideoMD5Signal.fromStr(MD5)])
     assert set(result.labels) == {"A", "OFF"}
 
 

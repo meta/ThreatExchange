@@ -242,7 +242,7 @@ def _match_records(
     """
     result = SignalTypeMatchClassifier(
         settings.signal_types, settings.content_types, settings.indices, settings.banks
-    ).match_signals(signals, apply_ignore_banks=False)
+    ).match_signals(_to_instances(signals), apply_ignore_banks=False)
     signal_types: t.Dict[int, t.List[t.Type[SignalType]]] = {}
     for info in result.labels.values():
         for match in info.matches:
@@ -259,6 +259,21 @@ def _match_records(
                 _MatchedRecord(exchange, key, signal_types[content.id]) for key in keys
             )
     return sorted(ret, key=lambda r: (r.exchange.name, r.key))
+
+
+def _to_instances(signals: TSignals) -> t.List[SignalType]:
+    """The signals as SignalType instances, or raise CommandError if unsupported"""
+    ret: t.List[SignalType] = []
+    for s_type, value in signals.items():
+        try:
+            ret.append(s_type.fromStr(value))
+        except NotImplementedError:
+            raise CommandError(
+                f"{s_type.get_name()} signals can't be labeled yet, "
+                "because the signal type doesn't implement fromStr()",
+                2,
+            ) from None
+    return ret
 
 
 def _fetch_hint(
