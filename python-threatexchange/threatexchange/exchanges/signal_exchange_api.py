@@ -148,8 +148,13 @@ class SignalExchangeAPI(
 
     @staticmethod
     @abstractmethod
-    def get_record_cls() -> t.Type[state.TFetchedSignalMetadata]:
-        """Returns the dataclass used to store records for this API"""
+    def get_record_cls() -> t.Type[state.TUpdateRecordValue]:
+        """
+        Returns the dataclass used to store records for this API
+
+        This is the class of the values in fetch_iter()'s updates, which may
+        not be the class that naive_convert_to_signal_type() converts them to.
+        """
         pass
 
     @staticmethod
