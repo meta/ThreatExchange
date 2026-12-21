@@ -11,6 +11,10 @@ from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.storage.interfaces import (
+    BankContentIterationItem,
+    SignalTypeIndexBuildCheckpoint,
+)
 
 
 class DatasetSubcommandsImpl:
@@ -87,6 +91,7 @@ class DatasetSubcommandsImpl:
         if self.only_signals or self.only_content:
             only_signals = self.get_signal_types(settings)
         settings.index.clear(only_signals)
+        settings.indices.clear(only_signals)
 
     def rebuild(self, settings: CLISettings) -> None:
         """Rebuild selected types from fetched data; remove empty selections."""
@@ -105,3 +110,40 @@ class DatasetSubcommandsImpl:
             index = s_type.get_index_cls().build(signals.items())
             settings.index.store(s_type, index)
             print(f"Index for {s_type.get_name()} ready", file=sys.stderr)
+        self._rebuild_bank_indices(settings)
+
+    def _rebuild_bank_indices(self, settings: CLISettings) -> None:
+        """
+        Rebuild settings.indices for the selected types.
+
+        These always hold the content of every bank: collaboration and tag
+        filters don't apply, since matches are filtered by bank when querying.
+        """
+        # Read the banks once, because each pass over them is slow
+        by_type: t.Dict[str, t.List[BankContentIterationItem]] = {}
+        for item in settings.banks.bank_yield_content():
+            by_type.setdefault(item.signal_type_name, []).append(item)
+        for s_type in self.get_signal_types(settings):
+            items = by_type.get(s_type.get_name())
+            if not items:
+                settings.indices.clear([s_type])
+                continue
+            logging.info(
+                "Building bank index for %s with %d signals",
+                s_type.get_name(),
+                len(items),
+            )
+            last = max(
+                items, key=lambda i: (i.bank_content_timestamp, i.bank_content_id)
+            )
+            settings.indices.store_signal_type_index(
+                s_type,
+                s_type.get_index_cls().build(
+                    (i.signal_val, i.bank_content_id) for i in items
+                ),
+                SignalTypeIndexBuildCheckpoint(
+                    last_item_timestamp=last.bank_content_timestamp,
+                    last_item_id=last.bank_content_id,
+                    total_hash_count=len(items),
+                ),
+            )
