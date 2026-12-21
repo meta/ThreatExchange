@@ -5,6 +5,8 @@
 Wrapper around the text content type.
 """
 
+import typing as t
+
 from threatexchange.content_type.content_base import StrBackedContent
 
 
@@ -20,5 +22,5 @@ class TextContent(StrBackedContent):
     """
 
     @classmethod
-    def fromStr(cls, value: str) -> "TextContent":
+    def fromStr(cls, value: str) -> t.Self:
         return cls(value)

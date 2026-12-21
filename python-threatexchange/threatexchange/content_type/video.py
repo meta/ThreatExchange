@@ -6,8 +6,9 @@ Wrapper around the video content type.
 """
 
 import pathlib
+import typing as t
 
-from threatexchange.content_type.content_base import FileBackedContent, check_is_file
+from threatexchange.content_type.content_base import FileBackedContent
 
 
 class VideoContent(FileBackedContent):
@@ -21,6 +22,5 @@ class VideoContent(FileBackedContent):
     """
 
     @classmethod
-    def fromPath(cls, path: pathlib.Path) -> "VideoContent":
-        check_is_file(path)
+    def fromPath(cls, path: pathlib.Path) -> t.Self:
         return cls(path)

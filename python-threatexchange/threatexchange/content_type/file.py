@@ -11,8 +11,8 @@ import typing as t
 
 from PIL import Image
 
-from .content_base import ContentType, FileBackedContent, check_is_file
-from .photo import PhotoContent
+from .content_base import ContentType, FileBackedContent
+from .photo import PhotoContent, is_animated
 from .video import VideoContent
 
 logger = logging.getLogger(__name__)
@@ -28,41 +28,35 @@ class FileContent(FileBackedContent):
     """
 
     @classmethod
-    def fromPath(cls, path: Path) -> "FileContent":
-        check_is_file(path)
+    def fromPath(cls, path: Path) -> t.Self:
         return cls(path)
 
     def refine(self) -> FileBackedContent:
         """
-        Return the file as a more specific content type.
+        Return the file as a more specific content type, or self if there's none.
 
         The extension picks image or video. Images are opened with Pillow,
         so an animated one (e.g. a GIF) becomes a video.
-        Raises ValueError for an unsupported extension, or an image Pillow
-        can't read.
+        Raises ValueError for an image Pillow can't read.
         """
-        path = self.path
-        extension = path.suffix.lower()
-        logger.info("Processing file: %s", path)
+        extension = self.path.suffix.lower()
+        logger.info("Processing file: %s", self.path)
         logger.info("Detected file extension: %s", extension)
-        content: FileBackedContent
+        content: FileBackedContent = self
 
         if extension in _VIDEO_EXTENSIONS:
-            content = VideoContent.fromPath(path)
+            content = VideoContent(self.path)
         elif extension in _IMAGE_EXTENSIONS:
             kind = extension[1:].upper()
             try:
-                with Image.open(path) as img:
-                    is_animated = getattr(img, "is_animated", False)
+                with Image.open(self.path) as img:
+                    animated = is_animated(img)
             except Exception as e:
                 raise ValueError(f"Error processing {kind}: {e}") from e
             logger.info(
-                "File is %s %s.", "an animated" if is_animated else "a static", kind
+                "File is %s %s.", "an animated" if animated else "a static", kind
             )
-            # Already probed, so skip PhotoContent.fromPath's second open
-            content = VideoContent(path) if is_animated else PhotoContent(path)
-        else:
-            raise ValueError(f"Unsupported file type: {extension}")
+            content = VideoContent(self.path) if animated else PhotoContent(self.path)
 
         logger.info("Content type set to: %s", type(content).__name__)
         return content
@@ -70,8 +64,11 @@ class FileContent(FileBackedContent):
     @classmethod
     def map_to_content_type(cls, file_path: Path) -> t.Type[ContentType]:
         """
-        Return the content type for a file: see refine().
+        Return the specific content type for a file: see refine().
 
-        Raises ValueError if the path isn't a file, or refine() fails.
+        Raises ValueError if there's none, or the file is missing or unreadable.
         """
-        return type(cls.fromPath(file_path).refine())
+        content_type = type(cls.fromPath(file_path).refine())
+        if content_type is cls:
+            raise ValueError(f"Unsupported file type: {file_path.suffix.lower()}")
+        return content_type

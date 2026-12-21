@@ -70,6 +70,8 @@ def test_file_backed_needs_existing_file(tmp_path: Path, cls) -> None:
         cls.fromPath(tmp_path / "missing.png")
     with pytest.raises(ValueError, match="is not a file"):
         cls.fromPath(tmp_path)
+    with pytest.raises(ValueError, match="is not a file"):
+        cls(tmp_path)
 
 
 def test_file_backed_does_not_delete_file(tmp_path: Path) -> None:
@@ -125,17 +127,23 @@ def test_file_refine(tmp_path: Path, name: str, make, expected) -> None:
     assert FileContent.map_to_content_type(path) is expected
 
 
-@pytest.mark.parametrize(
-    "name, make, error",
-    [
-        ("a.txt", _not_image, "Unsupported file type: .txt"),
-        ("a.png", _not_image, "Error processing PNG"),
-    ],
-)
-def test_file_refine_errors(tmp_path: Path, name: str, make, error: str) -> None:
-    path = make(tmp_path / name)
-    with pytest.raises(ValueError, match=error):
-        FileContent.fromPath(path).refine()
+def test_file_refine_unsupported_returns_self(tmp_path: Path) -> None:
+    content = FileContent.fromPath(_not_image(tmp_path / "a.txt"))
+    assert content.refine() is content
+    with pytest.raises(ValueError, match="Unsupported file type: .txt"):
+        FileContent.map_to_content_type(content.path)
+
+
+def test_file_refine_unreadable_image(tmp_path: Path) -> None:
+    content = FileContent.fromPath(_not_image(tmp_path / "a.png"))
+    with pytest.raises(ValueError, match="Error processing PNG"):
+        content.refine()
+
+
+def test_multi_picture_jpeg_is_a_photo(tmp_path: Path) -> None:
+    # Phones write these as .jpg. Pillow says they are animated
+    path = _animated(tmp_path / "a.jpg", "MPO")
+    assert FileContent.fromPath(path).refine() == PhotoContent.fromPath(path)
 
 
 def test_map_to_content_type_needs_a_file(tmp_path: Path) -> None:

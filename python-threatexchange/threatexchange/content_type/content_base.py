@@ -47,16 +47,6 @@ class ContentType:
         return []
 
 
-F = t.TypeVar("F", bound="FileBackedContent")
-S = t.TypeVar("S", bound="StrBackedContent")
-
-
-def check_is_file(path: pathlib.Path) -> None:
-    """Raise ValueError unless path is an existing regular file"""
-    if not path.is_file():
-        raise ValueError(f"{path} is not a file")
-
-
 @dataclass(frozen=True)
 class FileBackedContent(ContentType, ABC):
     """
@@ -68,9 +58,13 @@ class FileBackedContent(ContentType, ABC):
 
     path: pathlib.Path
 
+    def __post_init__(self) -> None:
+        if not self.path.is_file():
+            raise ValueError(f"{self.path} is not a file")
+
     @classmethod
     @abstractmethod
-    def fromPath(cls: t.Type[F], path: pathlib.Path) -> F:
+    def fromPath(cls, path: pathlib.Path) -> t.Self:
         """Return an instance for the file, or raise ValueError if it isn't valid"""
 
     def read_bytes(self) -> bytes:
@@ -89,7 +83,7 @@ class StrBackedContent(ContentType, ABC):
 
     @classmethod
     @abstractmethod
-    def fromStr(cls: t.Type[S], value: str) -> S:
+    def fromStr(cls, value: str) -> t.Self:
         """Return an instance for the string, or raise ValueError if it isn't valid"""
 
 

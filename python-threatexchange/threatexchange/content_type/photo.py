@@ -10,8 +10,18 @@ from pathlib import Path
 import io
 import typing as t
 
-from .content_base import FileBackedContent, RotationType, check_is_file
+from .content_base import FileBackedContent, RotationType
 from threatexchange.content_type.preprocess import unletterboxing
+
+
+def is_animated(image: Image.Image) -> bool:
+    """
+    Whether an opened image is an animation.
+
+    Pillow also calls MPO animated, but that's a JPEG with extra stills (e.g.
+    a depth map), which many phones write as .jpg.
+    """
+    return image.format != "MPO" and getattr(image, "is_animated", False)
 
 
 class PhotoContent(FileBackedContent):
@@ -30,15 +40,15 @@ class PhotoContent(FileBackedContent):
     """
 
     @classmethod
-    def fromPath(cls, path: Path) -> "PhotoContent":
-        check_is_file(path)
+    def fromPath(cls, path: Path) -> t.Self:
+        content = cls(path)
         try:
             with Image.open(path) as img:
-                if getattr(img, "is_animated", False):
+                if is_animated(img):
                     raise ValueError(f"{path} is animated, not a still image")
         except UnidentifiedImageError as e:
             raise ValueError(f"{path} is not an image: {e}") from e
-        return cls(path)
+        return content
 
     @classmethod
     def rotate_image(cls, image_data: bytes, angle: float) -> bytes:
