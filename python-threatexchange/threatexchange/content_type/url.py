@@ -7,6 +7,8 @@ Wrapper around the URL content type.
 
 import typing as t
 
+import requests
+
 from .content_base import StrBackedContent
 
 
@@ -30,19 +32,24 @@ class URLContent(StrBackedContent):
     * discord.com/channels/32446207065914408/861844645281323795
     * twitter.com/userabc/status/1452649689363451231217/?lang=fr
 
-    An instance holds the URL itself, not what it points to. The scheme is
-    optional, as in the examples.
+    An instance holds the URL itself, not what it points to. Unlike the
+    examples, it needs its http:// or https:// scheme.
     """
 
     @classmethod
     def fromStr(cls, value: str) -> t.Self:
         """
-        Strip surrounding whitespace and require a non-empty result.
+        Strip surrounding whitespace and require a well-formed http(s) URL.
 
-        This is the same check as URLSignal.fromStr(), so that any URL that can
-        be a signal can also be content.
+        The URL is otherwise kept as given, because URL signals match exactly.
         """
         value = value.strip()
-        if not value:
-            raise ValueError("URL must not be empty")
+        # requests only validates http(s) URLs, and escapes whitespace instead
+        # of rejecting it, even in the host
+        if not value.lower().startswith(("http://", "https://")):
+            raise ValueError(f"URL must start with http:// or https://: {value!r}")
+        if any(c.isspace() for c in value):
+            raise ValueError(f"URL must not contain whitespace: {value!r}")
+        # Raises a ValueError for a bad host or port. Nothing is sent.
+        requests.PreparedRequest().prepare_url(value, None)
         return cls(value)

@@ -557,8 +557,8 @@ def test_classify_url(store: FakeBankStore) -> None:
     m = matcher(store)
     assert ids(m.classify(URLContent.fromStr(url))) == {"A": [a], "B": [b]}
     # The MD5 ignores the scheme, but the URL signal is an exact match
-    no_scheme = URLContent.fromStr("example.invalid/a")
-    assert ids(m.classify(no_scheme)) == {"B": [b]}
+    http = URLContent.fromStr("http://example.invalid/a")
+    assert ids(m.classify(http)) == {"B": [b]}
 
 
 def test_classify_content_type_without_backing(store: FakeBankStore) -> None:
@@ -637,7 +637,7 @@ def test_classify_unsupported_content_type(
         matcher(store).classify(FileContent.fromPath(file))
     with pytest.raises(ValueError, match="Unsupported content type"):
         matcher(store, disabled_content=[URLContent]).classify(
-            URLContent.fromStr("example.com")
+            URLContent.fromStr("https://example.com")
         )
 
 

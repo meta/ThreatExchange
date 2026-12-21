@@ -22,7 +22,7 @@ def test_basic_ifaces() -> None:
 
 def test_classify_unsupported_content_type() -> None:
     with pytest.raises(ValueError, match="Unsupported content type"):
-        CLASSIFIER.classify(URLContent.fromStr("example.com"))
+        CLASSIFIER.classify(URLContent.fromStr("https://example.com"))
 
 
 def test_classify_empty_string() -> None:

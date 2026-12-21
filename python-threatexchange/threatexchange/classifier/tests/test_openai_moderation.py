@@ -116,7 +116,7 @@ def test_classify_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     from threatexchange.content_type.url import URLContent
 
     with pytest.raises(ValueError, match="Unsupported content type"):
-        classifier.classify(URLContent.fromStr("example.com"))
+        classifier.classify(URLContent.fromStr("https://example.com"))
 
 
 def test_classification_info() -> None:
