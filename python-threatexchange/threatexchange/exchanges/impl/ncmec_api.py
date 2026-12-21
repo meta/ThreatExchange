@@ -240,8 +240,8 @@ class NCMECSignalExchangeAPI(
         return NCMECCheckpoint
 
     @staticmethod
-    def get_record_cls() -> t.Type[NCMECSignalMetadata]:
-        return NCMECSignalMetadata
+    def get_record_cls() -> t.Type[api.NCMECEntryUpdate]:
+        return api.NCMECEntryUpdate
 
     @staticmethod
     def get_credential_cls() -> t.Type[NCMECCredentials]:

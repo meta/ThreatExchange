@@ -23,6 +23,7 @@ from threatexchange.cli.storage.file_collaboration_config_store import (
     record_key_from_str,
     record_key_to_str,
 )
+from threatexchange.exchanges.clients.ncmec import hash_api as ncmec_hash_api
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.clients.stopncii.api import (
     StopNCIICSPFeedback,
@@ -36,7 +37,11 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeIndicatorRecord,
     FBThreatExchangeOpinion,
 )
-from threatexchange.exchanges.impl.ncmec_api import NCMECSignalMetadata
+from threatexchange.exchanges.impl.ncmec_api import (
+    NCMECCheckpoint,
+    NCMECCollabConfig,
+    NCMECSignalExchangeAPI,
+)
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIISignalMetadata
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.exchanges.tests.fake_exchange import (
@@ -53,6 +58,27 @@ PDQ_B = "b" * 64
 MD5_A = "a" * 32
 CP1 = FakeCheckpoint(100)
 CP2 = FakeCheckpoint(200)
+
+
+def _ncmec_entry(
+    id: str, *, classification: str = "A1", pdq: str = PDQ_A, deleted: bool = False
+) -> ncmec_hash_api.NCMECEntryUpdate:
+    return ncmec_hash_api.NCMECEntryUpdate(
+        id=id,
+        member_id=1,
+        entry_type=ncmec_hash_api.NCMECEntryType.image,
+        deleted=deleted,
+        classification=classification,
+        fingerprints={} if deleted else {"pdq": pdq},
+        feedback={
+            "pdq": [
+                ncmec_hash_api.Feedback(
+                    ncmec_hash_api.FeedbackType.upvote,
+                    ncmec_hash_api.StatusResult(2, "ESP"),
+                )
+            ]
+        },
+    )
 
 
 class _TagUnionAPI(FakeIdKeyedAPI):
@@ -128,8 +154,7 @@ def test_record_key_roundtrip() -> None:
     "value",
     [
         FetchedSignalMetadata(),
-        # int dict keys, which JSON turns into str
-        NCMECSignalMetadata({1: {"a", "b"}, 2: set()}),
+        _ncmec_entry("1"),
         StopNCIISignalMetadata(
             [StopNCIICSPFeedback(StopNCIICSPFeedbackValue.Blocked, {"t"}, "csp")]
         ),
@@ -147,7 +172,7 @@ def test_record_key_roundtrip() -> None:
     ],
     ids=lambda v: type(v).__name__,
 )
-def test_record_json_roundtrip(value: FetchedSignalMetadata) -> None:
+def test_record_json_roundtrip(value: t.Any) -> None:
     """Every API's record class must load back from JSON unchanged"""
     record = fccs._ExchangeDataRecord(value, 3, RecordLocalState(opinion="x"))
     raw = fccs._dump_record(record)
@@ -499,6 +524,46 @@ def test_interrupted_full_refetch_resumes(tmp_path: pathlib.Path) -> None:
     # Once done, it's no longer a full refetch
     _fetch(store, collab, {})
     assert store.exchange_get_fetch_status("EX").fetched_items == 1
+
+
+def test_ncmec_fetches(tmp_path: pathlib.Path) -> None:
+    """NCMEC's fetched records aren't the class they're converted to for matching"""
+    store = FileCollaborationConfigStore(
+        [NCMECSignalExchangeAPI], tmp_path, signal_types=[PdqSignal]
+    )
+    store.collab_dir.mkdir()
+    collab = NCMECCollabConfig(
+        name="NCMEC",
+        enabled=True,
+        environment=ncmec_hash_api.NCMECEnvironment.test_Industry,
+    )
+    store.exchange_update(collab, create=True)
+
+    def fetch(
+        updates: t.Dict[str, ncmec_hash_api.NCMECEntryUpdate],
+        old: t.Optional[NCMECCheckpoint],
+        new: NCMECCheckpoint,
+    ) -> None:
+        store.exchange_start_fetch("NCMEC")
+        store.exchange_commit_fetch(collab, old, dict(updates), new)
+        store.exchange_complete_fetch("NCMEC", is_up_to_date=True, exception=False)
+
+    cp1, cp2 = NCMECCheckpoint(100), NCMECCheckpoint(200)
+    first = {f"1-{i}": _ncmec_entry(i) for i in ("a", "b", "c")}
+    fetch(first, None, cp1)
+    assert store.exchange_get_data("NCMEC", "1-a") == first["1-a"]
+    assert _signals(store, "NCMEC") == [{"pdq": PDQ_A}] * 3
+
+    changed = _ncmec_entry("a", classification="B2", pdq=PDQ_B)
+    fetch({"1-a": changed, "1-b": _ncmec_entry("b", deleted=True)}, cp1, cp2)
+    assert store.exchange_get_data("NCMEC", "1-a") == changed
+    with pytest.raises(KeyError):
+        store.exchange_get_data("NCMEC", "1-b")
+    assert _signals(store, "NCMEC") == [{"pdq": PDQ_A}, {"pdq": PDQ_B}]
+
+    store.exchange_request_full_refetch("NCMEC")
+    fetch({"1-a": changed}, None, cp2)
+    assert _signals(store, "NCMEC") == [{"pdq": PDQ_B}]
 
 
 def test_exchange_delete_tears_down(tmp_path: pathlib.Path) -> None:
