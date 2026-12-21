@@ -91,6 +91,11 @@ class SignalOpinionCategory(IntEnum):
     INVESTIGATION_SEED = 1
     # Signal corresponds to content that fits collaboration categories
     POSITIVE_CLASS = 2
+    # 3 is skipped: AggregateSignalOpinionCategory uses it for DISPUTED, and
+    # the two enums are converted by value.
+    # Signal was matched on platform. Says nothing about harm, and any other
+    # opinion overrides it.
+    ON_PLATFORM = 4
 
 
 @dataclass
@@ -137,6 +142,7 @@ class AggregateSignalOpinionCategory(IntEnum):
     INVESTIGATION_SEED = 1
     POSITIVE_CLASS = 2
     DISPUTED = 3  # Some positive, some negative
+    ON_PLATFORM = 4  # Only matched on platform, no other opinion
 
     @classmethod
     def from_opinion_categories(
@@ -159,11 +165,13 @@ class AggregateSignalOpinionCategory(IntEnum):
 
         In general, take the highest confidence/severity of true positives,
         unless you have both a true + false positive, in which case the result
-        is disputed.
+        is disputed. ON_PLATFORM only survives if there's nothing else.
         """
         new = AggregateSignalOpinionCategory(new)
-        if old is None:
+        if old is None or old == cls.ON_PLATFORM:
             return new
+        if new == cls.ON_PLATFORM:
+            return old
         lo = min(old, new)
         hi = max(old, new)
         if lo == hi:

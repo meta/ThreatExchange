@@ -2,14 +2,20 @@
 
 import typing as t
 
+import pytest
+
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import TSignalExchangeAPICls
 from threatexchange.exchanges.fetch_state import (
+    AggregateSignalOpinionCategory,
     FetchDeltaTyped,
     SignalOpinionCategory,
 )
 
-from threatexchange.exchanges.helpers import SimpleFetchedStateStore
+from threatexchange.exchanges.helpers import (
+    SimpleFetchedSignalMetadata,
+    SimpleFetchedStateStore,
+)
 from threatexchange.exchanges.tests.fake_exchange import (
     FakeCheckpoint,
     FakeIdKeyedAPI,
@@ -392,3 +398,38 @@ def test_simple_update_delta() -> None:
             collab.name: expected_states[i]
         }, f"Update {i}"
         assert store.get_checkpoint(collab) == delta.checkpoint
+
+
+@pytest.mark.parametrize(
+    ("categories", "expected"),
+    [
+        (["ON_PLATFORM"], "ON_PLATFORM"),
+        (["ON_PLATFORM", "ON_PLATFORM"], "ON_PLATFORM"),
+        (["ON_PLATFORM", "NEGATIVE_CLASS"], "NEGATIVE_CLASS"),
+        (["POSITIVE_CLASS", "ON_PLATFORM"], "POSITIVE_CLASS"),
+        (["ON_PLATFORM", "INVESTIGATION_SEED"], "INVESTIGATION_SEED"),
+        (["NEGATIVE_CLASS", "ON_PLATFORM", "POSITIVE_CLASS"], "DISPUTED"),
+        (["INVESTIGATION_SEED", "POSITIVE_CLASS"], "POSITIVE_CLASS"),
+    ],
+)
+def test_on_platform_loses_to_other_opinions(
+    categories: t.List[str], expected: str
+) -> None:
+    assert (
+        AggregateSignalOpinionCategory.from_opinion_categories(
+            SignalOpinionCategory[c] for c in categories
+        )
+        == AggregateSignalOpinionCategory[expected]
+    )
+
+
+def test_categories_convert_by_value() -> None:
+    for c in SignalOpinionCategory:
+        assert AggregateSignalOpinionCategory(c).name == c.name
+
+
+def test_simple_metadata_without_opinions_is_trivial() -> None:
+    assert (
+        SimpleFetchedSignalMetadata().get_as_aggregate_opinion().category
+        == AggregateSignalOpinionCategory.INVESTIGATION_SEED
+    )

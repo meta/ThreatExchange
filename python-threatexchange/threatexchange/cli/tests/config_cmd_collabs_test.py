@@ -1,5 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import pathlib
+
 import pytest
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
@@ -114,3 +116,26 @@ def test_create_rejects_bad_names(cli: ThreatExchangeCLIE2eHelper, name: str) ->
         )
     )
     cli.assert_cli_output(("list",), "")
+
+
+def test_local_file_rejects_malformed_files(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    good = tmp_path / "good.txt"
+    good.write_text("raw_text a\n")
+    bad = tmp_path / "bad.txt"
+    bad.write_text("raw_text a\n")
+    (tmp_path / "bad.txt.feedback").write_text("raw_text a SEEN\n")
+
+    cli.assert_cli_usage_error(
+        ("edit", "local_file", "-C", "EX", f"--filename={bad}"), "bad.txt.feedback:1"
+    )
+    cli.assert_cli_output(("list",), "")
+    # Missing files are fine
+    cli.cli_call("edit", "local_file", "-C", "EX", f"--filename={tmp_path / 'new'}")
+    # Edits are checked too
+    cli.cli_call("edit", "local_file", "EX", f"--filename={good}")
+    cli.assert_cli_usage_error(
+        ("edit", "local_file", "EX", f"--filename={bad}"), "bad.txt.feedback:1"
+    )
+    assert f'"filename": "{good}"' in cli.cli_call("print", "EX")

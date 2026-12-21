@@ -26,7 +26,12 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeCredentials,
     FBThreatExchangeSignalExchangeAPI,
 )
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
+from threatexchange.exchanges.impl.file_api import (
+    FileCollaborationConfig,
+    LocalFileSignalExchangeAPI,
+)
 from threatexchange.exchanges.impl.ncmec_api import NCMECSignalExchangeAPI
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.exchanges.impl.techagainstterrorism_api import TATSignalExchangeAPI
@@ -277,6 +282,7 @@ class _UpdateCollabCommand(command_base.Command):
             ), "api name the same, but class different?"
             for name, val in self.edit_kwargs.items():
                 setattr(existing, name, val)
+            _check_collab_files(existing)
             settings.exchanges.exchange_update(existing)
         elif self.create:
             try:
@@ -285,10 +291,21 @@ class _UpdateCollabCommand(command_base.Command):
                 raise CommandError(str(e), 2)
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
+            _check_collab_files(to_create)
             settings.exchanges.exchange_update(to_create, create=True)
             settings.exit_demo_mode()
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
+
+
+def _check_collab_files(collab: CollaborationConfigBase) -> None:
+    """Refuse to save a collab whose existing files are malformed"""
+    # Only local files have files to check, so there's no general interface
+    if isinstance(collab, FileCollaborationConfig):
+        try:
+            LocalFileSignalExchangeAPI.check_files(collab)
+        except ValueError as e:
+            raise CommandError(str(e), 2)
 
 
 class ConfigCollabForAPICommand(command_base.CommandWithSubcommands):
