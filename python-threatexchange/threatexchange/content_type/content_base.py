@@ -7,13 +7,25 @@ Abstraction for different content types.
 This records all the valid signal types for a piece of content.
 """
 
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
+import pathlib
 import typing as t
 
 from threatexchange import common
 
 
 class ContentType:
+    """
+    A kind of content, such as photo or text.
+
+    The class itself is the content type, and is used as a key everywhere
+    (signal types, classifiers, config stores). Types that inherit a backing
+    base (FileBackedContent or StrBackedContent) also have instances, each
+    one a valid input of that type.
+    """
+
     @classmethod
     def get_name(cls) -> str:
         """The human-friendly display name"""
@@ -33,6 +45,46 @@ class ContentType:
         * Video => break out photo thumbnail, close caption text, audio
         """
         return []
+
+
+@dataclass(frozen=True)
+class FileBackedContent(ContentType, ABC):
+    """
+    A content type whose instances are backed by a file on disk.
+
+    Make instances with fromPath(), which validates the file. The instance
+    never deletes its file: the caller cleans up.
+    """
+
+    path: pathlib.Path
+
+    def __post_init__(self) -> None:
+        if not self.path.is_file():
+            raise ValueError(f"{self.path} is not a file")
+
+    @classmethod
+    @abstractmethod
+    def fromPath(cls, path: pathlib.Path) -> t.Self:
+        """Return an instance for the file, or raise ValueError if it isn't valid"""
+
+    def read_bytes(self) -> bytes:
+        return self.path.read_bytes()
+
+
+@dataclass(frozen=True)
+class StrBackedContent(ContentType, ABC):
+    """
+    A content type whose instances are backed by a string.
+
+    Make instances with fromStr(), which validates the string.
+    """
+
+    value: str
+
+    @classmethod
+    @abstractmethod
+    def fromStr(cls, value: str) -> t.Self:
+        """Return an instance for the string, or raise ValueError if it isn't valid"""
 
 
 class RotationType(Enum):

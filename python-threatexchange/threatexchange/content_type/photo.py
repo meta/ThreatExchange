@@ -2,19 +2,29 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Wrapper around the video content type.
+Wrapper around the photo content type.
 """
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pathlib import Path
 import io
 import typing as t
 
-from .content_base import ContentType, RotationType
+from .content_base import FileBackedContent, RotationType
 from threatexchange.content_type.preprocess import unletterboxing
 
 
-class PhotoContent(ContentType):
+def is_animated(image: Image.Image) -> bool:
+    """
+    Whether an opened image is an animation.
+
+    Pillow also calls MPO animated, but that's a JPEG with extra stills (e.g.
+    a depth map), which many phones write as .jpg.
+    """
+    return image.format != "MPO" and getattr(image, "is_animated", False)
+
+
+class PhotoContent(FileBackedContent):
     """
     Content that contains static visual imagery.
 
@@ -24,7 +34,21 @@ class PhotoContent(ContentType):
       * gif (non-animated)
       * frames from videos
       * thumbnails of videos
+
+    An instance is backed by a file that Pillow can open and that isn't
+    animated.
     """
+
+    @classmethod
+    def fromPath(cls, path: Path) -> t.Self:
+        content = cls(path)
+        try:
+            with Image.open(path) as img:
+                if is_animated(img):
+                    raise ValueError(f"{path} is animated, not a still image")
+        except UnidentifiedImageError as e:
+            raise ValueError(f"{path} is not an image: {e}") from e
+        return content
 
     @classmethod
     def rotate_image(cls, image_data: bytes, angle: float) -> bytes:

@@ -5,10 +5,12 @@
 Wrapper around the text content type.
 """
 
-from threatexchange.content_type.content_base import ContentType
+import typing as t
+
+from threatexchange.content_type.content_base import StrBackedContent
 
 
-class TextContent(ContentType):
+class TextContent(StrBackedContent):
     """
     Content that represents static blobs of text.
 
@@ -18,3 +20,7 @@ class TextContent(ContentType):
     * OCR from photos, if the text itself is the dominating element
       (i.e. a screenshot of a block of text)
     """
+
+    @classmethod
+    def fromStr(cls, value: str) -> t.Self:
+        return cls(value)

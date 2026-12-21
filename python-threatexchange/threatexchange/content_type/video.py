@@ -5,12 +5,13 @@
 Wrapper around the video content type.
 """
 
+import pathlib
 import typing as t
 
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import FileBackedContent
 
 
-class VideoContent(ContentType):
+class VideoContent(FileBackedContent):
     """
     Content representing a sequence of images, giving the illusion of motion.
 
@@ -19,3 +20,7 @@ class VideoContent(ContentType):
     * avi
     * gif animations
     """
+
+    @classmethod
+    def fromPath(cls, path: pathlib.Path) -> t.Self:
+        return cls(path)
