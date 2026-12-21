@@ -12,6 +12,7 @@ from threatexchange.content_type.content_base import (
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.text import TextContent
+from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 
 
@@ -100,6 +101,31 @@ def test_text() -> None:
     assert hash(text) == hash(TextContent.fromStr("hello"))
     assert text != TextContent.fromStr("world")
     assert repr(text) == "TextContent(value='hello')"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://example.com/a?b=c#d",
+        "www.facebook.com",
+        "drive.google.com/drive/u/0/folders/",
+    ],
+)
+def test_url(value: str) -> None:
+    url = URLContent.fromStr(value)
+    assert url.value == value
+    assert type(url).get_name() == "url"
+    assert url == URLContent.fromStr(f" {value}\n")
+    assert hash(url) == hash(URLContent.fromStr(value))
+    assert url != URLContent.fromStr("example.com/other")
+    assert url != TextContent.fromStr(value)
+    assert repr(url) == f"URLContent(value={value!r})"
+
+
+@pytest.mark.parametrize("value", ["", " \n"])
+def test_url_rejects_empty(value: str) -> None:
+    with pytest.raises(ValueError, match="must not be empty"):
+        URLContent.fromStr(value)
 
 
 def test_backing_bases_are_abstract(tmp_path: Path) -> None:

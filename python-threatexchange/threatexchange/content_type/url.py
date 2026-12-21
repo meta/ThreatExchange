@@ -2,13 +2,15 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Wrapper around the pdf content type.
+Wrapper around the URL content type.
 """
 
-from .content_base import ContentType
+import typing as t
+
+from .content_base import StrBackedContent
 
 
-class URLContent(ContentType):
+class URLContent(StrBackedContent):
     """
     URLs are often used to point specific files and specific locations online.
     While a change in protocol/scheme is not necessarily significant to the location
@@ -28,4 +30,19 @@ class URLContent(ContentType):
     * discord.com/channels/32446207065914408/861844645281323795
     * twitter.com/userabc/status/1452649689363451231217/?lang=fr
 
+    An instance holds the URL itself, not what it points to. The scheme is
+    optional, as in the examples.
     """
+
+    @classmethod
+    def fromStr(cls, value: str) -> t.Self:
+        """
+        Strip surrounding whitespace and require a non-empty result.
+
+        This is the same check as URLSignal.fromStr(), so that any URL that can
+        be a signal can also be content.
+        """
+        value = value.strip()
+        if not value:
+            raise ValueError("URL must not be empty")
+        return cls(value)

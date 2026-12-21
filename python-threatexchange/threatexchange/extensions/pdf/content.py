@@ -9,7 +9,7 @@ from io import StringIO
 import typing as t
 from pathlib import Path
 
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.content_type.text import TextContent
 
 from pdfminer.converter import TextConverter
@@ -19,11 +19,27 @@ from pdfminer.pdfinterp import PDFResourceManager, PDFPageInterpreter
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
 
+# The header should be the first thing in the file, but PDF readers (pdfminer
+# included) accept files with some junk before it. 1024 bytes is Acrobat's limit.
+_HEADER = b"%PDF-"
+_HEADER_SEARCH_BYTES = 1024
 
-class PDFContent(ContentType):
+
+class PDFContent(FileBackedContent):
     """
-    Content that in Portable Document Format.
+    Content that is in Portable Document Format.
+
+    An instance is backed by a file with a PDF header. The rest of the file
+    isn't parsed, so it can still be damaged or encrypted.
     """
+
+    @classmethod
+    def fromPath(cls, path: Path) -> t.Self:
+        content = cls(path)
+        with path.open("rb") as f:
+            if _HEADER not in f.read(_HEADER_SEARCH_BYTES):
+                raise ValueError(f"{path} is not a PDF")
+        return content
 
     @classmethod
     def extract_additional_content(
