@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
-from threatexchange.cli.storage.file_collaboration_config_store import (
-    FileCollaborationConfigStore,
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
@@ -21,7 +21,7 @@ from threatexchange.storage.interfaces import BankConfig, BankContentConfig, IBa
 
 
 def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
-    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state = FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
     state.collab_dir.mkdir()
     banks: IBankStore = state
     api = StaticSampleSignalExchangeAPI.get_name()
@@ -36,14 +36,14 @@ def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
     assert set(banks.get_banks()) == {"second"}
 
 
-def _store(tmp_path: Path) -> FileCollaborationConfigStore:
-    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+def _store(tmp_path: Path) -> FileExchangeAndBankStore:
+    state = FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
     state.collab_dir.mkdir()
     return state
 
 
-def _store_reopen(tmp_path: Path) -> FileCollaborationConfigStore:
-    return FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+def _store_reopen(tmp_path: Path) -> FileExchangeAndBankStore:
+    return FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
 
 
 def test_bank_create_and_update(tmp_path: Path) -> None:
@@ -220,10 +220,10 @@ def test_bank_delete(tmp_path: Path) -> None:
     assert state.bank_content_get([a]) == []
 
 
-def _interrupted_delete(state: FileCollaborationConfigStore, name: str) -> None:
+def _interrupted_delete(state: FileExchangeAndBankStore, name: str) -> None:
     """Delete a bank, interrupted after it's marked deleted"""
     with patch.object(
-        FileCollaborationConfigStore,
+        FileExchangeAndBankStore,
         "_db_finish_delete",
         side_effect=KeyboardInterrupt,
     ):
@@ -231,7 +231,7 @@ def _interrupted_delete(state: FileCollaborationConfigStore, name: str) -> None:
             state.bank_delete(name)
 
 
-def _stored_ids(state: FileCollaborationConfigStore) -> t.Set[int]:
+def _stored_ids(state: FileExchangeAndBankStore) -> t.Set[int]:
     with dbm.open(str(state.bank_content_db_path), "r") as db:
         keys: t.List[bytes] = list(t.cast(t.Any, db).keys())
         return {int(k) for k in keys if not k.startswith(b"_")}
@@ -279,7 +279,7 @@ def test_create_finishes_interrupted_bank_delete(tmp_path: Path) -> None:
 
 
 def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> None:
-    class CustomPathStore(FileCollaborationConfigStore):
+    class CustomPathStore(FileExchangeAndBankStore):
         def path_for_collab_config(self, config: CollaborationConfigBase) -> Path:
             return self.collab_dir / f"custom-{config.name}.json"
 
@@ -311,7 +311,7 @@ def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> N
 
 
 def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
-    state = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    state = FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
     state.collab_dir.mkdir()
     collab = CollaborationConfigBase(
         "fixture", StaticSampleSignalExchangeAPI.get_name(), True
@@ -328,7 +328,7 @@ def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("copy_state", [False, True])
 def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -> None:
-    class RedirectableStore(FileCollaborationConfigStore):
+    class RedirectableStore(FileExchangeAndBankStore):
         redirect: Path | None = None
 
         @property
@@ -336,7 +336,7 @@ def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -
             return self.redirect or super().collab_dir
 
     original = RedirectableStore([StaticSampleSignalExchangeAPI], tmp_path / "original")
-    other = FileCollaborationConfigStore(
+    other = FileExchangeAndBankStore(
         [StaticSampleSignalExchangeAPI], tmp_path / "other"
     )
     original.collab_dir.mkdir(parents=True)

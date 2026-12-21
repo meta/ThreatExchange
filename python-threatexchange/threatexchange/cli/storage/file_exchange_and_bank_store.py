@@ -183,7 +183,7 @@ def _write_text_atomic(path: pathlib.Path, text: str) -> None:
         raise
 
 
-class FileCollaborationConfigStore(
+class FileExchangeAndBankStore(
     iface.ISignalExchangeStore,
     iface.IBankStore,
 ):

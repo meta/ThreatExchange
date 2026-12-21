@@ -31,8 +31,8 @@ from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
 from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
-from threatexchange.cli.storage.file_collaboration_config_store import (
-    FileCollaborationConfigStore,
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
 )
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
@@ -67,14 +67,14 @@ class CliState:
         signal_types: t.Iterable[t.Type[signal_base.SignalType]] = (),
     ):
         self._dir = dir.expanduser()
-        self.collab_config_store = FileCollaborationConfigStore(
+        self.exchange_and_bank_store = FileExchangeAndBankStore(
             fetch_types, dir, signal_types=signal_types
         )
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
         for d in (
-            self.collab_config_store.collab_dir,
+            self.exchange_and_bank_store.collab_dir,
             self.index_dir,
             self.fetched_state_dir,
         ):
@@ -163,11 +163,11 @@ class CLISettings:
 
     @property
     def exchanges(self) -> iface.ISignalExchangeStore:
-        return self._state.collab_config_store
+        return self._state.exchange_and_bank_store
 
     @property
     def banks(self) -> iface.IBankStore:
-        return self._state.collab_config_store
+        return self._state.exchange_and_bank_store
 
     @property
     def signal_types(self) -> iface.ISignalTypeConfigStore:
