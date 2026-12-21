@@ -130,6 +130,9 @@ class MatchCommand(command_base.Command):
       collaboration, matches the wrong content on their platform, or that this
       is informational content that shouldn't be treated the same as
       POSITIVE_CLASS content.
+    * ON_PLATFORM:
+      The only opinion is that this signal has matched content on a platform.
+      It says nothing about whether that content fits the collaboration.
     """
 
     @classmethod

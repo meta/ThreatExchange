@@ -26,12 +26,14 @@ class SimpleFetchedSignalMetadata(fetch_state.FetchedSignalMetadata):
     Simple dataclass for fetched data.
 
     Merge by addition rather than replacement.
+
+    With no opinions, it has the trivial opinion, like FetchedSignalMetadata.
     """
 
     opinions: t.List[fetch_state.SignalOpinion] = field(default_factory=list)
 
     def get_as_opinions(self) -> t.Sequence[fetch_state.SignalOpinion]:
-        return self.opinions
+        return self.opinions or super().get_as_opinions()
 
 
 @dataclass

@@ -143,3 +143,21 @@ def test_delete_exchange_deletes_fetched_data(
     assert _content(te_cli) == []
     te_cli.cli_call("fetch")
     assert _content(te_cli) == [("2", PDQ_A)]
+
+
+def test_fetch_reads_uploads_and_feedback(
+    te_cli: ThreatExchangeCLIE2eHelper, exchange_file: pathlib.Path
+) -> None:
+    _write(exchange_file, PDQ_A, PDQ_B)
+    exchange_file.with_name("signals.txt.uploads").write_text(f"pdq {PDQ_C}\n")
+    exchange_file.with_name("signals.txt.feedback").write_text(
+        f"pdq {PDQ_A} ON_PLATFORM\npdq {PDQ_B} NEGATIVE_CLASS\n"
+    )
+    te_cli.cli_call("fetch")
+    assert sorted(te_cli.cli_call("dataset", "csv").splitlines()[1:]) == sorted(
+        [
+            f"pdq,{PDQ_A},EX,INVESTIGATION_SEED,",
+            f"pdq,{PDQ_B},EX,DISPUTED,",
+            f"pdq,{PDQ_C},EX,POSITIVE_CLASS,",
+        ]
+    )
