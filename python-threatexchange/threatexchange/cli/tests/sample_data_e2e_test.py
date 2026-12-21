@@ -6,8 +6,8 @@ import pytest
 
 from threatexchange.cli import bank_names
 from threatexchange.cli.demo_mode import make_demo_collab
-from threatexchange.cli.storage.file_collaboration_config_store import (
-    FileCollaborationConfigStore,
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
 )
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
@@ -109,7 +109,7 @@ def test_demo_mode(
 
 def test_delete_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
     """Deleting a collab deletes its label banks, but not others' or global ones"""
-    store = FileCollaborationConfigStore([StaticSampleSignalExchangeAPI], tmp_path)
+    store = FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
     store.collab_dir.mkdir()
     demo = make_demo_collab()
     other = CollaborationConfigBase(

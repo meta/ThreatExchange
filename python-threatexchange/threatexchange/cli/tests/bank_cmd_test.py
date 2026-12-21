@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from threatexchange.cli.storage.file_collaboration_config_store import (
-    FileCollaborationConfigStore,
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
 )
 from threatexchange.cli.bank_cmd import _iter_content
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
@@ -41,7 +41,7 @@ def test_bank_list_escapes_line_breaks_and_backslashes(
 ) -> None:
     name = "apple\r\norchard\\north"
     monkeypatch.setattr(
-        FileCollaborationConfigStore,
+        FileExchangeAndBankStore,
         "get_banks",
         lambda self: {name: BankConfig(name, 1.0)},
     )
@@ -50,7 +50,7 @@ def test_bank_list_escapes_line_breaks_and_backslashes(
 
 
 def test_bank_content(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
-    store = FileCollaborationConfigStore([], tmp_path)
+    store = FileExchangeAndBankStore([], tmp_path)
     for name in ("A", "B"):
         store.bank_update(BankConfig(name, 1.0), create=True)
     a = store.bank_add_content("A", {PdqSignal: "a" * 64, VideoMD5Signal: "f" * 32})
@@ -74,7 +74,7 @@ def test_bank_content(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> Non
 
 
 def test_bank_content_lists_in_batches(tmp_path: Path) -> None:
-    store = FileCollaborationConfigStore([], tmp_path)
+    store = FileExchangeAndBankStore([], tmp_path)
     store.bank_update(BankConfig("A", 1.0), create=True)
     ids = [
         store.bank_add_content("A", {PdqSignal: f"{i:064x}", VideoMD5Signal: "f" * 32})
@@ -94,7 +94,7 @@ def test_bank_edit(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
         "C",
         f"--filename={tmp_path / 'unused.txt'}",
     )
-    store = FileCollaborationConfigStore([], tmp_path)
+    store = FileExchangeAndBankStore([], tmp_path)
     store.bank_update(BankConfig("A", 1.0), create=True)
 
     te_cli.cli_call("bank", "edit", "A", "--disable")

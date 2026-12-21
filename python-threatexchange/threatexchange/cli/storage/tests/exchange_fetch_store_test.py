@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Tests for fetching into FileCollaborationConfigStore: records, fetch status,
+Tests for fetching into FileExchangeAndBankStore: records, fetch status,
 and the bank content each exchange gets from its records.
 """
 
@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 import pytest
 
-from threatexchange.cli.storage import file_collaboration_config_store as fccs
-from threatexchange.cli.storage.file_collaboration_config_store import (
-    FileCollaborationConfigStore,
+from threatexchange.cli.storage import file_exchange_and_bank_store as febs
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
     RecordLocalState,
     record_key_from_str,
     record_key_to_str,
@@ -98,8 +98,8 @@ class _TagUnionAPI(FakeIdKeyedAPI):
         return merged
 
 
-def _store(tmp_path: pathlib.Path) -> FileCollaborationConfigStore:
-    store = FileCollaborationConfigStore(
+def _store(tmp_path: pathlib.Path) -> FileExchangeAndBankStore:
+    store = FileExchangeAndBankStore(
         [StaticSampleSignalExchangeAPI, FakeIdKeyedAPI, _TagUnionAPI],
         tmp_path,
         signal_types=[PdqSignal, VideoMD5Signal],
@@ -109,7 +109,7 @@ def _store(tmp_path: pathlib.Path) -> FileCollaborationConfigStore:
 
 
 def _exchange(
-    store: FileCollaborationConfigStore,
+    store: FileExchangeAndBankStore,
     api: t.Type[FakeIdKeyedAPI] = FakeIdKeyedAPI,
     name: str = "EX",
 ) -> CollaborationConfigBase:
@@ -119,7 +119,7 @@ def _exchange(
 
 
 def _bank_content(
-    store: FileCollaborationConfigStore, bank: str
+    store: FileExchangeAndBankStore, bank: str
 ) -> t.Dict[int, t.Tuple[iface.BankContentConfig, t.Dict[str, str]]]:
     """All content in a bank: id -> (config, signals)"""
     ids = {item.bank_content_id for item in store.bank_yield_content()}
@@ -131,13 +131,13 @@ def _bank_content(
     }
 
 
-def _signals(store: FileCollaborationConfigStore, bank: str) -> t.List[t.Dict]:
+def _signals(store: FileExchangeAndBankStore, bank: str) -> t.List[t.Dict]:
     return sorted(
         (s for _, s in _bank_content(store, bank).values()), key=lambda s: str(s)
     )
 
 
-def _created_ts(store: FileCollaborationConfigStore) -> t.Dict[int, int]:
+def _created_ts(store: FileExchangeAndBankStore) -> t.Dict[int, int]:
     return {
         i.bank_content_id: i.bank_content_timestamp for i in store.bank_yield_content()
     }
@@ -174,9 +174,9 @@ def test_record_key_roundtrip() -> None:
 )
 def test_record_json_roundtrip(value: t.Any) -> None:
     """Every API's record class must load back from JSON unchanged"""
-    record = fccs._ExchangeDataRecord(value, 3, RecordLocalState(opinion="x"))
-    raw = fccs._dump_record(record)
-    assert fccs._load_record(raw, type(value)) == record
+    record = febs._ExchangeDataRecord(value, 3, RecordLocalState(opinion="x"))
+    raw = febs._dump_record(record)
+    assert febs._load_record(raw, type(value)) == record
     # Stored as JSON, not pickle
     json.loads(raw)
 
@@ -308,7 +308,7 @@ def test_commit_in_batches(
     monkeypatch.setattr(dbm, "_defaultmod", mod)
     # dbm.open only fills this in when it picks the default itself
     monkeypatch.setitem(getattr(dbm, "_modules"), f"dbm.{backend}", mod)
-    monkeypatch.setattr(fccs, "_COMMIT_BATCH_SIZE", 2)
+    monkeypatch.setattr(febs, "_COMMIT_BATCH_SIZE", 2)
     store = _store(tmp_path)
     collab = _exchange(store)
     records = {i: FakeIdRecord(pdq=f"{i:064x}") for i in range(5)}
@@ -358,7 +358,7 @@ def test_interrupted_commit_is_repaired_by_next_fetch(
         1: FakeIdRecord(pdq=PDQ_A),
         3: FakeIdRecord(pdq=PDQ_B),
     }
-    real, steps = fccs.dbm_transaction, 0
+    real, steps = febs.dbm_transaction, 0
 
     def interrupted(db: t.Any) -> t.Any:
         nonlocal steps
@@ -367,7 +367,7 @@ def test_interrupted_commit_is_repaired_by_next_fetch(
             raise KeyboardInterrupt
         return real(db)
 
-    with patch.object(fccs, "dbm_transaction", interrupted):
+    with patch.object(febs, "dbm_transaction", interrupted):
         with pytest.raises(KeyboardInterrupt):
             store.exchange_commit_fetch(collab, CP1, dict(updates), CP2)
     assert store.exchange_get_fetch_checkpoint("EX") == CP1
@@ -376,7 +376,7 @@ def test_interrupted_commit_is_repaired_by_next_fetch(
         for content_id, (cfg, _) in _bank_content(store, "EX").items():
             [key] = cfg.collab_metadata["EX"]
             with store._open_exchange_data("EX") as db:
-                record = fccs._load_record(db[key.encode()], FakeIdRecord)
+                record = febs._load_record(db[key.encode()], FakeIdRecord)
             assert record.bank_content_id == content_id
 
     check_points_back()
@@ -441,26 +441,26 @@ def test_commit_keeps_disabled_content_disabled(tmp_path: pathlib.Path) -> None:
 
 
 def _record_local(
-    store: FileCollaborationConfigStore, name: str, key: t.Any
+    store: FileExchangeAndBankStore, name: str, key: t.Any
 ) -> RecordLocalState:
     with store._open_exchange_data(name) as db:
-        return fccs._load_record(
+        return febs._load_record(
             db[record_key_to_str(key).encode()], FakeIdRecord
         ).local
 
 
 def _set_record_local(
-    store: FileCollaborationConfigStore, name: str, key: t.Any, **kwargs: t.Any
+    store: FileExchangeAndBankStore, name: str, key: t.Any, **kwargs: t.Any
 ) -> None:
     db_key = record_key_to_str(key).encode()
     with store._open_exchange_data(name) as db:
-        record = fccs._load_record(db[db_key], FakeIdRecord)
+        record = febs._load_record(db[db_key], FakeIdRecord)
         record.local = replace(record.local, **kwargs)
-        db[db_key] = fccs._dump_record(record)
+        db[db_key] = febs._dump_record(record)
 
 
 def _fetch(
-    store: FileCollaborationConfigStore,
+    store: FileExchangeAndBankStore,
     collab: CollaborationConfigBase,
     *batches: t.Dict[int, t.Optional[FakeIdRecord]],
     up_to_date: bool = True,
@@ -528,7 +528,7 @@ def test_interrupted_full_refetch_resumes(tmp_path: pathlib.Path) -> None:
 
 def test_ncmec_fetches(tmp_path: pathlib.Path) -> None:
     """NCMEC's fetched records aren't the class they're converted to for matching"""
-    store = FileCollaborationConfigStore(
+    store = FileExchangeAndBankStore(
         [NCMECSignalExchangeAPI], tmp_path, signal_types=[PdqSignal]
     )
     store.collab_dir.mkdir()
@@ -591,7 +591,7 @@ def test_exchange_delete_order(tmp_path: pathlib.Path) -> None:
     collab = _exchange(store)
 
     _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
-    with patch.object(fccs, "delete_dbm", side_effect=OSError("boom")):
+    with patch.object(febs, "delete_dbm", side_effect=OSError("boom")):
         with pytest.raises(OSError):
             store.exchange_delete("EX")
     assert store.exchange_get_fetch_checkpoint("EX") is None
@@ -620,7 +620,7 @@ def test_fetch_after_interrupted_exchange_bank_delete(tmp_path: pathlib.Path) ->
     _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
     (old_id,) = _bank_content(store, "EX")
     with patch.object(
-        FileCollaborationConfigStore,
+        FileExchangeAndBankStore,
         "_db_finish_delete",
         side_effect=KeyboardInterrupt,
     ):
