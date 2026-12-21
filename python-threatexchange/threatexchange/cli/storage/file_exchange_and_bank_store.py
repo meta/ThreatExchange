@@ -114,6 +114,27 @@ class RecordLocalState:
     # See _ExchangeStatus.fetch_generation
     fetch_generation: int = 0
 
+    def set_opinion(
+        self,
+        opinion: SignalOpinionCategory,
+        signal_types: t.Iterable[t.Type[SignalType]],
+        now: int,
+    ) -> None:
+        """
+        Replace the opinion with this one, as not yet synced.
+
+        If the earlier opinion was the same, its signal types are kept too,
+        as they may not have been sent yet.
+        """
+        names = {s.get_name() for s in signal_types}
+        if self.opinion == opinion.name:
+            names.update(self.opinion_signal_types)
+        self.opinion = opinion.name
+        self.opinion_ts = now
+        self.opinion_signal_types = sorted(names)
+        self.opinion_synced = False
+        self.last_sync_error = None
+
 
 @dataclass
 class _ExchangeDataRecord:
@@ -725,8 +746,7 @@ class FileExchangeAndBankStore(
         """
         Store our opinion in the record's local state, as not yet synced.
 
-        It replaces any earlier opinion. If that was the same, its signal
-        types are kept too, as they may not have been sent yet.
+        See RecordLocalState.set_opinion.
         """
         record_cls = self._api_cls_for(collab_name).get_record_cls()
         db_key = record_key_to_str(key).encode()
@@ -737,15 +757,7 @@ class FileExchangeAndBankStore(
                     f"No data for key {key!r} in collaboration {collab_name!r}"
                 )
             record = _load_record(raw, record_cls)
-            local = record.local
-            names = {s.get_name() for s in signal_types}
-            if local.opinion == opinion.name:
-                names.update(local.opinion_signal_types)
-            local.opinion = opinion.name
-            local.opinion_ts = int(time.time())
-            local.opinion_signal_types = sorted(names)
-            local.opinion_synced = False
-            local.last_sync_error = None
+            record.local.set_opinion(opinion, signal_types, int(time.time()))
             db[db_key] = _dump_record(record)
 
     # IBankStore
