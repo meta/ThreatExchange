@@ -12,9 +12,7 @@ from threatexchange.classifier.classifier import ClassificationResult
 from threatexchange.classifier.signal_type_match import (
     BankMatch,
     BankMatchInfo,
-    IgnorePolicy,
     SignalTypeMatchClassifier,
-    no_ignore_banks,
 )
 from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.content_type.file import FileContent
@@ -126,8 +124,10 @@ class FakeBankStore(IBankStore):
         raise NotImplementedError
 
     # Helpers for the tests
-    def add_bank(self, name: str, ratio: float = 1.0) -> None:
-        self.bank_update(BankConfig(name, ratio), create=True)
+    def add_bank(
+        self, name: str, ratio: float = 1.0, suppresses: t.Iterable[str] = ()
+    ) -> None:
+        self.bank_update(BankConfig(name, ratio, set(suppresses)), create=True)
 
     def add(
         self, bank_name: str, signals: t.Dict[t.Type[SignalType], str], ts: int = 1
@@ -212,15 +212,8 @@ ALL_SIGNAL_TYPES: t.List[t.Type[SignalType]] = [
 ]
 
 
-def cli_ignore_policy(bank_name: str) -> t.List[str]:
-    """X-IGNORE covers X and X-CONFIRMED, GLOBAL-IGNORE covers everything."""
-    collab = bank_name.removesuffix("-CONFIRMED").removesuffix("-IGNORE")
-    return [f"{collab}-IGNORE", "GLOBAL-IGNORE"]
-
-
 def matcher(
     store: FakeBankStore,
-    ignore_policy: IgnorePolicy = no_ignore_banks,
     signal_types: t.Iterable[t.Type[SignalType]] = ALL_SIGNAL_TYPES,
     content_types: t.Iterable[t.Type[ContentType]] = ALL_CONTENT_TYPES,
     disabled_content: t.Container[t.Type[ContentType]] = (),
@@ -230,7 +223,6 @@ def matcher(
         FakeContentTypeStore(content_types, disabled_content),
         FakeIndexStore(store.build_indices()),
         store,
-        ignore_policy,
     )
 
 
@@ -245,8 +237,10 @@ def ids(result: ClassificationResult[BankMatchInfo]) -> t.Dict[str, t.List[int]]
 @pytest.fixture
 def store() -> FakeBankStore:
     store = FakeBankStore()
-    for name in ("A", "A-CONFIRMED", "A-IGNORE", "B", "GLOBAL-IGNORE"):
+    for name in ("A", "A-CONFIRMED", "B"):
         store.add_bank(name)
+    store.add_bank("A-IGNORE", suppresses=["A", "A-CONFIRMED"])
+    store.add_bank("GLOBAL-IGNORE", suppresses=[BankConfig.ALL_BANKS])
     return store
 
 
@@ -409,20 +403,30 @@ def test_one_draw_per_query(store: FakeBankStore) -> None:
             assert "HIGH" in result.labels
 
 
-def test_no_ignore_policy_reports_ignore_banks(store: FakeBankStore) -> None:
-    store.add("A", {VideoMD5Signal: MD5})
-    store.add("A-IGNORE", {VideoMD5Signal: MD5})
-    assert set(matcher(store).match_signals({VideoMD5Signal: MD5}).labels) == {
-        "A",
-        "A-IGNORE",
-    }
+def test_only_suppresses_matters_not_the_name(store: FakeBankStore) -> None:
+    store.add_bank("B-IGNORE")
+    store.add_bank("QUIET", suppresses=["A"])
+    for name in ("A", "B", "B-IGNORE", "QUIET"):
+        store.add(name, {VideoMD5Signal: MD5})
+    result = matcher(store).match_signals({VideoMD5Signal: MD5})
+    assert set(result.labels) == {"B", "B-IGNORE"}
+
+
+def test_ignore_banks_are_not_reported(store: FakeBankStore) -> None:
+    store.add_bank("DANGLING", suppresses=["MISSING"])
+    store.add("DANGLING", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    assert m.match_signals({VideoMD5Signal: MD5}).labels == {}
+    store.add("B", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"B"}
 
 
 def test_collab_ignore(store: FakeBankStore) -> None:
     store.add("A", {VideoMD5Signal: MD5})
     store.add("A-CONFIRMED", {VideoMD5Signal: MD5})
     store.add("B", {VideoMD5Signal: MD5})
-    m = matcher(store, cli_ignore_policy)
+    m = matcher(store)
     assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {
         "A",
         "A-CONFIRMED",
@@ -430,8 +434,7 @@ def test_collab_ignore(store: FakeBankStore) -> None:
     }
 
     store.add("A-IGNORE", {VideoMD5Signal: MD5})
-    m = matcher(store, cli_ignore_policy)
-    # The ignore bank suppresses itself too under this policy
+    m = matcher(store)
     assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"B"}
 
 
@@ -440,17 +443,17 @@ def test_global_ignore(store: FakeBankStore) -> None:
     store.add("A-CONFIRMED", {VideoMD5Signal: MD5})
     store.add("B", {VideoMD5Signal: MD5})
     store.add("GLOBAL-IGNORE", {VideoMD5Signal: MD5})
-    assert (
-        matcher(store, cli_ignore_policy).match_signals({VideoMD5Signal: MD5}).labels
-        == {}
-    )
+    # It also applies to banks created after it
+    store.add_bank("LATER")
+    store.add("LATER", {VideoMD5Signal: MD5})
+    assert matcher(store).match_signals({VideoMD5Signal: MD5}).labels == {}
 
 
 def test_ignore_hit_on_other_signal_type(store: FakeBankStore) -> None:
     store.add("A", {VideoMD5Signal: MD5})
     store.add("B", {VideoMD5Signal: MD5})
     store.add("A-IGNORE", {VideoSHA256Signal: SHA256})
-    m = matcher(store, cli_ignore_policy)
+    m = matcher(store)
     assert set(m.match_signals({VideoMD5Signal: MD5}).labels) == {"A", "B"}
     result = m.match_signals({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
     assert set(result.labels) == {"B"}
@@ -459,11 +462,11 @@ def test_ignore_hit_on_other_signal_type(store: FakeBankStore) -> None:
 def test_ignore_hit_must_pass_filters(store: FakeBankStore) -> None:
     store.add("A", {VideoMD5Signal: MD5})
     store.add("A-IGNORE", {VideoMD5Signal: MD5}, ts=BankContentConfig.DISABLED)
-    store.add_bank("OFF-IGNORE", 0.0)
+    store.add_bank("OFF-IGNORE", 0.0, suppresses=["OFF"])
     store.add_bank("OFF")
     store.add("OFF", {VideoMD5Signal: MD5})
     store.add("OFF-IGNORE", {VideoMD5Signal: MD5})
-    result = matcher(store, cli_ignore_policy).match_signals({VideoMD5Signal: MD5})
+    result = matcher(store).match_signals({VideoMD5Signal: MD5})
     assert set(result.labels) == {"A", "OFF"}
 
 
@@ -655,7 +658,7 @@ def test_classify_is_repeatable(store: FakeBankStore, tmp_path: pathlib.Path) ->
     assert set(runs[0]) == {True, False}
 
 
-def test_classify_applies_ignore_policy(
+def test_classify_applies_ignore_banks(
     store: FakeBankStore, tmp_path: pathlib.Path
 ) -> None:
     video = tmp_path / "video.mp4"
@@ -664,5 +667,5 @@ def test_classify_applies_ignore_policy(
     store.add("A", {VideoMD5Signal: md5})
     store.add("A-IGNORE", {VideoSHA256Signal: VideoSHA256Signal.hash_from_file(video)})
     b = store.add("B", {VideoMD5Signal: md5})
-    m = matcher(store, cli_ignore_policy)
+    m = matcher(store)
     assert ids(m.classify(VideoContent.fromPath(video))) == {"B": [b]}

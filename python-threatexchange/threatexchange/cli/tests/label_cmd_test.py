@@ -4,10 +4,14 @@ import pathlib
 
 import pytest
 
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    FileExchangeAndBankStore,
+)
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
 )
+from threatexchange.storage.interfaces import BankConfig
 
 PHOTO = str(
     pathlib.Path(__file__).parent.parent.parent / "tests/hashing/resources/sample-b.jpg"
@@ -111,6 +115,25 @@ def test_global_ignore(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) 
     cli.assert_cli_usage_error(("ignore", "--global", "-e", "EX", PHOTO), "--global")
     cli.assert_cli_usage_error(("confirmed", "--global", PHOTO))
     assert _bank_content(cli, "GLOBAL-IGNORE").count("GLOBAL-IGNORE") == 2
+
+
+def test_label_banks_store_what_they_suppress(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    _add_exchange(cli, tmp_path, "EX")
+    cli.cli_call("ignore", "--global", PHOTO)
+    cli.cli_call("ignore", "--bank", "-e", "EX", PHOTO)
+    cli.cli_call("confirmed", "--bank", "-e", "EX", PHOTO)
+
+    banks = FileExchangeAndBankStore([], tmp_path).get_banks()
+    assert banks == {
+        "EX": BankConfig("EX", 1.0),
+        "EX-CONFIRMED": BankConfig("EX-CONFIRMED", 1.0),
+        "EX-IGNORE": BankConfig("EX-IGNORE", 1.0, suppresses={"EX", "EX-CONFIRMED"}),
+        "GLOBAL-IGNORE": BankConfig(
+            "GLOBAL-IGNORE", 1.0, suppresses={BankConfig.ALL_BANKS}
+        ),
+    }
 
 
 def test_signal_rows(

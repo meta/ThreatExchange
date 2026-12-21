@@ -103,6 +103,11 @@ def test_bank_edit(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
     te_cli.cli_call("bank", "edit", "A", "--enable")
     assert store.get_bank("A") == BankConfig("A", 1.0)
 
+    # What an ignore bank suppresses is kept
+    store.bank_update(BankConfig("I", 1.0, suppresses={"A"}), create=True)
+    te_cli.cli_call("bank", "edit", "I", "--disable")
+    assert store.get_bank("I") == BankConfig("I", 0.0, suppresses={"A"})
+
     te_cli.assert_cli_usage_error(("bank", "edit", "B", "--enable"), "No such bank")
     te_cli.assert_cli_usage_error(
         ("bank", "edit", "A", "--enabled-ratio", "2"), "between 0.0 and 1.0"

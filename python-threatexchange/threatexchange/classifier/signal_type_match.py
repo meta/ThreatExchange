@@ -11,11 +11,8 @@ ids (see ISignalTypeIndexStore). A lookup:
 3. Drops content that is disabled (BankContentConfig.enabled).
 4. Drops content whose bank loses the coin flip on matching_enabled_ratio.
    There is one draw per query, shared by every bank, as in HMA's lookup().
-5. Drops matches in banks that the ignore policy says are suppressed by a
-   bank the input hit.
-
-Ignore banks are a convention of the caller (the CLI's are in
-cli/bank_names.py), so the policy is passed in rather than built in here.
+5. Drops matches in ignore banks, and in the banks that they suppress
+   (BankConfig.suppresses).
 """
 
 from dataclasses import dataclass, field
@@ -44,19 +41,12 @@ from threatexchange.signal_type.signal_base import (
     TextHasher,
 )
 from threatexchange.storage.interfaces import (
+    BankConfig,
     IBankStore,
     IContentTypeConfigStore,
     ISignalTypeConfigStore,
     ISignalTypeIndexStore,
 )
-
-# bank name -> the names of the banks whose hits suppress its matches.
-IgnorePolicy = t.Callable[[str], t.Iterable[str]]
-
-
-def no_ignore_banks(bank_name: str) -> t.Iterable[str]:
-    """The default IgnorePolicy: nothing is suppressed."""
-    return ()
 
 
 @dataclass(frozen=True)
@@ -111,13 +101,11 @@ class SignalTypeMatchClassifier(Classifier):
         content_types: IContentTypeConfigStore,
         indices: ISignalTypeIndexStore,
         banks: IBankStore,
-        ignore_policy: IgnorePolicy = no_ignore_banks,
     ) -> None:
         self.signal_types = signal_types
         self.content_types = content_types
         self.indices = indices
         self.banks = banks
-        self.ignore_policy = ignore_policy
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -200,9 +188,7 @@ class SignalTypeMatchClassifier(Classifier):
 
         Ignore banks are filtered like any other bank (disabled content and
         lost coin flips don't suppress anything), and a hit on any signal type
-        suppresses matches from every signal type. Whether an ignore bank's
-        own hits are reported is up to the policy: a bank in its own policy
-        list suppresses itself.
+        suppresses matches from every signal type.
         """
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
         for signal_type in signals:
@@ -240,18 +226,24 @@ class SignalTypeMatchClassifier(Classifier):
         # through on a draw of exactly 0.0.
         coinflip = random.Random(seed).random()
         by_bank: t.Dict[str, t.List[BankMatch]] = {}
+        suppressed: t.Set[str] = set()
         for content in self.banks.bank_content_get(hits):
             if not content.enabled:
                 continue
             if not coinflip < content.bank.matching_enabled_ratio:
                 continue
+            if content.bank.suppresses:
+                suppressed |= content.bank.suppresses
+                continue
             by_bank.setdefault(content.bank.name, []).extend(hits[content.id])
 
+        if BankConfig.ALL_BANKS in suppressed:
+            return ClassificationResult({})
         return ClassificationResult(
             {
                 bank_name: BankMatchInfo(is_match=True, matches=matches)
                 for bank_name, matches in by_bank.items()
-                if not any(b in by_bank for b in self.ignore_policy(bank_name))
+                if bank_name not in suppressed
             }
         )
 

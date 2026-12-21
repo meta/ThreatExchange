@@ -122,7 +122,7 @@ def home():
     """
 
     # Check if SEED_BANK_0 and SEED_BANK_1 exist yet
-    bank_list = curation.banks_index()
+    bank_list = get_storage().get_banks().values()
     contains_seed_bank_0 = any(bank.name == "SEED_BANK_0" for bank in bank_list)
     contains_seed_bank_1 = any(bank.name == "SEED_BANK_1" for bank in bank_list)
 
@@ -150,7 +150,7 @@ def banks():
     Bank management page
     """
     template_vars = {
-        "bankList": curation.banks_index(),
+        "bankList": list(get_storage().get_banks().values()),
         "content": curation.get_all_content_types(),
         "signal": curation.get_all_signal_types(),
     }

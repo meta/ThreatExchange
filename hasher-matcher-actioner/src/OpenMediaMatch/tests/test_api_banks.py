@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+import pytest
 from flask.testing import FlaskClient
 from flask import Flask
 
@@ -9,6 +10,7 @@ from threatexchange.signal_type.pdq.signal import PdqSignal
 
 from OpenMediaMatch.tests.utils import (
     app,
+    assert_bank_json,
     client,
     create_bank,
     add_hash_to_bank,
@@ -45,10 +47,7 @@ def test_banks_create(client: FlaskClient):
         json={"name": "MY_TEST_BANK_01"},
     )
     assert post_response.status_code == 201
-    assert post_response.json == {
-        "matching_enabled_ratio": 1.0,
-        "name": "MY_TEST_BANK_01",
-    }
+    assert_bank_json(post_response.json, "MY_TEST_BANK_01", 1.0)
 
     # Should now be visible on index
     response = client.get("/c/banks")
@@ -100,7 +99,7 @@ def test_banks_update(client: FlaskClient):
     assert get_response.status_code == 200
     json = get_response.get_json()
     assert len(json) == 1
-    assert json[0] == {"name": "MY_TEST_BANK_RENAMED", "matching_enabled_ratio": 0.5}
+    assert_bank_json(json[0], "MY_TEST_BANK_RENAMED", 0.5)
 
 
 def test_banks_delete(client: FlaskClient):
@@ -355,6 +354,37 @@ def test_bank_get_content_returns_stored_metadata(
     assert get_data["metadata"]["content_id"] == metadata["content_id"]
     assert get_data["metadata"]["content_uri"] == metadata["content_uri"]
     assert get_data["metadata"]["json"] == metadata["json"]
+
+    # Updating returns the whole content config, with its bank
+    update_response = client.put(
+        f"/c/bank/{bank_name}/content/{content_id}", json={"note": "A note"}
+    )
+    assert update_response.status_code == 200, str(update_response.get_json())
+    updated = update_response.get_json()
+    assert updated["note"] == "A note"
+    assert updated["user_metadata"] == metadata
+    assert_bank_json(updated["bank"], bank_name, 1.0)
+
+
+def test_bank_show(client: FlaskClient):
+    create_bank(client, "MY_TEST_BANK")
+    response = client.get("/c/bank/MY_TEST_BANK")
+    assert response.status_code == 200
+    assert_bank_json(response.get_json(), "MY_TEST_BANK", 1.0)
+
+
+@pytest.fixture()
+def _enable_ui(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OMM_UI_ENABLED", "true")
+
+
+# _enable_ui is first, so it runs before the app fixture reads config
+def test_bank_ui_pages(_enable_ui: None, client: FlaskClient):
+    create_bank(client, "MY_TEST_BANK")
+    assert client.get("/ui/").status_code == 200
+    response = client.get("/ui/banks")
+    assert response.status_code == 200
+    assert "MY_TEST_BANK" in response.get_data(as_text=True)
 
 
 def test_bank_content_endpoints_scoped_to_bank(client: FlaskClient, image_server: str):
