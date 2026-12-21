@@ -83,14 +83,14 @@ class _LabelCommandBase(command_base.Command):
         self.as_hashes = hashes
 
     @staticmethod
-    def _bank_name(exchange: CollaborationConfigBase) -> str:
-        """The bank of an exchange for this label"""
+    def _bank_for(exchange: CollaborationConfigBase) -> BankConfig:
+        """The bank of an exchange for this label, as it should be created"""
         raise NotImplementedError
 
-    def _fixed_banks(self) -> t.Optional[t.List[str]]:
+    def _fixed_banks(self) -> t.Optional[t.List[BankConfig]]:
         """The banks to add to, if they don't depend on matches"""
         if self.exchange is not None:
-            return [self._bank_name(self.exchange)]
+            return [self._bank_for(self.exchange)]
         return None
 
     def execute(self, settings: CLISettings) -> None:
@@ -114,7 +114,7 @@ class _LabelCommandBase(command_base.Command):
                 if not exchanges:
                     hint = "" if settings.index.list() else ". Do you need to fetch?"
                     raise CommandError(f"No exchange matches {source}{hint}", 2)
-                targets.append([self._bank_name(e) for e in exchanges])
+                targets.append([self._bank_for(e) for e in exchanges])
             if not self.bank:
                 # TODO: Record the label on the matched fetched data, which
                 # first needs fetched data to be stored as bank content.
@@ -124,10 +124,10 @@ class _LabelCommandBase(command_base.Command):
         # matched by the index, once indices are built from bank content.
         for (_, signals), banks in zip(contents, targets):
             for bank in banks:
-                if settings.banks.get_bank(bank) is None:
-                    settings.banks.bank_update(BankConfig(bank, 1.0), create=True)
-                content_id = settings.banks.bank_add_content(bank, signals)
-                print(bank, content_id)
+                if settings.banks.get_bank(bank.name) is None:
+                    settings.banks.bank_update(bank, create=True)
+                content_id = settings.banks.bank_add_content(bank.name, signals)
+                print(bank.name, content_id)
 
     def _read_contents(
         self, settings: CLISettings, inp: ContentInput
@@ -223,8 +223,8 @@ class LabelConfirmedCommand(_LabelCommandBase):
         return "confirmed"
 
     @staticmethod
-    def _bank_name(exchange: CollaborationConfigBase) -> str:
-        return bank_names.confirmed_bank_name(exchange)
+    def _bank_for(exchange: CollaborationConfigBase) -> BankConfig:
+        return bank_names.confirmed_bank(exchange)
 
 
 class LabelIgnoreCommand(_LabelCommandBase):
@@ -243,8 +243,8 @@ class LabelIgnoreCommand(_LabelCommandBase):
         return "ignore"
 
     @staticmethod
-    def _bank_name(exchange: CollaborationConfigBase) -> str:
-        return bank_names.ignore_bank_name(exchange)
+    def _bank_for(exchange: CollaborationConfigBase) -> BankConfig:
+        return bank_names.ignore_bank(exchange)
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
@@ -271,9 +271,9 @@ class LabelIgnoreCommand(_LabelCommandBase):
         if global_ and exchange is not None:
             raise CommandError("--global can't be used with --exchange", 2)
 
-    def _fixed_banks(self) -> t.Optional[t.List[str]]:
+    def _fixed_banks(self) -> t.Optional[t.List[BankConfig]]:
         if self.global_:
-            return [bank_names.ignore_bank_name(None)]
+            return [bank_names.ignore_bank(None)]
         return super()._fixed_banks()
 
 

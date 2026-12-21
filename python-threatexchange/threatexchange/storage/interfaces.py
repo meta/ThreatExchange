@@ -450,11 +450,19 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
 
 @dataclass
 class BankConfig:
+    # In suppresses, stands for every bank, including ones created later
+    ALL_BANKS: t.ClassVar[str] = "*"
+
     # UPPER_WITH_UNDER syntax
     name: str
     # 0.0-1.0 - what percentage of contents should be
     # considered a match? Seeded by target content
     matching_enabled_ratio: float
+    # The names of the banks whose matches are dropped when content also
+    # matches this bank, or ALL_BANKS. They don't need to exist (yet).
+    # Empty for a normal bank. Otherwise, this is an ignore bank: it only
+    # suppresses, and isn't reported as a match itself.
+    suppresses: t.Set[str] = field(default_factory=set)
 
     @property
     def enabled(self) -> bool:

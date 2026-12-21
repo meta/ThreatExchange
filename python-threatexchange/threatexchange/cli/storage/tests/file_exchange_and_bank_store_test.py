@@ -101,6 +101,55 @@ def test_bank_ratio(tmp_path: Path) -> None:
     assert state.get_banks() == {"A": BankConfig("A", 1.0), "C": BankConfig("C", 1.0)}
 
 
+def test_bank_suppresses(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    # The banks to suppress don't need to exist
+    ignore = BankConfig("A-IGNORE", 1.0, suppresses={"A", "A-CONFIRMED"})
+    everything = BankConfig("ALL", 1.0, suppresses={BankConfig.ALL_BANKS})
+    state.bank_update(ignore, create=True)
+    state.bank_update(everything, create=True)
+    state.bank_update(BankConfig("A", 1.0), create=True)
+    content_id = state.bank_add_content("A-IGNORE", {VideoMD5Signal: "a"})
+
+    expected = {
+        "A-IGNORE": ignore,
+        "ALL": everything,
+        "A": BankConfig("A", 1.0, suppresses=set()),
+    }
+    for store in (state, _store_reopen(tmp_path)):
+        assert store.get_banks() == expected
+        (content,) = store.bank_content_get([content_id])
+        assert content.bank == ignore
+
+    state.bank_update(replace(ignore, suppresses=set()))
+    assert state.get_bank("A-IGNORE") == BankConfig("A-IGNORE", 1.0)
+
+    # A new bank with an old name doesn't keep what it suppressed
+    state.bank_delete("ALL")
+    state.bank_update(BankConfig("ALL", 1.0), create=True)
+    assert state.get_bank("ALL") == BankConfig("ALL", 1.0)
+
+
+def test_bank_configs_stored_before_suppresses(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    state.bank_update(BankConfig("A-IGNORE", 1.0), create=True)
+    with dbm.open(str(state.bank_content_db_path), "w") as db:
+        db["_banks"] = json.dumps(
+            {"A-IGNORE": {"matching_enabled_ratio": 0.5, "deleted": False}}
+        )
+    assert state.get_banks() == {"A-IGNORE": BankConfig("A-IGNORE", 0.5)}
+
+
+def test_all_banks_name_is_reserved(tmp_path: Path) -> None:
+    state = _store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    with pytest.raises(ValueError, match="reserved"):
+        state.bank_update(BankConfig("*", 1.0), create=True)
+    with pytest.raises(ValueError, match="reserved"):
+        state.exchange_update(CollaborationConfigBase("*", api, True), create=True)
+    assert state.get_banks() == {}
+
+
 def test_bank_ratio_of_exchange_bank_not_stored_yet(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()

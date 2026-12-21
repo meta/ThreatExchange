@@ -60,10 +60,16 @@ class _StoredBank:
     """One bank's config, stored by name under the _banks key."""
 
     matching_enabled_ratio: float = 1.0
+    suppresses: t.Set[str] = field(default_factory=set)  # a sorted list in JSON
     # Set when deleting the bank starts, and the entry is dropped once all
     # its content is removed. A deleted bank doesn't exist, and its content
     # is ignored; creating a bank with its name finishes the delete first.
     deleted: bool = False
+
+    def as_config(self, name: str) -> iface.BankConfig:
+        return iface.BankConfig(
+            name, self.matching_enabled_ratio, suppresses=self.suppresses
+        )
 
 
 @dataclass
@@ -298,6 +304,7 @@ class FileExchangeAndBankStore(
             return
         if cfg.name in self._stored_bank_names():
             raise ValueError(f"A bank named {cfg.name!r} already exists")
+        self._check_name_not_reserved(cfg.name)
         # Leftovers of an exchange whose config was deleted some other way
         self._status_path(cfg.name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(cfg.name))
@@ -708,8 +715,8 @@ class FileExchangeAndBankStore(
     #
     # All banks and their content live in one dbm, keyed by content id,
     # with the next content id and the bank names under reserved keys.
-    # Each bank name maps to its _StoredBank: its matching_enabled_ratio, and
-    # whether it's being deleted (see _delete_bank).
+    # Each bank name maps to its _StoredBank: its config, and whether it's
+    # being deleted (see _delete_bank).
     #
     # Each exchange has a bank of the same name, whose content is made by
     # fetching: it can be disabled, but not added, removed or deleted
@@ -728,7 +735,9 @@ class FileExchangeAndBankStore(
                 ret[name] = _StoredBank()
             else:
                 # Not dacite: this runs for every content lookup
-                ret[name] = _StoredBank(**val)
+                bank = _StoredBank(**val)
+                bank.suppresses = set(bank.suppresses)
+                ret[name] = bank
         return ret
 
     @classmethod
@@ -738,7 +747,12 @@ class FileExchangeAndBankStore(
 
     @staticmethod
     def _db_write_banks(db: t.Any, banks: t.Dict[str, _StoredBank]) -> None:
-        db[_BANKS_KEY] = json.dumps({n: asdict(b) for n, b in banks.items()})
+        db[_BANKS_KEY] = json.dumps(
+            {
+                n: {**asdict(b), "suppresses": sorted(b.suppresses)}
+                for n, b in banks.items()
+            }
+        )
 
     @classmethod
     def _db_get_content(
@@ -813,6 +827,11 @@ class FileExchangeAndBankStore(
         with self._open_bank_db() as db:
             return list(self._db_live_banks(db))
 
+    @staticmethod
+    def _check_name_not_reserved(name: str) -> None:
+        if name == iface.BankConfig.ALL_BANKS:
+            raise ValueError(f"{name!r} is reserved and can't name a bank")
+
     def _check_not_exchange_bank(self, bank_name: str, action: str) -> None:
         if bank_name in self.exchanges_get():
             raise ValueError(
@@ -825,15 +844,7 @@ class FileExchangeAndBankStore(
             stored = self._db_live_banks(db)
         # Exchange banks are listed even before their first fetch creates them
         names = dict.fromkeys([*self.exchanges_get(), *stored])
-        return {
-            n: iface.BankConfig(
-                name=n,
-                matching_enabled_ratio=(
-                    stored[n].matching_enabled_ratio if n in stored else 1.0
-                ),
-            )
-            for n in names
-        }
+        return {n: stored.get(n, _StoredBank()).as_config(n) for n in names}
 
     def bank_update(
         self,
@@ -842,9 +853,10 @@ class FileExchangeAndBankStore(
         create: bool = False,
         rename_from: t.Optional[str] = None,
     ) -> None:
-        """Create a bank, or update its matching_enabled_ratio."""
+        """Create a bank, or update its config."""
         if rename_from is not None:
             raise NotImplementedError("CLI banks can't be renamed")
+        self._check_name_not_reserved(bank.name)
         ratio = bank.matching_enabled_ratio
         if isinstance(ratio, bool) or not 0.0 <= ratio <= 1.0:
             raise ValueError(
@@ -861,6 +873,7 @@ class FileExchangeAndBankStore(
             # An exchange's bank may not be stored yet (see exchange_update)
             banks = self._db_ensure_bank(db, bank.name)
             banks[bank.name].matching_enabled_ratio = float(ratio)
+            banks[bank.name].suppresses = set(bank.suppresses)
             self._db_write_banks(db, banks)
 
     def bank_delete(self, name: str) -> None:
@@ -893,14 +906,13 @@ class FileExchangeAndBankStore(
                 stored = self._db_get_content(db, content_id)
                 if stored is None:
                     continue
-                ratio = banks[stored.bank].matching_enabled_ratio
                 ret.append(
                     iface.BankContentConfig(
                         id=content_id,
                         disable_until_ts=stored.disable_until_ts,
                         collab_metadata=stored.collab_metadata,
                         original_media_uri=stored.original_media_uri,
-                        bank=iface.BankConfig(stored.bank, ratio),
+                        bank=banks[stored.bank].as_config(stored.bank),
                     )
                 )
         return ret

@@ -49,6 +49,17 @@ def five_years_from_now() -> int:
 bp = APIBlueprint("curation", __name__, url_prefix="/c")
 bp.register_error_handler(HTTPException, flask_utils.api_error_handler)
 
+
+def _as_json(obj: t.Any) -> dict[str, t.Any]:
+    """
+    Convert a dataclass to what jsonify() accepts.
+
+    Workaround for serializing enums and sets. The smarter way would be to
+    override the root level json serializer, but that's a future project
+    """
+    return json.loads(dataclass_json.dataclass_dumps(obj))
+
+
 # Banking
 
 
@@ -77,7 +88,7 @@ class ExchangeApiPathParams(BaseModel):
 )
 def banks_index():
     storage = persistence.get_storage()
-    return list(storage.get_banks().values())
+    return [_as_json(bank) for bank in storage.get_banks().values()]
 
 
 @bp.get(
@@ -94,7 +105,7 @@ def bank_show_by_name(path: BankPathParams):
     bank = storage.get_bank(bank_name)
     if not bank:
         abort(404, f"bank '{bank_name}' not found")
-    return jsonify(bank)
+    return jsonify(_as_json(bank))
 
 
 @bp.post(
@@ -111,7 +122,7 @@ def bank_create(body: BankCreateRequest):
         enabled_ratio = 1.0 if body.enabled else 0.0
     else:
         enabled_ratio = 1.0
-    return jsonify(bank_create_impl(body.name, enabled_ratio)), 201
+    return jsonify(_as_json(bank_create_impl(body.name, enabled_ratio))), 201
 
 
 def bank_create_impl(name: str, enabled_ratio: float = 1.0) -> StoreBankConfig:
@@ -159,7 +170,7 @@ def bank_update(path: BankPathParams, body: BankUpdateRequest):
         abort(400, *e.args)
     except IntegrityError:
         abort(403, "Bank name already exists")
-    return jsonify(bank)
+    return jsonify(_as_json(bank))
 
 
 @bp.delete(
@@ -450,7 +461,7 @@ def bank_update_content(path: BankContentPathParams):
         storage.bank_content_update(content)
     except KeyError as e:
         abort(404, *e.args)
-    return jsonify(content)
+    return jsonify(_as_json(content))
 
 
 @bp.delete(
@@ -721,9 +732,7 @@ def exchange_show_by_name(path: ExchangePathParams):
     }
     """
     collab = _get_collab(path.exchange_name)
-    # Workaround for serializing enums and sets. The smarter way would be to
-    # override the root level json serializer, but that's a future project
-    ret = json.loads(dataclass_json.dataclass_dumps(collab))
+    ret = _as_json(collab)
     ret["credential_status"] = exchange_credentials.credential_status(
         persistence.get_storage(), collab
     )

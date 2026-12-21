@@ -108,7 +108,12 @@ def create_bank(client: FlaskClient, bank_name: str):
         json={"name": bank_name},
     )
     assert post_response.status_code == 201
-    assert post_response.json == {"matching_enabled_ratio": 1.0, "name": bank_name}
+    assert_bank_json(post_response.json, bank_name, 1.0)
+
+
+def assert_bank_json(actual: t.Any, name: str, ratio: float) -> None:
+    """Check a bank in a response, allowing fields only newer pytx versions have"""
+    assert actual.items() >= {"name": name, "matching_enabled_ratio": ratio}.items()
 
 
 def add_hash_to_bank(
