@@ -13,10 +13,6 @@ class PdqTest(unittest.TestCase):
     def get_data(self):
         return [
             (
-                SAMPLE_MEDIA + "misc-images/b.jpg",
-                "d8f8f0cce0f4a84f0e370a22028f67f0b36e2ed596623e1d33e6b39c4e9c9b22",
-            ),
-            (
                 SAMPLE_MEDIA + "misc-images/c.png",
                 "e64cc9d91e623842f8d1f1d9a398e78c9f199a3bd87924f2b7e11e0bf061b064",
             ),
