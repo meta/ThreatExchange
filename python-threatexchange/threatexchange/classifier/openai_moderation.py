@@ -66,14 +66,14 @@ class OpenAIModerationClassifier(Classifier):
         return [TextContent, PhotoContent]
 
     def classify(
-        self, content_type: t.Type[content_base.ContentType], content_val: str
+        self, content: content_base.ContentType
     ) -> ClassificationResult[ModerationClassificationInfo]:
-        if content_type == TextContent:
-            return self.classify_text(content_val)
-        elif content_type == PhotoContent:
-            return self.classify_image(content_val)
+        if isinstance(content, TextContent):
+            return self.classify_text(content.value)
+        elif isinstance(content, PhotoContent):
+            return self.classify_image(str(content.path))
         else:
-            raise ValueError(f"Unsupported content type: {content_type.get_name()}")
+            raise ValueError(f"Unsupported content type: {content.get_name()}")
 
     def classify_text(
         self, text: str

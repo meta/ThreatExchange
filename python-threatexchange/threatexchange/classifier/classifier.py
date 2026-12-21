@@ -163,11 +163,11 @@ class Classifier(abc.ABC):
         return cls()
 
     @abc.abstractmethod
-    def classify(
-        self, content_type: t.Type[content_base.ContentType], content_val: str
-    ) -> ClassificationResult:
+    def classify(self, content: content_base.ContentType) -> ClassificationResult:
         """
         Classify the given content and return results.
+
+        Raises ValueError if this classifier doesn't accept the content's type.
 
         Note:
             This method may make network calls for API-based classifiers.

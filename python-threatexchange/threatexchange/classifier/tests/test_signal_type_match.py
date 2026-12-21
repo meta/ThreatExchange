@@ -16,7 +16,7 @@ from threatexchange.classifier.signal_type_match import (
     SignalTypeMatchClassifier,
     no_ignore_banks,
 )
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.text import TextContent
@@ -337,7 +337,7 @@ def test_result_str_unordered_similarity(store: FakeBankStore) -> None:
     # RawTextDistance doesn't support <
     store.add("A", {RawTextSignal: "hello there, friend"})
     store.add("A", {RawTextSignal: "hello there, friend"})
-    result = matcher(store).classify(TextContent, "hello there, friend")
+    result = matcher(store).classify(TextContent.fromStr("hello there, friend"))
     assert str(result) == "A(raw_text:100%)"
 
 
@@ -473,11 +473,10 @@ def test_name() -> None:
 
 def test_supported_content_types(store: FakeBankStore) -> None:
     assert SignalTypeMatchClassifier.get_content_types() == [ContentType]
-    # Nothing hashes FileContent
+    # Nothing hashes FileContent, and URLContent has no instances
     assert set(matcher(store).get_supported_content_types()) == {
         PhotoContent,
         TextContent,
-        URLContent,
         VideoContent,
     }
     # Needs a signal type for the content type
@@ -486,7 +485,7 @@ def test_supported_content_types(store: FakeBankStore) -> None:
     # Needs the content type to be installed and enabled
     m = matcher(store, content_types=[PhotoContent, TextContent])
     assert m.get_supported_content_types() == [PhotoContent, TextContent]
-    m = matcher(store, disabled_content=[PhotoContent, URLContent])
+    m = matcher(store, disabled_content=[PhotoContent])
     assert m.get_supported_content_types() == [TextContent, VideoContent]
 
 
@@ -502,7 +501,7 @@ def test_classify_photo(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
     pdq = PdqSignal.hash_from_file(photo)
     assert pdq
     a = store.add("A", {PdqSignal: pdq})
-    result = matcher(store).classify(PhotoContent, str(photo))
+    result = matcher(store).classify(PhotoContent.fromPath(photo))
     assert ids(result) == {"A": [a]}
     assert str(result) == "A(pdq:0)"
 
@@ -515,7 +514,7 @@ def test_classify_photo_without_hash(
     Image.new("RGB", (256, 256)).save(photo)
     assert PdqSignal.hash_from_file(photo) == ""
     store.add("A", {PdqSignal: "0" * 64})
-    assert matcher(store).classify(PhotoContent, str(photo)).labels == {}
+    assert matcher(store).classify(PhotoContent.fromPath(photo)).labels == {}
 
 
 def test_classify_video(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
@@ -525,28 +524,38 @@ def test_classify_video(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
     sha256 = VideoSHA256Signal.hash_from_file(video)
     a = store.add("A", {VideoMD5Signal: md5})
     b = store.add("B", {VideoMD5Signal: md5, VideoSHA256Signal: sha256})
-    result = matcher(store).classify(VideoContent, str(video))
+    result = matcher(store).classify(VideoContent.fromPath(video))
     assert ids(result) == {"A": [a], "B": [b, b]}
 
     # Only signal types in the config store are used
     result = matcher(store, signal_types=[VideoSHA256Signal]).classify(
-        VideoContent, str(video)
+        VideoContent.fromPath(video)
     )
     assert ids(result) == {"B": [b]}
 
 
-def test_classify_url(store: FakeBankStore) -> None:
-    url = "https://example.invalid/a"
-    a = store.add("A", {URLSignal: url})
-    b = store.add("B", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
-    assert ids(matcher(store).classify(URLContent, url)) == {"A": [a], "B": [b]}
+def test_classify_text(store: FakeBankStore) -> None:
+    class TextMD5Signal(UrlMD5Signal):
+        """A TextHasher for text: the built-in one is only for URLs"""
+
+        @classmethod
+        def get_content_types(cls) -> t.List[t.Type[ContentType]]:
+            return [TextContent]
+
+    text = "hello there, friend"
+    a = store.add("A", {RawTextSignal: text})
+    b = store.add("B", {TextMD5Signal: TextMD5Signal.hash_from_str(text)})
+    m = matcher(store, signal_types=[RawTextSignal, TextMD5Signal])
+    assert ids(m.classify(TextContent.fromStr(text))) == {"A": [a], "B": [b]}
 
 
 def test_classify_extension_content_type(
     store: FakeBankStore, tmp_path: pathlib.Path
 ) -> None:
-    class AudioContent(ContentType):
-        pass
+    class AudioContent(FileBackedContent):
+        @classmethod
+        def fromPath(cls, path: pathlib.Path) -> t.Self:
+            return cls(path)
 
     class AudioSignal(SimpleSignalType, FileHasher):
         @classmethod
@@ -578,37 +587,57 @@ def test_classify_extension_content_type(
     a = store.add("A", {AudioSignal: "audio beep"})
     m = matcher(store, signal_types=[AudioSignal], content_types=[AudioContent])
     assert m.get_supported_content_types() == [AudioContent]
-    assert ids(m.classify(AudioContent, str(audio))) == {"A": [a]}
+    assert ids(m.classify(AudioContent.fromPath(audio))) == {"A": [a]}
 
 
-def test_classify_skips_hashing_without_index(store: FakeBankStore) -> None:
+def test_classify_skips_hashing_without_index(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    video = tmp_path / "video.mp4"
+    video.touch()
+    content = VideoContent.fromPath(video)
+    video.unlink()
     # With no index there is nothing to hash for, so the file isn't read
-    result = matcher(store).classify(VideoContent, "/does/not/exist.mp4")
-    assert result.labels == {}
+    assert matcher(store).classify(content).labels == {}
 
 
-def test_classify_unsupported_content_type(store: FakeBankStore) -> None:
+def test_classify_unsupported_content_type(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    file = tmp_path / "file"
+    file.touch()
     with pytest.raises(ValueError, match="Unsupported content type"):
-        matcher(store).classify(FileContent, "file")
+        matcher(store).classify(FileContent.fromPath(file))
     with pytest.raises(ValueError, match="Unsupported content type"):
-        matcher(store, disabled_content=[URLContent]).classify(URLContent, "a.com")
+        matcher(store).classify(URLContent())
+    with pytest.raises(ValueError, match="Unsupported content type"):
+        matcher(store, disabled_content=[TextContent]).classify(
+            TextContent.fromStr("text")
+        )
 
 
-def test_classify_is_repeatable(store: FakeBankStore) -> None:
+def test_classify_is_repeatable(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
     store.add_bank("HALF", 0.5)
-    urls = [f"https://example.invalid/{i}" for i in range(20)]
-    for url in urls:
-        store.add("HALF", {URLSignal: url})
+    videos = []
+    for i in range(20):
+        path = tmp_path / f"{i}.mp4"
+        path.write_text(str(i))
+        store.add("HALF", {VideoMD5Signal: VideoMD5Signal.hash_from_file(path)})
+        videos.append(VideoContent.fromPath(path))
     m = matcher(store)
-    runs = [[m.classify(URLContent, u).has_match for u in urls] for _ in range(3)]
+    runs = [[m.classify(v).has_match for v in videos] for _ in range(3)]
     assert runs[0] == runs[1] == runs[2]
     assert set(runs[0]) == {True, False}
 
 
-def test_classify_applies_ignore_policy(store: FakeBankStore) -> None:
-    url = "https://example.invalid/a"
-    store.add("A", {URLSignal: url})
-    store.add("A-IGNORE", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
-    b = store.add("B", {URLSignal: url})
+def test_classify_applies_ignore_policy(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"not really a video")
+    md5 = VideoMD5Signal.hash_from_file(video)
+    store.add("A", {VideoMD5Signal: md5})
+    store.add("A-IGNORE", {VideoSHA256Signal: VideoSHA256Signal.hash_from_file(video)})
+    b = store.add("B", {VideoMD5Signal: md5})
     m = matcher(store, cli_ignore_policy)
-    assert ids(m.classify(URLContent, url)) == {"B": [b]}
+    assert ids(m.classify(VideoContent.fromPath(video))) == {"B": [b]}

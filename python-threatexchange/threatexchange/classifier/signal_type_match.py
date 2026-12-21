@@ -19,7 +19,6 @@ cli/bank_names.py), so the policy is passed in rather than built in here.
 """
 
 from dataclasses import dataclass, field
-import pathlib
 import random
 import typing as t
 
@@ -28,7 +27,11 @@ from threatexchange.classifier.classifier import (
     ClassificationResult,
     Classifier,
 )
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import (
+    ContentType,
+    FileBackedContent,
+    StrBackedContent,
+)
 from threatexchange.signal_type.index import (
     NO_DISTANCE_STR,
     SignalSimilarityInfo,
@@ -122,11 +125,18 @@ class SignalTypeMatchClassifier(Classifier):
         return [ContentType]
 
     def get_supported_content_types(self) -> t.List[t.Type[ContentType]]:
-        """The enabled content types that an enabled signal type can hash."""
+        """
+        The enabled content types that an enabled signal type can hash.
+
+        Types without a backing base (such as URLContent) have no instances to
+        classify, so they're left out.
+        """
         return [
             config.content_type
             for config in self.content_types.get_content_type_configs().values()
-            if config.enabled and self._get_signal_types(config.content_type)
+            if config.enabled
+            and issubclass(config.content_type, (FileBackedContent, StrBackedContent))
+            and self._get_signal_types(config.content_type)
         ]
 
     def _get_signal_types(
@@ -145,19 +155,14 @@ class SignalTypeMatchClassifier(Classifier):
             "construct it directly"
         )
 
-    def classify(
-        self, content_type: t.Type[ContentType], content_val: str
-    ) -> ClassificationResult[BankMatchInfo]:
+    def classify(self, content: ContentType) -> ClassificationResult[BankMatchInfo]:
         """
         Hash the content and match it against the banks.
-
-        How content_val is read depends on the signal type. For TextHasher and
-        MatchesStr (text and URLs), it is the text itself. For any other
-        FileHasher (photos and videos), it is the path of a local file.
 
         The bank coin flip is seeded with the content's signals, so the same
         content gets the same result every time.
         """
+        content_type = type(content)
         if content_type not in self.get_supported_content_types():
             raise ValueError(f"Unsupported content type: {content_type.get_name()}")
 
@@ -168,7 +173,7 @@ class SignalTypeMatchClassifier(Classifier):
             index = self.indices.get_signal_type_index(signal_type)
             if index is None:
                 continue
-            signal = _get_signal(signal_type, content_val)
+            signal = _get_signal(signal_type, content)
             if signal:
                 signals[signal_type] = signal
                 indices[signal_type] = index
@@ -258,16 +263,18 @@ def _is_closer(a: SignalSimilarityInfo, b: SignalSimilarityInfo) -> bool:
         return False  # Not every similarity info can be ordered
 
 
-def _get_signal(signal_type: t.Type[SignalType], content_val: str) -> str:
+def _get_signal(signal_type: t.Type[SignalType], content: ContentType) -> str:
     """
     Return what to query the signal type's index with.
 
     That is empty if the content has no signal of this type, for example a
     photo below the PDQ quality threshold.
     """
-    if issubclass(signal_type, MatchesStr):
-        return content_val  # Matched against the text itself, not a hash of it
-    if issubclass(signal_type, TextHasher):
-        return signal_type.hash_from_str(content_val)
+    if isinstance(content, StrBackedContent):
+        if issubclass(signal_type, MatchesStr):
+            return content.value  # Matched against the text itself, not a hash of it
+        assert issubclass(signal_type, TextHasher)
+        return signal_type.hash_from_str(content.value)
+    assert isinstance(content, FileBackedContent)
     assert issubclass(signal_type, FileHasher)
-    return signal_type.hash_from_file(pathlib.Path(content_val))
+    return signal_type.hash_from_file(content.path)
