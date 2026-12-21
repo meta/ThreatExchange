@@ -33,7 +33,14 @@ class RawLookupResponse(BaseModel):
     )
 
 
-class LookupRequest(BaseModel):
+class LookupOptions(BaseModel):
+    include_matched_signal: bool = Field(
+        False,
+        description="Include the stored signal of the matching type in each match",
+    )
+
+
+class LookupRequest(LookupOptions):
     """Request schema for content lookup."""
 
     url: Optional[str] = Field(None, description="URL to hash and lookup")

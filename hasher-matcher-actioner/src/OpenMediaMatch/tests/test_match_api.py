@@ -3,6 +3,7 @@
 import datetime
 from types import SimpleNamespace
 import typing as t
+from unittest.mock import Mock
 
 import pytest
 from flask import Flask
@@ -234,6 +235,45 @@ def test_lookup_with_bank_filter(client_with_multi_bank_data: FlaskClient):
     assert resp.status_code == 200
     resp_json = t.cast(TMatchByBank, resp.json)
     assert len(resp_json) == 0
+
+
+def test_lookup_matched_signal(
+    client_with_multi_bank_data: FlaskClient, monkeypatch: pytest.MonkeyPatch
+):
+    client = client_with_multi_bank_data
+    client.application.config["ROLE_HASHER"] = False
+    stored = PdqSignal.get_examples()[0]
+    # A near match distinguishes the bank's signal from the submitted signal.
+    near_match = f"{int(stored, 16) ^ 1:064x}"
+    query = {"signal": near_match, "signal_type": "pdq", "banks": "BANK_A,BANK_C"}
+    storage = get_storage()
+    read_signals = Mock(wraps=storage.bank_content_get_signals)
+    monkeypatch.setattr(storage, "bank_content_get_signals", read_signals)
+
+    default = client.get("/m/lookup", query_string=query)
+    assert default.status_code == 200
+    matches = default.get_json()
+    assert set(matches) == {"BANK_A", "BANK_C"}
+    for bank in matches.values():
+        assert len(bank) == 1
+        assert set(bank[0]) == {"bank_content_id", "distance"}
+    read_signals.assert_not_called()
+
+    query["include_matched_signal"] = "true"
+    response = client.get("/m/lookup", query_string=query)
+    assert response.status_code == 200
+    assert response.get_json() == {
+        name: [{**bank[0], "matched_signal": stored}] for name, bank in matches.items()
+    }
+    read_signals.assert_called_once()
+    assert set(read_signals.call_args.args[0]) == {
+        bank[0]["bank_content_id"] for bank in matches.values()
+    }
+
+    read_signals.reset_mock()
+    query["banks"] = "NON_EXISTENT_BANK"
+    assert client.get("/m/lookup", query_string=query).get_json() == {}
+    read_signals.assert_not_called()
 
 
 def test_index_cache_loads_soon_after_startup(monkeypatch):

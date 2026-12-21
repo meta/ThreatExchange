@@ -144,6 +144,38 @@ def test_lookup_success(app: Flask, client: FlaskClient, image_server: str):
         assert resp.status_code == 200
 
 
+def test_lookup_media_with_matched_signal(client: FlaskClient, image_server: str):
+    url = f"{image_server}/image1.jpg"
+    create_bank(client, "TEST_BANK")
+    added = client.post("/c/bank/TEST_BANK/content", query_string={"url": url})
+    assert added.status_code == 200
+    content = added.get_json()
+    other = client.post(
+        "/c/bank/TEST_BANK/content", query_string={"url": f"{image_server}/image2.jpg"}
+    )
+    assert other.status_code == 200
+    storage = get_storage()
+    build_all_indices(storage, storage, storage)
+
+    query = {"include_matched_signal": "true"}
+    by_url = client.get("/m/lookup", query_string={**query, "url": url})
+    photo = (BytesIO(requests.get(url).content), "image.jpg")
+    by_file = client.post("/m/lookup", query_string=query, data={"photo": photo})
+    for response in (by_url, by_file):
+        assert response.status_code == 200
+        assert response.get_json() == {
+            "pdq": {
+                "TEST_BANK": [
+                    {
+                        "bank_content_id": content["id"],
+                        "distance": "0",
+                        "matched_signal": content["signals"]["pdq"],
+                    }
+                ]
+            }
+        }
+
+
 def test_lookup_without_role(app: Flask, client: FlaskClient, image_server: str):
     # role resets to True in the next test
     client.application.config["ROLE_HASHER"] = False
