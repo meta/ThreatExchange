@@ -6,11 +6,12 @@ WORKDIR /app
 # fragment glibc's heap so badly that freed pages are never returned to the
 # OS, causing RSS to grow with every index rebuild. jemalloc's per-size-class
 # arenas and aggressive madvise(MADV_DONTNEED) prevent this.
+# PYTHONMALLOC=malloc makes Python allocate its small objects with jemalloc
+# too, instead of its own allocator, which holds memory after index reloads.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libjemalloc2 \
     && rm -rf /var/lib/apt/lists/*
-ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
-# pymalloc keeps mostly-empty arenas after index reloads; let jemalloc manage small objects too.
+ENV LD_PRELOAD=libjemalloc.so.2
 ENV PYTHONMALLOC=malloc
 
 COPY pyproject.toml ./
