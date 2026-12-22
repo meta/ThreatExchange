@@ -310,6 +310,10 @@ Right now, you'll need to know the exact form for the JSON, which can be challen
 
 ## **Match Debugging (`/ui/match`)**
 
+After uploading an image, select **Find bank matches** under a submitted signal.
+Each matching bank entry shows its content ID, distance, and stored signal.
+You can look up either image independently.
+
 The Match Debugging page allows users to do a side-by-side comparison of two images to test different hashing algorithms and see how perceptual hashing works. As of June 2025, the demo only supports PDQ. This is helpful to tune matching thresholds and validate algorithms, which is essential for understanding false positive/negative rates.
 
 If the images are a match, it will show a distance of 0, as follows:

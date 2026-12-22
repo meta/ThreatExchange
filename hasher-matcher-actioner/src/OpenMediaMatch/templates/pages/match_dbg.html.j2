@@ -31,4 +31,14 @@
     </div>
 </div>
 
+<template id="match-dbg-signal">
+    <li class="mb-3">
+        <strong data-signal-type></strong>
+        <button type="button" data-copy-signal title="Copy submitted signal"
+                class="btn btn-link btn-sm p-0 text-start text-break font-monospace"></button>
+        <button type="button" data-find-matches class="btn btn-outline-secondary btn-sm mt-1">Find bank matches</button>
+        <div data-bank-results class="mt-1" role="status"></div>
+    </li>
+</template>
+
 <script src="{{ url_for('static', filename='js/match_dbg.js') }}"></script>

@@ -13,7 +13,7 @@ OMM.match_dbg = {
         if (!('files' in form) || form.files.length !== 1) {
             return;
         }
-        dest_div.replaceChildren([]);
+        dest_div.replaceChildren();
         const formData = new FormData();
         const file = form.files[0];
         formData.append("photo", file);
@@ -32,8 +32,12 @@ OMM.match_dbg = {
             method: 'POST',
             body: formData
         })
-            .then(response => response.json())
+            .then(response => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.json();
+            })
             .then(data => {
+                if (form.files[0] !== file) return;
                 // Handle the response from the server here
                 OMM.match_dbg.renderHashResult(id, data);
                 OMM.match_dbg.resultsById[id] = data;
@@ -44,25 +48,70 @@ OMM.match_dbg = {
             })
             .catch(error => {
                 console.error('Error:', error);
+                if (form.files[0] === file) dest_div.textContent = 'Could not compute signals for this image.';
             });
         
         
     },
     renderHashResult: (id, result) => {
-        const dest_div = document.getElementById(id + "-signals");
+        const heading = document.createElement('h4');
+        heading.textContent = 'Submitted signals';
+        const list = document.createElement('ul');
+        const template = document.getElementById('match-dbg-signal');
+        for (const [type, value] of Object.entries(result)) {
+            const item = template.content.firstElementChild.cloneNode(true);
+            item.querySelector('[data-signal-type]').textContent = type;
+            const copy = item.querySelector('[data-copy-signal]');
+            copy.textContent = value;
+            copy.onclick = () => navigator.clipboard.writeText(value);
 
-        const signalList = Object.entries(result).map(([signal_type, val]) => {
-            const text = `${signal_type}: ${val}`;
-            return `<li><div class="text-truncate" style="cursor: pointer;" data-toggle="tooltip" title="copy to clipboard ${val}" onclick="navigator.clipboard.writeText('${val}')">
-            ${text}
-          </div></li>`
+            const find = item.querySelector('[data-find-matches]');
+            const output = item.querySelector('[data-bank-results]');
+            find.disabled = !value;
+            find.onclick = () => OMM.match_dbg.findBankMatches(type, value, find, output);
+            list.append(item);
+        }
+        document.getElementById(id + '-signals').replaceChildren(heading, list);
+    },
 
-        }).join('');
-        const signalHTML = `
-              <h4>Signal Types</h4>
-              <ul>${signalList}</ul>
-          `;
-        dest_div.innerHTML = signalHTML;
+    findBankMatches: async (type, value, button, output) => {
+        const query = new URLSearchParams({
+            signal_type: type,
+            signal: value,
+            include_matched_signal: 'true',
+        });
+        button.disabled = true;
+        output.textContent = 'Looking up bank matches…';
+        try {
+            const response = await fetch('/m/lookup?' + query);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const banks = await response.json();
+            const list = document.createElement('ul');
+            list.className = 'list-unstyled';
+            for (const [bank, matches] of Object.entries(banks)) {
+                for (const match of matches) {
+                    const item = document.createElement('li');
+                    item.className = 'mt-2';
+                    const summary = document.createElement('div');
+                    summary.textContent = `${bank} · Content ID ${match.bank_content_id} · Distance ${match.distance}`;
+                    const stored = document.createElement('code');
+                    stored.className = 'text-break';
+                    stored.textContent = match.matched_signal ?? 'Unavailable';
+                    item.append(summary, 'Stored signal: ', stored);
+                    list.append(item);
+                }
+            }
+            if (list.childElementCount) {
+                output.replaceChildren(list);
+            } else {
+                output.textContent = 'No matching bank entries.';
+            }
+        } catch (error) {
+            console.error('Bank lookup failed:', error);
+            output.textContent = 'Bank lookup failed. Try again.';
+        } finally {
+            button.disabled = false;
+        }
     },
     copyHash: (id, hash_text) => {
         const src = document.getElementById(id);
