@@ -15,6 +15,7 @@ from threatexchange.extensions.vpdq.vpdq_util import (
     hash_file_compact,
 )
 from threatexchange.extensions.vpdq.vpdq_brute_matcher import match_VPDQ_hash_brute
+from dataclasses import dataclass
 import pathlib
 import typing as t
 from threatexchange.content_type.content_base import ContentType
@@ -24,28 +25,41 @@ from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.extensions.vpdq.vpdq_index import VPDQSimilarityInfo, VPDQIndex
 
 
+@dataclass(frozen=True, slots=True, eq=True)
 class VPDQSignal(signal_base.SimpleSignalType, signal_base.FileHasher):
     """
     Simple signal type for video using VPDQ.
-    VPDQ signal_str is the json serialization from a list of VPDQ features
-    The json serialization will convert the the list of VPDQ features to list of json objects
-    where frame_number is the key:
-    {(frame_number)
-        0: {
-            "quality": 100,
-            "hash": PDQHash,
-            "timestamp": 0.0
-            },
 
-        1: {
-            "quality": 100,
-            "hash": Hash256,
-            "timestamp": 0.1
-            },
-            ...
-    }
+    VPDQ hashes frames of a video with PDQ. The signal string is a JSON list
+    with one string per hashed frame, as VpdqCompactFeature serializes it:
+    "<pdq hex>,<quality 0-100>,<timestamp in seconds>", for example
+
+        ["f8f8...9b22,100,0.0", "f8f8...9b22,100,1.0", ...]
+
     Read about VPDQ at https://github.com/meta/ThreatExchange/tree/main/vpdq
     """
+
+    features: t.Tuple[VpdqCompactFeature, ...]
+
+    def __post_init__(self) -> None:
+        # An empty signal can't match anything, and compare_hash() would
+        # divide by zero on it
+        if not self.features:
+            raise ValueError("VPDQ signal has no frames")
+        for feature in self.features:
+            feature.assert_valid()
+
+    @classmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Parse a JSON list of frame strings, see VpdqCompactFeature.from_str().
+
+        Hex digits may be uppercase, and the JSON may have any whitespace.
+        """
+        return cls(tuple(json_to_vpdq(signal_str)))
+
+    def __str__(self) -> str:
+        return vpdq_to_json(list(self.features))
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -57,11 +71,8 @@ class VPDQSignal(signal_base.SimpleSignalType, signal_base.FileHasher):
 
     @classmethod
     def validate_signal_str(cls, signal_str: str) -> str:
-        """
-        @see VpdqCompactFeature
-        """
-        json_to_vpdq(signal_str)  # throws value error on failure
-        return signal_str
+        """@see fromStr()"""
+        return str(cls.fromStr(signal_str))
 
     @classmethod
     def hash_from_file(cls, path: pathlib.Path, seconds_per_hash: float = 1) -> str:

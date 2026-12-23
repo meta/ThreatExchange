@@ -2,6 +2,8 @@
 
 import vpdq
 import json
+import math
+import re
 import typing as t
 import pathlib
 from dataclasses import dataclass
@@ -26,7 +28,10 @@ class VPDQMatchResult:
     compared_match_percent: float = 0.0
 
 
-@dataclass
+_PDQ_HEX_RE = re.compile(f"[0-9a-f]{{{PDQ_HEX_STR_LEN}}}")
+
+
+@dataclass(frozen=True)
 class VpdqCompactFeature:
     """A VPDQ Feature with a subset of fields needed for matching"""
 
@@ -36,18 +41,18 @@ class VpdqCompactFeature:
 
     def assert_valid(self) -> "VpdqCompactFeature":
         """Checks the bounds of all the elements, throws ValueError if invalid"""
-        if len(self.pdq_hex) != PDQ_HEX_STR_LEN:
+        # Lowercase only: from_str() lowercases, so equal hashes compare equal
+        if not _PDQ_HEX_RE.fullmatch(self.pdq_hex):
             raise ValueError("malformed pdq hash")
-        int(self.pdq_hex, 16)  # For ValueError
         if not (0 <= self.quality <= 100):
             raise ValueError("invalid VPDQ quality")
-        if self.timestamp < 0:
+        if not (math.isfinite(self.timestamp) and self.timestamp >= 0):
             raise ValueError("invalid timestamp")
         return self
 
     @classmethod
     def from_vpdq_feature(cls, feature: vpdq.VpdqFeature) -> "VpdqCompactFeature":
-        return cls(feature.hex, feature.quality, feature.timestamp)
+        return cls(feature.hex.lower(), feature.quality, feature.timestamp)
 
     @classmethod
     def from_str(cls, serialized: str) -> "VpdqCompactFeature":
@@ -55,12 +60,16 @@ class VpdqCompactFeature:
         parts = serialized.split(",")
         try:
             pdq_hex, qual_str, time_str = parts  # Wrong count = ValueError
-            return cls(pdq_hex, int(qual_str), float(time_str)).assert_valid()
+            return cls(pdq_hex.lower(), int(qual_str), float(time_str)).assert_valid()
         except ValueError:
             raise ValueError(f"invalid {cls.__name__} serialization: {serialized}")
 
     def __str__(self) -> str:
-        return f"{self.pdq_hex},{self.quality},{self.timestamp:.{VPDQ_TIMESTAMP_PRECISION}}"
+        # Round to VPDQ_TIMESTAMP_PRECISION decimal places, then use the
+        # shortest repr. A format spec like `:.3` would keep 3 significant
+        # digits instead, turning 123.456 into 1.23e+02 (read back as 123.0).
+        timestamp = float(round(self.timestamp, VPDQ_TIMESTAMP_PRECISION))
+        return f"{self.pdq_hex},{self.quality},{timestamp!r}"
 
 
 def hash_file_compact(
@@ -79,8 +88,16 @@ def vpdq_to_json(
 
 
 def json_to_vpdq(json_str: str) -> t.List[VpdqCompactFeature]:
-    """Load a str as a json object and convert from json object to VPDQ features"""
-    return [VpdqCompactFeature.from_str(s) for s in json.loads(json_str or "[]")]
+    """
+    Load a JSON list of VpdqCompactFeature strings, the inverse of vpdq_to_json.
+
+    Raises ValueError on anything else, as callers like fetching only catch that.
+    An empty string gives an empty list.
+    """
+    loaded = json.loads(json_str or "[]")
+    if not isinstance(loaded, list) or not all(isinstance(s, str) for s in loaded):
+        raise ValueError("VPDQ signal must be a JSON list of strings")
+    return [VpdqCompactFeature.from_str(s) for s in loaded]
 
 
 def dedupe(features: t.List[VpdqCompactFeature]) -> t.List[VpdqCompactFeature]:
