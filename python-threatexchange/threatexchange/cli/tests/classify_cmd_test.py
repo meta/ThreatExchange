@@ -16,6 +16,7 @@ from threatexchange.classifier.classifier import (
     Classifier,
 )
 from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import main
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.history_store import FileHistoryStore
@@ -121,6 +122,14 @@ def _enable(te_cli: ThreatExchangeCLIE2eHelper, name: str) -> None:
     te_cli.cli_call("config", "classifier", "edit", name, "--enable")
 
 
+@pytest.fixture
+def no_matching(te_cli: ThreatExchangeCLIE2eHelper) -> None:
+    """Turn off the one built-in classifier that is on by default"""
+    name = SignalTypeMatchClassifier.get_name()
+    te_cli.cli_call("config", "classifier", "edit", name, "--disable")
+
+
+@pytest.mark.usefixtures("no_matching")
 def test_enabled_classifier(te_cli: ThreatExchangeCLIE2eHelper) -> None:
     _enable(te_cli, "dummy_text")
     assert te_cli.cli_call("classify", "--", "hello", "world") == (
@@ -138,6 +147,7 @@ def test_enabled_classifier(te_cli: ThreatExchangeCLIE2eHelper) -> None:
     assert te_cli.cli_call("classify", "--", "?") == "--\n  dummy_text  None\n"
 
 
+@pytest.mark.usefixtures("no_matching")
 def test_none_enabled(
     te_cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -368,6 +378,7 @@ def test_bad_config_only_breaks_classify(
     te_cli.cli_call("hash", photo)
 
 
+@pytest.mark.usefixtures("no_matching")
 def test_openai(
     te_cli: ThreatExchangeCLIE2eHelper,
     monkeypatch: pytest.MonkeyPatch,
@@ -403,3 +414,61 @@ def test_openai(
         "input": "hello world",
         "model": "omni-moderation-latest",
     }
+
+
+# Its PDQ matches the sample data
+_SAMPLE_PHOTO = str(
+    Path(__file__).parent.parent.parent / "tests/hashing/resources/sample-b.jpg"
+)
+
+
+def test_signal_type_match_in_demo_mode(
+    te_cli: ThreatExchangeCLIE2eHelper, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no setup, it fetches the sample data, and labels with bank names"""
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == (
+        f"{_SAMPLE_PHOTO}\n  signal_type_match  SAMPLE_SIGNALS(pdq:0)\n"
+    )
+    err = capsys.readouterr().err
+    assert "we'll call `fetch` for you" in err
+    assert "entering demo mode" in err
+
+    # Only once
+    assert te_cli.cli_call("classify", "--", "matches nothing") == (
+        "--\n  signal_type_match  None\n"
+    )
+    assert "fetch" not in capsys.readouterr().err
+
+
+def test_signal_type_match_ignore_bank(te_cli: ThreatExchangeCLIE2eHelper) -> None:
+    """Content labeled to be ignored isn't labeled with the bank it matches"""
+    expected = f"{_SAMPLE_PHOTO}\n  signal_type_match  SAMPLE_SIGNALS(pdq:0)\n"
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == expected
+    te_cli.cli_call("label", "ignore", "--bank", _SAMPLE_PHOTO)
+    # TODO: Remove the rebuild once tx label adds content to the indices
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == expected
+    te_cli.cli_call("dataset", "rebuild-indices")
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == (
+        f"{_SAMPLE_PHOTO}\n  signal_type_match  None\n"
+    )
+
+
+def test_signal_type_match_without_indices(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With a configured collaboration, it says to fetch, and others still run"""
+    hashes = tmp_path / "hashes.txt"
+    hashes.write_text(f"pdq {PdqSignal.get_examples()[0]}\n")
+    te_cli.cli_call(
+        "config", "collab", "edit", "local_file", "-C", "EX", f"--file={hashes}"
+    )
+    _enable(te_cli, "dummy_text")
+    assert te_cli.cli_call("classify", "--", "a") == (
+        "--\n  dummy_text         vowel(1.00)\n  signal_type_match  None\n"
+    )
+    err = capsys.readouterr().err
+    assert "signal_type_match: no indices to match against" in err
+    assert "fetch` for you" not in err
+    assert not list(tmp_path.glob("**/*.index*"))

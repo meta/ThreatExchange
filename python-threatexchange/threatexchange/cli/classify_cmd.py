@@ -12,10 +12,12 @@ import typing as t
 import requests
 
 from threatexchange.classifier.classifier import ClassificationResult, Classifier
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.content_input import ContentInput, resolve_inputs
 from threatexchange.cli.exceptions import CommandError
+from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.helpers import restore_dashdash
 from threatexchange.content_type.content_base import (
     ContentType,
@@ -29,8 +31,10 @@ class ClassifyCommand(command_base.Command):
     Label content with classifiers
 
     Runs every enabled classifier that supports the content, and prints the
-    labels that apply. Some classifiers send the content to an external
-    service. Most are off by default. To see and enable them:
+    labels that apply. signal_type_match is on by default: its labels are
+    the banks the content matches, which include each fetched collaboration.
+    Some classifiers send the content to an external service, and most are off
+    by default. To see and enable them:
     ```
     $ threatexchange config classifier list
     $ threatexchange config classifier edit dummy_text --enable
@@ -137,6 +141,10 @@ class ClassifyCommand(command_base.Command):
 
         if failed and not classifiers:
             raise CommandError("No classifier could be created: see errors above")
+        if any(
+            isinstance(c, SignalTypeMatchClassifier) for c, _ in classifiers.values()
+        ):
+            self._fetch_if_unindexed(settings)
 
         for input_name, inp in inputs:
             assert inp.content_type is not None  # Checked in _resolve_inputs
@@ -224,6 +232,24 @@ class ClassifyCommand(command_base.Command):
                     "type first, as in `threatexchange classify text -- <text>`"
                 )
         return ret
+
+    def _fetch_if_unindexed(self, settings: CLISettings) -> None:
+        """
+        If there are no indices to match against, act like `match` does.
+
+        In demo mode that means fetching the sample data. With a configured
+        collaboration, say to fetch, but still run the other classifiers.
+        """
+        if not settings.indices.is_empty():
+            return
+        if settings.has_configured_exchanges():
+            self.stderr(
+                f"{SignalTypeMatchClassifier.get_name()}: no indices to match "
+                "against. Do you need to fetch?"
+            )
+            return
+        self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
+        FetchCommand().execute(settings)
 
     def _print_none_applicable(
         self, input_name: str, content_type: t.Type[ContentType]

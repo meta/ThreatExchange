@@ -22,6 +22,7 @@ from threatexchange.content_type import content_base
 from threatexchange.signal_type import signal_base
 from threatexchange.interface_validation import FunctionalityMapping
 from threatexchange.classifier.classifier import Classifier
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli.demo_mode import (
     DEMO_COLLAB_NAME,
     is_demo_collab,
@@ -217,7 +218,14 @@ class CLISettings:
 
         Raises whatever the classifier does if it can't be created, for example
         because its credentials are missing.
+
+        SignalTypeMatchClassifier has no default settings, because it matches
+        against stores, so it gets the CLI's.
         """
+        if classifier_type is SignalTypeMatchClassifier:
+            return SignalTypeMatchClassifier(
+                self.signal_types, self.content_types, self.indices, self.banks
+            )
         return classifier_type.get_with_default_settings()
 
     # Demo mode: see demo_mode.py

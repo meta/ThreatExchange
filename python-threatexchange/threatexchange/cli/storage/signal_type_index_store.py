@@ -53,6 +53,10 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
             self._cache[signal_type] = stored
         return self._cache[signal_type]
 
+    def is_empty(self) -> bool:
+        """Whether no signal type has a stored index."""
+        return not any(self.dir.glob(f"*{self.FILE_EXTENSION}"))
+
     def get_signal_type_index(
         self, signal_type: type[SignalType]
     ) -> t.Optional[SignalTypeIndex[int]]:
