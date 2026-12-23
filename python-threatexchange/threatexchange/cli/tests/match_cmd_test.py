@@ -276,6 +276,14 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             ("video_md5", "not an md5"), "is not a valid hash for video_md5"
         )
 
+    def test_argument_too_long_for_a_file_name(self):
+        # Before Python 3.14, checking for a file with this name raised OSError
+        long_value = "a" * 300
+        self.assert_cli_usage_error(
+            ("video_md5", long_value), "is not a valid hash for video_md5"
+        )
+        self.assert_cli_usage_error((long_value,), "No such file")
+
     def test_type_name_wins_over_file_of_same_name(self):
         old_cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp_dir:
