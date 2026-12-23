@@ -82,6 +82,8 @@ def test_detect_content_type(
     hash_cli.assert_cli_usage_error(
         (str(tmp_path / "missing.jpg"),), msg_regex="no such file"
     )
+    # Before Python 3.14, checking for a file with this name raised OSError
+    hash_cli.assert_cli_usage_error(("text", "a" * 300), msg_regex="no such file")
 
 
 class _FakeResponse:

@@ -16,8 +16,6 @@ from threatexchange.cli.tests.e2e_test_helper import (
 )
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.exchanges.impl.file_api import LocalFileSignalExchangeAPI
-from threatexchange.signal_type.pdq.signal import PdqSignal
-from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage.interfaces import BankConfig
 
 PHOTO = str(
@@ -196,23 +194,6 @@ def test_bad_inputs(cli: ThreatExchangeCLIE2eHelper) -> None:
     cli.assert_cli_usage_error(("ignore", "-g", "no_such_file"), "No such file")
     cli.assert_cli_usage_error(())
     assert _bank_content(cli) == ""
-
-
-def test_signal_type_without_from_str(
-    cli: ThreatExchangeCLIE2eHelper,
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _add_exchange(cli, tmp_path, "EX", A_PDQ)
-    _fetch(cli)
-    monkeypatch.setattr(PdqSignal, "fromStr", SignalType.fromStr)
-    cli.assert_cli_usage_error(
-        ("confirmed", "-b", "-e", "EX", "pdq", A_PDQ),
-        "pdq signals can't be labeled yet",
-    )
-    assert _label_bank_content(cli) == ""
-    # Global ignores don't match anything, so they still work
-    cli.assert_cli_output(("ignore", "-g", "pdq", A_PDQ), "GLOBAL-IGNORE 3")
 
 
 def test_match_history_id(

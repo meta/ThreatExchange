@@ -8,6 +8,7 @@ Could have been called "common.py"
 
 import argparse
 import logging
+import os
 import pathlib
 import re
 import requests
@@ -75,10 +76,20 @@ def read_flex_input(arg: str, rest: t.Sequence[str]) -> tuple[pathlib.Path, str]
             logging.debug("Writing %s to %s", arg, tmp.name)
             tmp.write(resp.content)
         return pathlib.Path(tmp.name), "url"
-    path = pathlib.Path(arg)
-    if path.is_file():
-        return path, "file"
+    if is_file(arg):
+        return pathlib.Path(arg), "file"
     return None
+
+
+def is_file(arg: t.Union[str, pathlib.Path]) -> bool:
+    """
+    Whether a CLI argument names a file. False if the OS rejects the name.
+
+    Before Python 3.14, Path.is_file() raises OSError for a name longer than
+    255 bytes (ENAMETOOLONG), and arguments that aren't files, like VPDQ
+    signals or text, are often that long. os.path.isfile() returns False.
+    """
+    return os.path.isfile(arg)
 
 
 class FlexInputAction(argparse.Action):

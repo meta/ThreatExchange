@@ -20,6 +20,7 @@ import requests
 from threatexchange import common
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
+from threatexchange.cli.helpers import is_file
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.file import FileContent
@@ -348,7 +349,7 @@ def _resolve(
             path = _download(token, tmpdir)
         else:
             path = Path(token)
-            if not path.is_file():
+            if not is_file(path):
                 raise CommandError.user(f"no such file {token}")
         if content_type is not None:
             yield content_type, path
