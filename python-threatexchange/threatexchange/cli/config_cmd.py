@@ -21,6 +21,7 @@ from threatexchange.classifier.classifier import Classifier
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.exceptions import CommandError
+from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeCollabConfig,
     FBThreatExchangeCredentials,
@@ -770,7 +771,7 @@ class ConfigClassifierListCommand(command_base.Command):
                 (
                     name,
                     f"{config.enabled_ratio} ({origin})",
-                    ",".join(ct.get_name() for ct in content_types),
+                    _content_types_str(content_types),
                     sources.get(config.classifier_type, "built-in"),
                 )
             )
@@ -778,6 +779,13 @@ class ConfigClassifierListCommand(command_base.Command):
         for row in rows:
             cells = [cell.ljust(width) for cell, width in zip(row, widths)]
             print("  ".join([*cells, row[-1]]))
+
+
+def _content_types_str(content_types: t.Sequence[t.Type[ContentType]]) -> str:
+    """The names of the content types, or "any" for ContentType itself."""
+    if ContentType in content_types:
+        return "any"
+    return ",".join(ct.get_name() for ct in content_types)
 
 
 class ConfigClassifierEditCommand(command_base.Command):

@@ -136,6 +136,11 @@ class SignalTypeMatchClassifier(Classifier):
         return [s for s in enabled.values() if issubclass(s, (FileHasher, MatchesStr))]
 
     @classmethod
+    def get_default_enabled_ratio(cls) -> float:
+        """On: it only reads local stores, so it's cheap and safe to run."""
+        return 1.0
+
+    @classmethod
     def get_with_default_settings(cls) -> t.Self:
         """Not supported: there are no default stores to match against."""
         raise NotImplementedError(

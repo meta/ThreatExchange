@@ -44,6 +44,7 @@ with warnings.catch_warnings():
 from threatexchange.classifier.classifier import Classifier
 from threatexchange.classifier.hma import HMAClassifier
 from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.cli.exceptions import CommandError
 from threatexchange import interface_validation
@@ -115,6 +116,7 @@ _DEFAULT_CLASSIFIERS: t.Sequence[t.Type[Classifier]] = [
     DummyTextClassifier,
     HMAClassifier,
     OpenAIModerationClassifier,
+    SignalTypeMatchClassifier,
 ]
 
 
