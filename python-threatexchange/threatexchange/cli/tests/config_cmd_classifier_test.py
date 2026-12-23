@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from threatexchange.classifier.hma import HMAClassifier
 from threatexchange.classifier.openai_moderation import OpenAIModerationClassifier
 from threatexchange.classifier.text_dummy import DummyTextClassifier
 from threatexchange.cli.cli_config import CliState
@@ -141,7 +142,7 @@ def test_invalid_saved_ratio_is_not_overwritten(
     assert (tmp_path / "config.json").read_bytes() == registered_classifier
 
 
-_BUILT_IN = {DummyTextClassifier, OpenAIModerationClassifier}
+_BUILT_IN = {DummyTextClassifier, HMAClassifier, OpenAIModerationClassifier}
 
 
 def test_built_in_classifiers_registered_and_off(tmp_path: Path) -> None:
@@ -167,6 +168,7 @@ def test_list_shows_defaults_overrides_and_sources(
     openai = OpenAIModerationClassifier.get_name()
     expected = {
         dummy: ["0.0", "(default)", "text", "built-in"],
+        "hma": ["0.0", "(default)", "photo,video", "built-in"],
         openai: ["0.0", "(default)", "text,photo", "built-in"],
         _NAME: ["0.0", "(default)", "text", _EXTENSION],
     }
