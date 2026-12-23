@@ -40,6 +40,8 @@ class TestVPDQSignal(SignalTypeAutoTest):
             a0,
             _sig(f"{PDQ_A},100,0.0", f"{PDQ_B},90,1.5"),
             (_sig(f"{PDQ_A.upper()},100,0.0"), a0),
+            # Whatever bytes.fromhex() accepts, as for PdqSignal
+            (_sig(f"{' '.join(['aa'] * 32)},100,0.0"), a0),
             (json.dumps([f"{PDQ_A},100,0.0"], indent=2), a0),
             (_sig(f"{PDQ_A},100,0"), a0),
             # Timestamps keep 3 decimal places, not 3 significant digits
@@ -63,6 +65,8 @@ class TestVPDQSignal(SignalTypeAutoTest):
             (_sig(f"{PDQ_A},100,nan"), ValueError),
             (_sig(f"{PDQ_A},100,inf"), ValueError),
             (_sig(f"{PDQ_A[1:]},100,0.0"), ValueError),
+            (_sig(f"{PDQ_A[2:]},100,0.0"), ValueError),
+            (_sig(f"{PDQ_A}aa,100,0.0"), ValueError),
             (_sig(f"{'g' * 64},100,0.0"), ValueError),
             # int(x, 16) would accept these
             (_sig(f"0x{PDQ_A[2:]},100,0.0"), ValueError),
@@ -89,7 +93,7 @@ def test_instance_fields() -> None:
     with pytest.raises(ValueError):
         VPDQSignal(())
     with pytest.raises(ValueError):
-        VPDQSignal((VpdqCompactFeature(PDQ_A.upper(), 100, 0.0),))
+        VPDQSignal((VpdqCompactFeature(PDQ_A[2:], 100, 0.0),))
 
 
 def test_label(te_cli: ThreatExchangeCLIE2eHelper) -> None:

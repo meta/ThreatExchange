@@ -3,7 +3,6 @@
 import vpdq
 import json
 import math
-import re
 import typing as t
 import pathlib
 from dataclasses import dataclass
@@ -28,9 +27,6 @@ class VPDQMatchResult:
     compared_match_percent: float = 0.0
 
 
-_PDQ_HEX_RE = re.compile(f"[0-9a-f]{{{PDQ_HEX_STR_LEN}}}")
-
-
 @dataclass(frozen=True)
 class VpdqCompactFeature:
     """A VPDQ Feature with a subset of fields needed for matching"""
@@ -41,8 +37,8 @@ class VpdqCompactFeature:
 
     def assert_valid(self) -> "VpdqCompactFeature":
         """Checks the bounds of all the elements, throws ValueError if invalid"""
-        # Lowercase only: from_str() lowercases, so equal hashes compare equal
-        if not _PDQ_HEX_RE.fullmatch(self.pdq_hex):
+        # Anything bytes.fromhex() accepts, as for PdqSignal
+        if len(bytes.fromhex(self.pdq_hex)) != PDQ_HEX_STR_LEN // 2:
             raise ValueError("malformed pdq hash")
         if not (0 <= self.quality <= 100):
             raise ValueError("invalid VPDQ quality")
@@ -52,15 +48,21 @@ class VpdqCompactFeature:
 
     @classmethod
     def from_vpdq_feature(cls, feature: vpdq.VpdqFeature) -> "VpdqCompactFeature":
-        return cls(feature.hex.lower(), feature.quality, feature.timestamp)
+        return cls(feature.hex, feature.quality, feature.timestamp)
 
     @classmethod
     def from_str(cls, serialized: str) -> "VpdqCompactFeature":
-        """Convert from a string back to the class - the inverse of __str__"""
+        """
+        Convert from a string back to the class - the inverse of __str__
+
+        The hash is parsed as PdqSignal.fromStr() does, and written back as
+        lowercase hex, so equal hashes compare equal.
+        """
         parts = serialized.split(",")
         try:
             pdq_hex, qual_str, time_str = parts  # Wrong count = ValueError
-            return cls(pdq_hex.lower(), int(qual_str), float(time_str)).assert_valid()
+            pdq_hex = bytes.fromhex(pdq_hex).hex()
+            return cls(pdq_hex, int(qual_str), float(time_str)).assert_valid()
         except ValueError:
             raise ValueError(f"invalid {cls.__name__} serialization: {serialized}")
 
