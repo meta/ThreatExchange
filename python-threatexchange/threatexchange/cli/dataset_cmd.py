@@ -106,7 +106,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
 
     def _ensure_data(self, settings: CLISettings) -> None:
         """Retain demo auto-fetch for non-clear operations only."""
-        if settings.fetched_state.empty():
+        if settings.legacy_fetched_state.empty():
             if settings.has_configured_exchanges():
                 raise CommandError("No stored state available. Do you need to fetch?")
             from threatexchange.cli.fetch_cmd import FetchCommand

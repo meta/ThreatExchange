@@ -1,7 +1,12 @@
-#!/usr/bin/env python
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""File-backed index storage for the CLI."""
+"""
+File-backed storage for the legacy CLI indices, which `tx match` reads.
+
+Deprecated: their payloads are fetched records, not bank content ids as in
+FileSignalTypeIndexStore. Kept until the next major version, so that state
+from earlier releases still matches.
+"""
 
 import pathlib
 import typing as t

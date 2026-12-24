@@ -3,10 +3,12 @@
 """Implementation of the dataset subcommands with common functionality."""
 
 import logging
-import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.storage.deprecated.legacy_index_build import (
+    rebuild_legacy_index,
+)
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -68,7 +70,9 @@ class DatasetSubcommandsImpl:
         for s_type in signal_types:
             by_signal: t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]] = {}
             for collabs_for_store in collab_by_api.values():
-                store = settings.fetched_state.get_for_collab(collabs_for_store[0])
+                store = settings.legacy_fetched_state.get_for_collab(
+                    collabs_for_store[0]
+                )
                 by_collab = store.get_for_signal_type(collabs_for_store, s_type)
                 for collab, signals in by_collab.items():
                     for signal, record in signals.items():
@@ -90,26 +94,14 @@ class DatasetSubcommandsImpl:
         only_signals = None
         if self.only_signals or self.only_content:
             only_signals = self.get_signal_types(settings)
-        settings.index.clear(only_signals)
+        settings.legacy_index.clear(only_signals)
         settings.indices.clear(only_signals)
 
     def rebuild(self, settings: CLISettings) -> None:
         """Rebuild selected types from fetched data; remove empty selections."""
         for s_type in self.get_signal_types(settings):
             signals = self.get_signals(settings, [s_type]).get(s_type, {})
-            if not signals:
-                logging.info("No signals for %s", s_type.__name__)
-                settings.index.clear([s_type])
-                continue
-            print(
-                "Building index for",
-                s_type.get_name(),
-                f"with {len(signals)} signals...",
-                file=sys.stderr,
-            )
-            index = s_type.get_index_cls().build(signals.items())
-            settings.index.store(s_type, index)
-            print(f"Index for {s_type.get_name()} ready", file=sys.stderr)
+            rebuild_legacy_index(settings.legacy_index, s_type, signals)
         self._rebuild_bank_indices(settings)
 
     def _rebuild_bank_indices(self, settings: CLISettings) -> None:
