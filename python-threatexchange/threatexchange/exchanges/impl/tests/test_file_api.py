@@ -10,11 +10,13 @@ from threatexchange.exchanges.fetch_state import (
     SignalOpinion,
     SignalOpinionCategory,
 )
+from threatexchange.exchanges.helpers import SimpleFetchedSignalMetadata
 from threatexchange.exchanges.impl.file_api import (
     FileCollaborationConfig,
     LocalFileSignalExchangeAPI,
 )
 from threatexchange.exchanges.write_api_mixins import (
+    ExchangeRecordRef,
     ExchangeWithMatchedOnPlatform,
     ExchangeWithReviewFeedback,
     ExchangeWithUpload,
@@ -28,6 +30,13 @@ NEGATIVE: t.Final = SignalOpinionCategory.NEGATIVE_CLASS
 
 def _confirmed() -> SignalOpinion:
     return SignalOpinion(True, SignalOpinionCategory.POSITIVE_CLASS, set())
+
+
+def _ref(
+    key: t.Tuple[str, str],
+) -> ExchangeRecordRef[t.Tuple[str, str], SimpleFetchedSignalMetadata]:
+    """A matched record. Local files only use its key."""
+    return ExchangeRecordRef(key, SimpleFetchedSignalMetadata([]), [RawTextSignal])
 
 
 def _exchange(
@@ -63,24 +72,24 @@ def test_upload_goes_to_uploads_file(
     initial = b"existing signal" if configured_type else b"raw_text existing signal"
     path.write_bytes(initial)
     exchange = _exchange(path, configured_type)
-    upload: ExchangeWithUpload[FileCollaborationConfig] = exchange
+    upload: ExchangeWithUpload = exchange
 
-    upload.submit_opinion(exchange.collab, RawTextSignal, "new signal", _confirmed())
-    exchange.report_opinion(RawTextSignal, "legacy signal", _confirmed())
+    upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
+    upload.submit_opinion(RawTextSignal, "other signal", _confirmed())
     # Exact repeats aren't written again
-    exchange.report_opinion(RawTextSignal, "new signal", _confirmed())
+    upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
     # An upload of a signal in the original file is still ours
-    exchange.report_opinion(RawTextSignal, "existing signal", _confirmed())
+    upload.submit_opinion(RawTextSignal, "existing signal", _confirmed())
 
     assert path.read_bytes() == initial
     # Always with the type, even if the collab has one
     assert (tmp_path / "signals.txt.uploads").read_text() == (
-        "raw_text new signal\nraw_text legacy signal\nraw_text existing signal\n"
+        "raw_text new signal\nraw_text other signal\nraw_text existing signal\n"
     )
     assert _fetch(exchange) == {
         (KIND, "existing signal"): [_seed(), (True, POSITIVE)],
         (KIND, "new signal"): [(True, POSITIVE)],
-        (KIND, "legacy signal"): [(True, POSITIVE)],
+        (KIND, "other signal"): [(True, POSITIVE)],
     }
 
 
@@ -92,7 +101,7 @@ def test_append_after_any_line_ending(tmp_path: Path, ending: bytes) -> None:
     initial = b"raw_text existing" + ending
     uploads.write_bytes(initial)
 
-    _exchange(path).report_opinion(RawTextSignal, "new", _confirmed())
+    _exchange(path).submit_opinion(RawTextSignal, "new", _confirmed())
 
     separator = b"\n" if ending == b"" else b""
     assert uploads.read_bytes() == initial + separator + b"raw_text new\n"
@@ -102,23 +111,22 @@ def test_feedback(tmp_path: Path) -> None:
     path = tmp_path / "signals.txt"
     path.write_text("raw_text a\nraw_text b\nraw_text c\nraw_text has space\n")
     exchange = _exchange(path)
-    collab = exchange.collab
-    matched: ExchangeWithMatchedOnPlatform[FileCollaborationConfig, t.Any] = exchange
-    reviewed: ExchangeWithReviewFeedback[FileCollaborationConfig, t.Any] = exchange
-    exchange.report_opinion(RawTextSignal, "uploaded", _confirmed())
+    matched: ExchangeWithMatchedOnPlatform[t.Any, t.Any] = exchange
+    reviewed: ExchangeWithReviewFeedback[t.Any, t.Any] = exchange
+    exchange.submit_opinion(RawTextSignal, "uploaded", _confirmed())
 
     # A match, then a review that replaces it
-    matched.submit_matched(collab, (KIND, "a"))
-    matched.submit_matched(collab, (KIND, "a"))  # not written again
-    reviewed.submit_review_feedback(collab, (KIND, "a"), NEGATIVE)
+    matched.submit_matched(_ref((KIND, "a")))
+    matched.submit_matched(_ref((KIND, "a")))  # not written again
+    reviewed.submit_review_feedback(_ref((KIND, "a")), NEGATIVE)
     # A review isn't replaced by a match, but is by another review
-    reviewed.submit_review_feedback(collab, (KIND, "b"), NEGATIVE)
-    matched.submit_matched(collab, (KIND, "b"))  # not written
-    reviewed.submit_review_feedback(collab, (KIND, "b"), POSITIVE)
+    reviewed.submit_review_feedback(_ref((KIND, "b")), NEGATIVE)
+    matched.submit_matched(_ref((KIND, "b")))  # not written
+    reviewed.submit_review_feedback(_ref((KIND, "b")), POSITIVE)
     # Only a match
-    matched.submit_matched(collab, (KIND, "has space"))
+    matched.submit_matched(_ref((KIND, "has space")))
     # Uploads beat reviews
-    reviewed.submit_review_feedback(collab, (KIND, "uploaded"), NEGATIVE)
+    reviewed.submit_review_feedback(_ref((KIND, "uploaded")), NEGATIVE)
 
     assert (tmp_path / "signals.txt.feedback").read_text() == (
         "raw_text a ON_PLATFORM\n"
@@ -151,9 +159,9 @@ def test_feedback_needs_a_known_signal(tmp_path: Path) -> None:
     exchange = _exchange(path)
 
     with pytest.raises(ValueError, match="No such signal"):
-        exchange.submit_matched(exchange.collab, (KIND, "b"))
+        exchange.submit_matched(_ref((KIND, "b")))
     with pytest.raises(ValueError, match="No such signal"):
-        exchange.submit_review_feedback(exchange.collab, ("pdq", "a"), POSITIVE)
+        exchange.submit_review_feedback(_ref(("pdq", "a")), POSITIVE)
     # Feedback in the file for an unknown signal is ignored
     (tmp_path / "signals.txt.feedback").write_text("raw_text b POSITIVE_CLASS\n")
     assert _fetch(exchange) == {(KIND, "a"): [_seed()]}
@@ -183,11 +191,11 @@ def test_malformed_files_block_writes(
     with pytest.raises(ValueError, match=":"):
         LocalFileSignalExchangeAPI.check_files(exchange.collab)
     with pytest.raises(ValueError):
-        exchange.report_opinion(RawTextSignal, "b", _confirmed())
+        exchange.submit_opinion(RawTextSignal, "b", _confirmed())
     with pytest.raises(ValueError):
-        exchange.submit_matched(exchange.collab, (KIND, "a"))
+        exchange.submit_matched(_ref((KIND, "a")))
     with pytest.raises(ValueError):
-        exchange.submit_review_feedback(exchange.collab, (KIND, "a"), POSITIVE)
+        exchange.submit_review_feedback(_ref((KIND, "a")), POSITIVE)
 
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == files
 
@@ -215,7 +223,7 @@ def test_unsupported_opinion_leaves_file_unchanged(
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
     with pytest.raises(NotImplementedError, match="untagged positive opinions"):
-        exchange.report_opinion(RawTextSignal, "new signal", opinion)
+        exchange.submit_opinion(RawTextSignal, "new signal", opinion)
 
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == initial
@@ -243,7 +251,7 @@ def test_unrepresentable_row_leaves_file_unchanged(
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
     with pytest.raises(ValueError):
-        exchange.submit_opinion(collab, RawTextSignal, signal, _confirmed())
+        exchange.submit_opinion(RawTextSignal, signal, _confirmed())
 
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == b""
@@ -259,22 +267,7 @@ def test_append_rejects_lossy_encoding(
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
     with pytest.raises(ValueError, match="encoding does not preserve"):
-        exchange.submit_opinion(collab, RawTextSignal, "1〜3", _confirmed())
+        exchange.submit_opinion(RawTextSignal, "1〜3", _confirmed())
 
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == b""
-
-
-def test_upload_rejects_a_different_collaboration(tmp_path: Path) -> None:
-    configured_path = tmp_path / "configured.txt"
-    other_path = tmp_path / "other.txt"
-    configured_path.touch()
-    other_path.touch()
-    collab = FileCollaborationConfig(name="test", filename=str(configured_path))
-    other = FileCollaborationConfig(name="other", filename=str(other_path))
-    exchange = LocalFileSignalExchangeAPI.for_collab(collab)
-
-    with pytest.raises(ValueError, match="configured collaboration"):
-        exchange.submit_opinion(other, RawTextSignal, "new signal", _confirmed())
-
-    assert sorted(tmp_path.iterdir()) == [configured_path, other_path]

@@ -30,9 +30,11 @@ from threatexchange.exchanges.signal_exchange_api import (
 from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
 from threatexchange.exchanges.helpers import SimpleFetchedSignalMetadata
 from threatexchange.exchanges.write_api_mixins import (
+    ExchangeRecordRef,
     ExchangeWithMatchedOnPlatform,
     ExchangeWithReviewFeedback,
     ExchangeWithUpload,
+    TReviewResult,
 )
 from threatexchange.signal_type.signal_base import SignalType
 
@@ -85,9 +87,9 @@ class LocalFileSignalExchangeAPI(
         state.FetchCheckpointBase,
         SimpleFetchedSignalMetadata,
     ],
-    ExchangeWithUpload[FileCollaborationConfig],
-    ExchangeWithMatchedOnPlatform[FileCollaborationConfig, _Key],
-    ExchangeWithReviewFeedback[FileCollaborationConfig, _Key],
+    ExchangeWithUpload,
+    ExchangeWithMatchedOnPlatform[_Key, SimpleFetchedSignalMetadata],
+    ExchangeWithReviewFeedback[_Key, SimpleFetchedSignalMetadata],
 ):
     """
     Read simple signal files, and record uploads and feedback next to them.
@@ -166,23 +168,13 @@ class LocalFileSignalExchangeAPI(
 
         yield _TypedDelta(updates, state.FetchCheckpointBase())
 
-    def report_opinion(
-        self,
-        s_type: t.Type[SignalType],
-        signal: str,
-        opinion: state.SignalOpinion,
-    ) -> None:
-        self.submit_opinion(self.collab, s_type, signal, opinion)
-
     def submit_opinion(
         self,
-        collab: FileCollaborationConfig,
         s_type: t.Type[SignalType],
         signal: str,
         opinion: state.SignalOpinion,
     ) -> None:
         """Upload a signal: add it to the uploads file, if it isn't there yet"""
-        self._check_collab(collab)
         if (
             opinion.category != state.SignalOpinionCategory.POSITIVE_CLASS
             or opinion.tags
@@ -196,42 +188,34 @@ class LocalFileSignalExchangeAPI(
         _check_signal(signal)
         s_type.validate_signal_str(signal)
         key = (signal_type, signal)
-        _, uploads, _ = self.check_files(collab)
+        _, uploads, _ = self.check_files(self.collab)
         if key not in uploads:
-            _append_row(self.uploads_path(collab), f"{signal_type} {signal}")
+            _append_row(self.uploads_path(self.collab), f"{signal_type} {signal}")
 
     def submit_matched(
-        self, collab: FileCollaborationConfig, matched_record_key: _Key
+        self, record: ExchangeRecordRef[_Key, SimpleFetchedSignalMetadata]
     ) -> None:
         """Record a match, unless the signal already has feedback"""
-        self._submit_feedback(
-            collab, matched_record_key, state.SignalOpinionCategory.ON_PLATFORM
-        )
+        self._submit_feedback(record.key, state.SignalOpinionCategory.ON_PLATFORM)
 
     def submit_review_feedback(
         self,
-        collab: FileCollaborationConfig,
-        matched_record_key: _Key,
-        review_result: t.Literal[
-            state.SignalOpinionCategory.POSITIVE_CLASS,
-            state.SignalOpinionCategory.NEGATIVE_CLASS,
-        ],
+        record: ExchangeRecordRef[_Key, SimpleFetchedSignalMetadata],
+        review_result: TReviewResult,
     ) -> None:
         """Record a review. It doesn't change our opinion of our uploads."""
-        self._submit_feedback(collab, matched_record_key, review_result)
+        self._submit_feedback(record.key, review_result)
 
     def _submit_feedback(
         self,
-        collab: FileCollaborationConfig,
         key: _Key,
         category: state.SignalOpinionCategory,
     ) -> None:
-        self._check_collab(collab)
         if category.name not in _FEEDBACK_CATEGORIES:
             raise ValueError(f"Local files can't record {category.name} feedback")
         signal_type, signal = key
         _check_signal(signal)
-        original, uploads, feedback = self.check_files(collab)
+        original, uploads, feedback = self.check_files(self.collab)
         if key not in original and key not in uploads:
             raise ValueError("No such signal in this collaboration's files")
         current = _our_opinions((), feedback).get(key)
@@ -240,12 +224,8 @@ class LocalFileSignalExchangeAPI(
         ):
             return  # Already recorded, or a match after a review
         _append_row(
-            self.feedback_path(collab), f"{signal_type} {signal} {category.name}"
+            self.feedback_path(self.collab), f"{signal_type} {signal} {category.name}"
         )
-
-    def _check_collab(self, collab: FileCollaborationConfig) -> None:
-        if collab != self.collab:
-            raise ValueError("Writes must target the configured collaboration")
 
     @staticmethod
     def _read_original(collab: FileCollaborationConfig, strict: bool) -> _Keys:
