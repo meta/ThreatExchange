@@ -11,6 +11,7 @@ from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifie
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
+from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
@@ -440,3 +441,39 @@ def test_fetch_builds_and_clear_removes_bank_indices(tmp_path: Path) -> None:
     assert settings.indices.get_signal_type_index(URLSignal) is not None
     run(settings, "rebuild-indices", "--clear")
     assert not list(settings.indices.dir.iterdir())
+
+
+def test_rebuild_bank_indices_incremental(selected_data: CLISettings) -> None:
+    banks = selected_data.banks
+    banks.bank_update(BankConfig("B", 1.0), create=True)
+    first = banks.bank_add_content("B", {RawTextSignal: "first text"})
+    # Builds a missing index
+    run(selected_data, "rebuild-indices", "--incremental")
+    gone = banks.bank_add_content("B", {RawTextSignal: "other words"})
+    banks.bank_remove_content("B", gone)
+    second = banks.bank_add_content("B", {RawTextSignal: "first text"})
+    url = banks.bank_add_content("B", {URLSignal: "a.com"})
+
+    run(selected_data, "rebuild-indices", "--incremental", "-s", "raw_text")
+    index = selected_data.indices.get_signal_type_index(RawTextSignal)
+    assert index is not None
+    assert {m.metadata for m in index.query("first text")} == {first, second}
+    assert selected_data.indices.get_signal_type_index(URLSignal) is None
+    # The indices of fetched data are still rebuilt
+    assert selected_data.legacy_index.load(RawTextSignal) is not None
+    checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
+
+    run(selected_data, "rebuild-indices", "--incremental")
+    url_index = selected_data.indices.get_signal_type_index(URLSignal)
+    assert url_index is not None
+    assert [m.metadata for m in url_index.query("a.com")] == [url]
+
+    # The same checkpoint as a full rebuild
+    run(selected_data, "rebuild-indices", "-s", "raw_text")
+    assert (
+        selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
+        == checkpoint
+    )
+
+    with pytest.raises(CommandError, match="--incremental"):
+        run(selected_data, "rebuild-indices", "--clear", "--incremental")

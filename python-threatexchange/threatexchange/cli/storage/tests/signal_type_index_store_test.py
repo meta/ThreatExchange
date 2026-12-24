@@ -9,10 +9,7 @@ from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexSto
 from threatexchange.cli.storage.signal_type_index_store import FileSignalTypeIndexStore
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.url import URLSignal
-from threatexchange.storage.interfaces import (
-    BankContentIterationItem,
-    SignalTypeIndexBuildCheckpoint,
-)
+from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
 
 _CHECKPOINT = SignalTypeIndexBuildCheckpoint(1700000000, 7, 1)
 
@@ -74,80 +71,35 @@ def test_separate_from_cli_index_store(tmp_path: Path) -> None:
     assert old_store.load(URLSignal) is not None
 
 
-def _item(
-    signal: str, content_id: int, ts: int = 1700000000
-) -> BankContentIterationItem:
-    return BankContentIterationItem(URLSignal.get_name(), signal, content_id, ts)
-
-
-def test_add_bank_content(tmp_path: Path) -> None:
+def test_stored_index_is_cached(tmp_path: Path) -> None:
+    """What was stored isn't loaded again"""
     store = FileSignalTypeIndexStore(tmp_path)
-    store.add_bank_content(URLSignal, [])
-    assert store.get_signal_type_index(URLSignal) is None
-
-    # No index yet
-    store.add_bank_content(URLSignal, [_item("a.com", 3)])
-    assert store.get_last_index_build_checkpoint(
-        URLSignal
-    ) == SignalTypeIndexBuildCheckpoint(1700000000, 3, 1)
-
-    # Added to the loaded index, and stored
-    FileSignalTypeIndexStore(tmp_path).add_bank_content(
-        URLSignal, [_item("a.com", 8, 1700000005), _item("b.com", 9, 1700000005)]
-    )
-    for s in (store, FileSignalTypeIndexStore(tmp_path)):
-        s._cache.clear()
-        index = s.get_signal_type_index(URLSignal)
-        assert index is not None
-        assert sorted(m.metadata for m in index.query("a.com")) == [3, 8]
-        assert [m.metadata for m in index.query("b.com")] == [9]
-        assert s.get_last_index_build_checkpoint(
-            URLSignal
-        ) == SignalTypeIndexBuildCheckpoint(1700000005, 9, 3)
-
-
-def test_add_bank_content_uses_cache(tmp_path: Path) -> None:
-    """What was added is cached, so it isn't loaded again"""
-    store = FileSignalTypeIndexStore(tmp_path)
-    store.add_bank_content(URLSignal, [_item("a.com", 1)])
-    index = store.get_signal_type_index(URLSignal)
-    store.add_bank_content(URLSignal, [_item("b.com", 2)])
+    index = URLSignal.get_index_cls().build([("a.com", 1)])
+    store.store_signal_type_index(URLSignal, index, _CHECKPOINT)
     assert store.get_signal_type_index(URLSignal) is index
-
-
-def test_failed_add_keeps_stored_index(tmp_path: Path) -> None:
-    store = FileSignalTypeIndexStore(tmp_path)
-    pdq = PdqSignal.get_examples()[0]
-    store.add_bank_content(
-        PdqSignal,
-        [BankContentIterationItem(PdqSignal.get_name(), pdq, 1, 1700000000)],
-    )
-    bad = BankContentIterationItem(PdqSignal.get_name(), "nothex", 2, 1700000000)
-    with pytest.raises(Exception):
-        store.add_bank_content(PdqSignal, [bad])
-    index = store.get_signal_type_index(PdqSignal)
-    assert index is not None
-    assert [m.metadata for m in index.query(pdq)] == [1]
-    assert store.get_last_index_build_checkpoint(PdqSignal) == (
-        SignalTypeIndexBuildCheckpoint(1700000000, 1, 1)
-    )
+    assert store.get_last_index_build_checkpoint(URLSignal) == _CHECKPOINT
 
 
 def test_interrupted_store_keeps_old_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = FileSignalTypeIndexStore(tmp_path)
-    store.add_bank_content(URLSignal, [_item("a.com", 1)])
+    index = URLSignal.get_index_cls().build([("a.com", 1)])
+    store.store_signal_type_index(URLSignal, index, _CHECKPOINT)
 
     def fail(*args: object, **kwargs: object) -> None:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(pickle, "dump", fail)
+    index.add("b.com", 2)
     with pytest.raises(KeyboardInterrupt):
-        store.add_bank_content(URLSignal, [_item("b.com", 2)])
+        store.store_signal_type_index(
+            URLSignal, index, SignalTypeIndexBuildCheckpoint(1700000000, 8, 2)
+        )
     monkeypatch.undo()
     reloaded = FileSignalTypeIndexStore(tmp_path)
-    assert reloaded.get_last_index_build_checkpoint(URLSignal) == (
-        SignalTypeIndexBuildCheckpoint(1700000000, 1, 1)
-    )
+    assert reloaded.get_last_index_build_checkpoint(URLSignal) == _CHECKPOINT
+    stored = reloaded.get_signal_type_index(URLSignal)
+    assert stored is not None
+    assert stored.query("b.com") == []
     assert not reloaded.is_empty()

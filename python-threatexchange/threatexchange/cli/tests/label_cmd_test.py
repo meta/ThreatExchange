@@ -365,7 +365,11 @@ def test_labeled_content_matches_without_rebuild(
 
 def test_label_creates_missing_index(cli: ThreatExchangeCLIE2eHelper) -> None:
     md5 = "d41d8cd98f00b204e9800998ecf8427e"
-    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
+    # The same content twice in one command, before the index has it
+    cli.assert_cli_output(
+        ("ignore", "-g", "-S", "video_md5", md5, md5),
+        ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 1"],
+    )
     cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
     index = _settings(cli).indices.get_signal_type_index(VideoMD5Signal)
     assert index is not None

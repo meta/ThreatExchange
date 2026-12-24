@@ -1056,6 +1056,7 @@ class FileExchangeAndBankStore(
         self,
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
+        after_id: t.Optional[int] = None,
     ) -> t.Iterator[iface.BankContentIterationItem]:
         """
         Yield the signals of all stored bank content, in id order.
@@ -1065,7 +1066,12 @@ class FileExchangeAndBankStore(
         """
         signal_type_name = None if signal_type is None else signal_type.get_name()
         with self._open_bank_db() as db:
-            ids = sorted(int(k) for k in db.keys() if not k.startswith(b"_"))
+            # Only keys are read here, so skipping by id is cheap
+            ids = sorted(
+                i
+                for i in (int(k) for k in db.keys() if not k.startswith(b"_"))
+                if after_id is None or i > after_id
+            )
         for start in range(0, len(ids), batch_size):
             with self._open_bank_db() as db:
                 batch = [
