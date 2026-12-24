@@ -18,7 +18,6 @@ from threatexchange.exchanges.fetch_state import (
     FetchDeltaTyped,
 )
 from threatexchange.cli import command_base
-from threatexchange.cli.storage.deprecated.legacy_fetched_state import CliSimpleState
 from threatexchange.cli.storage.deprecated.legacy_migration import (
     copy_legacy_fetched_state,
 )
@@ -145,7 +144,8 @@ class FetchCommand(command_base.Command):
             for collab in self.collabs:
                 logging.info("Clearing %s - %s", collab.api, collab.name)
                 settings.exchanges.exchange_request_full_refetch(collab.name)
-                # TODO(stage 5): remove with the legacy fetched state
+                # Otherwise, if no fetch has completed, the next one would
+                # copy it again (see copy_legacy_fetched_state)
                 settings.legacy_fetched_state.get_for_collab(collab).clear(collab)
             return
 
@@ -187,9 +187,7 @@ class FetchCommand(command_base.Command):
         collab: CollaborationConfigBase,
     ) -> bool:
         api = settings.exchanges.exchange_get_client(collab)
-        # TODO(stage 5): remove with the legacy fetched state
-        store = settings.legacy_fetched_state.get_for_api(api.__class__)
-        checkpoint = self._verify_store_and_checkpoint(settings, store, collab)
+        checkpoint = self._get_checkpoint(settings, collab)
 
         self.progress_fetched_count = 0
         self.current_collab = collab.name
@@ -205,7 +203,6 @@ class FetchCommand(command_base.Command):
 
         def commit() -> None:
             nonlocal committed_checkpoint, pending
-            store.flush()
             if pending_checkpoint is None:
                 return
             settings.exchanges.exchange_commit_fetch(
@@ -242,7 +239,6 @@ class FetchCommand(command_base.Command):
                         )
                 checkpoint = next_checkpoint  # Only used for the rewind check
 
-                store.merge(collab, delta)
                 # Later updates to a key replace earlier ones, as in HMA's fetcher
                 pending.update(delta.updates)
                 pending_checkpoint = next_checkpoint
@@ -276,41 +272,26 @@ class FetchCommand(command_base.Command):
         self._print_progress(done=completed and not hit_limits)
         return True
 
-    def _verify_store_and_checkpoint(
-        self,
-        settings: CLISettings,
-        store: CliSimpleState,
-        collab: CollaborationConfigBase,
+    def _get_checkpoint(
+        self, settings: CLISettings, collab: CollaborationConfigBase
     ) -> t.Optional[FetchCheckpointBase]:
         """
         The checkpoint to resume from, or None to fetch everything again.
 
         Fetching everything again keeps stored records until it's done (see
-        exchange_request_full_refetch), but clears the legacy fetched state.
+        exchange_request_full_refetch).
         """
-        checkpoint = settings.exchanges.exchange_get_fetch_checkpoint(collab.name)
-        if checkpoint is None:
-            checkpoint = copy_legacy_fetched_state(
-                settings.exchanges,
-                store,
-                collab,
-                lambda msg: self._stderr_for(collab, msg),
-            )
+        checkpoint = copy_legacy_fetched_state(
+            settings.exchanges,
+            settings.legacy_fetched_state.get_for_collab(collab),
+            collab,
+            lambda msg: self._stderr_for(collab, msg),
+        )
         if checkpoint is not None and checkpoint.is_stale():
             logging.info("checkpoint stale for %s, fetching everything", collab.name)
             checkpoint = None
-        # TODO(stage 5): remove with the legacy fetched state. Both stores are
-        # written by one fetch, so they need the same checkpoint. If they
-        # don't have it (e.g. the first fetch since upgrading), start over.
-        if checkpoint is None or checkpoint != store.get_checkpoint(collab):
-            if checkpoint is not None:
-                logging.info(
-                    "legacy checkpoint differs for %s, fetching everything",
-                    collab.name,
-                )
+        if checkpoint is None:
             settings.exchanges.exchange_request_full_refetch(collab.name)
-            store.clear(collab)
-            return None
         return checkpoint
 
     def _stderr_for(self, collab: CollaborationConfigBase, msg: str) -> None:

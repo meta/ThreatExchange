@@ -14,21 +14,10 @@ from threatexchange.exchanges.signal_exchange_api import (
 
 @dataclass
 class FetchStoreAccessor:
-    """Open CLI fetched-state stores on demand for each API.
-
-    Temporary until the CLI switches to the unified ISignalExchangeStore interface.
-    """
+    """Open the legacy fetched state of a collab's API, to read it once."""
 
     _get_fetched_state_dir: t.Callable[[], pathlib.Path]
     _api_by_name: t.Mapping[str, TSignalExchangeAPICls]
-    _get_collabs: t.Callable[[], t.Sequence[CollaborationConfigBase]]
-
-    def empty(self) -> bool:
-        """Check whether any selected collaboration has stored state."""
-        collabs = self._get_collabs()
-        return not any(
-            collab for collab in collabs if self.get_for_collab(collab).exists(collab)
-        )
 
     def get_for_api(self, api: t.Type[SignalExchangeAPI]) -> CliSimpleState:
         return CliSimpleState(api, self._get_fetched_state_dir() / f"{api.get_name()}/")

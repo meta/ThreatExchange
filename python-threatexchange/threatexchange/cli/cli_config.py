@@ -13,6 +13,7 @@ import sys
 import typing as t
 import pathlib
 
+from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIICredentials
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
@@ -158,7 +159,6 @@ class CLISettings:
         self.legacy_fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,
-            lambda: list(self.exchanges.exchanges_get().values()),
         )
         self.apis = _SignalExchangeAccessor(self)
         self.core_iface_configs = CoreIfaceConfigs(
@@ -174,6 +174,12 @@ class CLISettings:
     @property
     def exchanges(self) -> iface.ISignalExchangeStore:
         return self._state.exchange_and_bank_store
+
+    def exchange_yield_data(
+        self, collab_name: str
+    ) -> t.Iterator[t.Tuple[t.Any, FetchedSignalMetadata]]:
+        """Every fetched record of a collab, with its key (CLI only)."""
+        return self._state.exchange_and_bank_store.exchange_yield_data(collab_name)
 
     @property
     def banks(self) -> iface.IBankStore:

@@ -16,7 +16,7 @@ from threatexchange.cli.main import _get_settings, execute_command, get_argparse
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.content_type.text import TextContent
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.fetch_state import FetchDelta, SignalOpinionCategory
+from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.exchanges.tests.fake_exchange import (
     FakeCheckpoint,
     FakeSignalMetadata,
@@ -94,11 +94,9 @@ def selected_data(tmp_path: Path) -> CLISettings:
     ]:
         collab = FakeSimpleUpdatesAPI.make_collab(name, enabled)
         settings.exchanges.exchange_update(collab, create=True)
-        store = settings.legacy_fetched_state.get_for_collab(collab)
-        store.merge(
-            collab, FetchDelta({k: v for k, v in updates.items()}, FakeCheckpoint(123))
+        settings.exchanges.exchange_commit_fetch(
+            collab, None, dict(updates), FakeCheckpoint(123)
         )
-        store.flush()
     return settings
 
 
@@ -317,11 +315,14 @@ def test_clear_only_retains_fetched_state(
 ) -> None:
     selection = DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal])
     selection.rebuild(selected_data)
+    store = selected_data._state.exchange_and_bank_store
     before = {
         p: p.read_bytes()
-        for p in selected_data._state.fetched_state_dir.rglob("*")
+        for d in (store.exchange_data_dir, store.exchange_status_dir)
+        for p in d.rglob("*")
         if p.is_file()
     }
+    assert before
     with patch.object(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
     ):

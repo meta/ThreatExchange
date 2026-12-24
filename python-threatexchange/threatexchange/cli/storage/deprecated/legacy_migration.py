@@ -21,17 +21,23 @@ def copy_legacy_fetched_state(
     stderr: t.Callable[[str], None],
 ) -> t.Optional[FetchCheckpointBase]:
     """
-    One time, on upgrading: copy the legacy fetched state into the
-    exchange store, so the fetch resumes instead of starting over, and
-    matching doesn't lose records while it catches up.
+    The exchange store's checkpoint for a collab, copying the legacy fetched
+    state into it first if there is none yet.
+
+    One time, on upgrading: the copy lets the fetch resume instead of starting
+    over, and lets `tx dataset` and the index rebuild see the records before
+    the next fetch.
 
     Only done if the exchange store has never completed a fetch for this
-    collab. The records and checkpoint are committed together, with the
-    checkpoint written last, so if this is interrupted, the next fetch
-    tries again, merging into the records already copied.
-
-    Returns the copied checkpoint, or None if nothing was copied.
+    collab. A full refetch removes its checkpoint but not that, so an old
+    legacy file isn't copied over newer records. The records and checkpoint
+    are committed together, with the checkpoint written last, so if this is
+    interrupted, the next call tries again, merging into the records already
+    copied.
     """
+    checkpoint = exchanges.exchange_get_fetch_checkpoint(collab.name)
+    if checkpoint is not None:
+        return checkpoint
     status = exchanges.exchange_get_fetch_status(collab.name)
     if status.last_fetch_complete_ts is not None:
         return None

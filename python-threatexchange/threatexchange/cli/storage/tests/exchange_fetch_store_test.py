@@ -250,6 +250,28 @@ def test_commit_fetch_populates_bank(tmp_path: pathlib.Path) -> None:
         store.exchange_get_data("EX", ("pdq", PDQ_A))
 
 
+def test_exchange_yield_data(tmp_path: pathlib.Path) -> None:
+    store = _store(tmp_path)
+    collab = CollaborationConfigBase(
+        "EX", StaticSampleSignalExchangeAPI.get_name(), True
+    )
+    store.exchange_update(collab, create=True)
+    # Never fetched: nothing, and no db is made for it
+    assert list(store.exchange_yield_data("EX")) == []
+    assert not any(store.exchange_data_dir.glob("*"))
+
+    dat: dict = {
+        ("pdq", PDQ_A): FetchedSignalMetadata(),
+        ("video_md5", MD5_A): FetchedSignalMetadata(),
+        ("pdq", "not a valid pdq"): FetchedSignalMetadata(),
+    }
+    store.exchange_commit_fetch(collab, None, dat, FakeCheckpoint())
+    # Every record, with signals or not, keyed as fetched (tuples, not lists)
+    assert dict(store.exchange_yield_data("EX")) == dat
+    with pytest.raises(KeyError):
+        list(store.exchange_yield_data("no such collab"))
+
+
 def test_commit_fetch_applies_merge(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
     collab = _exchange(store, _TagUnionAPI)

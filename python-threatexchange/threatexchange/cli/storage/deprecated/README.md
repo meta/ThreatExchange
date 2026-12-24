@@ -7,10 +7,13 @@ for `legacy_`).
 - `legacy_index_store.py`: `CliIndexStore`, the `<state>/index/*.index`
   files that `tx match` reads. Their payloads are fetched records.
   `FileSignalTypeIndexStore` replaces them, with bank content ids.
-  `legacy_index_build.py` builds them.
 - `legacy_fetched_state.py`: `CliSimpleState`, the
   `<state>/fetched/<api>/<collab>.state.pickle` files, replaced by the
-  records in `FileExchangeAndBankStore`. `legacy_fetch_store_accessor.py`
-  opens one per exchange API.
+  records in `FileExchangeAndBankStore`. No longer written: only read, by
+  `legacy_migration.py`. `legacy_fetch_store_accessor.py` opens one per
+  exchange API.
 - `legacy_migration.py`: the one-time copy of the legacy fetched state into
-  the exchange store, on upgrading.
+  the exchange store, on upgrading. Run by `tx fetch` and the `tx dataset`
+  commands, before they read the exchange store.
+- `legacy_index_build.py` builds the legacy indices from the exchange
+  store's records (`FileExchangeAndBankStore.exchange_yield_data`).
