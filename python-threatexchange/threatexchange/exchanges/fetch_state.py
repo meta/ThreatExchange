@@ -203,7 +203,7 @@ class FetchedSignalMetadata:
     Metadata to make decisions on matches and power feedback on the fetch API.
 
     You likely need to extend this for your API to include enough context for
-    SignalExchangeAPI.report_seen() and others.
+    the write mixins in write_api_mixins.
 
     If your API supports multiple databases or collections, you likely
     will need to store that here.

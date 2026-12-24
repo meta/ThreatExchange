@@ -29,6 +29,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
+from threatexchange.exchanges.write_api_mixins import ExchangeWithMatchedOnPlatform
 from threatexchange.exchanges.impl.file_api import (
     FileCollaborationConfig,
     LocalFileSignalExchangeAPI,
@@ -71,6 +72,7 @@ class ConfigCollabPrintCommand(command_base.Command):
         "name": "my_collab",
         "api": "local_file",
         "enabled": true,
+        "share_matched": false,
         "signal_type": null
     }
     $ threatexchange config collab delete my_collab
@@ -113,6 +115,8 @@ class _UpdateCollabCommand(command_base.Command):
         "name",
         "api",
         "enabled",
+        # Has its own flag, only for APIs that can share matches
+        "share_matched",
         # "only_signal_types",
         # "not_signal_types",
         # "only_owners",
@@ -158,6 +162,18 @@ class _UpdateCollabCommand(command_base.Command):
             const=0,
             help="disable the config",
         )
+
+        if issubclass(cls._API_CLS, ExchangeWithMatchedOnPlatform):
+            sharing_ap = ap.add_argument_group(description="sharing")
+            # Same form as --enable: a plain type=bool would read "0" as true
+            sharing_ap.add_argument(
+                "--share-matched",
+                nargs="?",
+                type=int,
+                const=1,
+                choices=[0, 1],
+                help="tell the exchange when content matches its signals (default off)",
+            )
 
         type_specific_fields = [f for f in fields(cfg_cls) if cls._is_argument_field(f)]
         if type_specific_fields:
@@ -254,6 +270,11 @@ class _UpdateCollabCommand(command_base.Command):
         if enable is not None:
             self.edit_kwargs["enabled"] = bool(enable)
 
+        # Only set for APIs that have the flag
+        share_matched = getattr(full_argparse_namespace, "share_matched", None)
+        if share_matched is not None:
+            self.edit_kwargs["share_matched"] = bool(share_matched)
+
         for field in fields(self._API_CLS.get_config_cls()):
             if not field.init:
                 if field.name == "api":
@@ -283,6 +304,7 @@ class _UpdateCollabCommand(command_base.Command):
             ), "api name the same, but class different?"
             for name, val in self.edit_kwargs.items():
                 setattr(existing, name, val)
+            self._check_sharing(existing)
             _check_collab_files(existing)
             settings.exchanges.exchange_update(existing)
         elif self.create:
@@ -292,11 +314,19 @@ class _UpdateCollabCommand(command_base.Command):
                 raise CommandError(str(e), 2)
             logging.debug("Creating config with args: %s", self.edit_kwargs)
             to_create = self._API_CLS.get_config_cls()(**self.edit_kwargs)
+            self._check_sharing(to_create)
             _check_collab_files(to_create)
             settings.exchanges.exchange_update(to_create, create=True)
             settings.exit_demo_mode()
         else:
             raise CommandError("no such config! Did you mean to use --create?", 2)
+
+    def _check_sharing(self, collab: CollaborationConfigBase) -> None:
+        """Refuse sharing the API can't do, which --json can still ask for"""
+        if collab.share_matched and not issubclass(
+            self._API_CLS, ExchangeWithMatchedOnPlatform
+        ):
+            raise CommandError(f"the {collab.api} api can't share matches", 2)
 
 
 def _check_collab_files(collab: CollaborationConfigBase) -> None:

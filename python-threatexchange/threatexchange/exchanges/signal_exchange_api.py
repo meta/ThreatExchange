@@ -58,6 +58,10 @@ class SignalExchangeAPI(
     An instance of this class can retain state (caching connecting, etc)
     as needed.
 
+    = Writing
+    Writes (uploads, matches, review feedback) are optional, and an API
+    shows which it supports by inheriting the mixins in write_api_mixins.
+
     = On UpdateRecords & SignalTypes + TFetchedSignalMetadata =
     This class expects that there are two forms that data from the
     exchange will need to be served in:
@@ -255,39 +259,6 @@ class SignalExchangeAPI(
 
         If the iterator returns, it should be because there is no more data
         (i.e. the fetch is up to date).
-        """
-        raise NotImplementedError
-
-    # TODO - Restore in a future version
-    # def report_seen(
-    #     self,
-    #     collab: TCollabConfig,
-    #     s_type: SignalType,
-    #     signal: str,
-    #     metadata: state.TFetchedSignalMetadata,
-    # ) -> None:
-    #     """
-    #     Report that you observed this signal.
-
-    #     This is an optional API, and places that use it should catch
-    #     the NotImplementError.
-    #     """
-    #     raise NotImplementedError
-
-    def report_opinion(
-        self,
-        s_type: t.Type[SignalType],
-        signal: str,
-        opinion: state.SignalOpinion,
-    ) -> None:
-        """
-        Weigh in on a signal for this collaboration.
-
-        Most implementations will want a full replacement specialization, but this
-        allows a common interface for all uploads for the simplest usecases.
-
-        This is an optional API, and places that use it should catch
-        the NotImplementError.
         """
         raise NotImplementedError
 
