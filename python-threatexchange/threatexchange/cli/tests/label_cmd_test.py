@@ -4,6 +4,9 @@ import pathlib
 
 import pytest
 
+from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
+from threatexchange.cli.cli_config import CLISettings, CliState
+from threatexchange.cli.main import _get_settings
 from threatexchange.cli.storage import file_exchange_and_bank_store as febs
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
@@ -16,6 +19,8 @@ from threatexchange.cli.tests.e2e_test_helper import (
 )
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.exchanges.impl.file_api import LocalFileSignalExchangeAPI
+from threatexchange.signal_type.md5 import VideoMD5Signal
+from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.storage.interfaces import BankConfig
 
 PHOTO = str(
@@ -68,6 +73,11 @@ def _label_bank_content(cli: ThreatExchangeCLIE2eHelper) -> str:
 
 def _store(cli: ThreatExchangeCLIE2eHelper) -> FileExchangeAndBankStore:
     return FileExchangeAndBankStore([LocalFileSignalExchangeAPI], cli._state_dir)
+
+
+def _settings(cli: ThreatExchangeCLIE2eHelper) -> CLISettings:
+    state_dir = cli._state_dir
+    return _get_settings(CliState([], state_dir).get_persistent_config(), state_dir)[0]
 
 
 def _opinion(
@@ -141,10 +151,11 @@ def test_bank_to_matched_exchanges(
 def test_global_ignore(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
     _add_exchange(cli, tmp_path, "EX")
     cli.assert_cli_output(("ignore", "--global", PHOTO), "GLOBAL-IGNORE 1")
-    cli.assert_cli_output(("ignore", "-g", "--bank", PHOTO), "GLOBAL-IGNORE 2")
+    # Already in the bank
+    cli.assert_cli_output(("ignore", "-g", "--bank", PHOTO), "GLOBAL-IGNORE 1")
     cli.assert_cli_usage_error(("ignore", "--global", "-e", "EX", PHOTO), "--global")
     cli.assert_cli_usage_error(("confirmed", "--global", PHOTO))
-    assert _bank_content(cli, "GLOBAL-IGNORE").count("GLOBAL-IGNORE") == 2
+    assert _bank_content(cli, "GLOBAL-IGNORE").count("GLOBAL-IGNORE") == 1
 
 
 def test_label_banks_store_what_they_suppress(
@@ -181,11 +192,19 @@ def test_signal_rows(
     assert _bank_content(cli, "1") == f"pdq {A_PDQ}\nvideo_md5 {md5}\n"
     assert _bank_content(cli, "2") == f"pdq {B_PDQ}\n"
 
+    # Content with all of the signals is already in the bank
     cli.assert_cli_output(
         ("ignore", "-g", "-S", "pdq", A_PDQ, B_PDQ),
-        ["GLOBAL-IGNORE 3", "GLOBAL-IGNORE 4"],
+        ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2"],
     )
-    cli.assert_cli_output(("ignore", "-g", "pdq", A_PDQ), "GLOBAL-IGNORE 5")
+    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
+    # But not content with more signals
+    cli.assert_cli_output(
+        ("ignore", "-g", str(rows)), ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2"]
+    )
+    rows.write_text(f"pdq {B_PDQ}\nvideo_md5 {md5}\n")
+    cli.assert_cli_output(("ignore", "-g", str(rows)), "GLOBAL-IGNORE 3")
+    assert _bank_content(cli, "3") == f"pdq {B_PDQ}\nvideo_md5 {md5}\n"
 
 
 def test_bad_inputs(cli: ThreatExchangeCLIE2eHelper) -> None:
@@ -248,8 +267,6 @@ def test_relabel_after_ignoring(
     _fetch(cli)
     cli.cli_call("ignore", "--bank", "pdq", A_PDQ)
     cli.cli_call("ignore", "--global", "pdq", A_PDQ)
-    # So that the ignore banks are in the indices
-    cli.cli_call("tx", "dataset", "rebuild-indices")
     # The matches in the ignore banks aren't exchange records
     cli.assert_cli_output(
         ("confirmed", "pdq", A_PDQ), f'EX ["pdq", "{A_PDQ}"] POSITIVE_CLASS'
@@ -289,3 +306,67 @@ def test_fetch_hint(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> 
     _add_exchange(cli, tmp_path, "NEW", A_PDQ)
     cli.assert_cli_usage_error(args, "need to fetch")
     cli.assert_cli_usage_error((*args[:1], "-e", "EX", *args[1:]), "signal value$")
+
+
+def test_labeled_content_matches_without_rebuild(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    _add_exchange(cli, tmp_path, "EX", A_PDQ)
+    _fetch(cli)
+    match_before = cli.cli_call("tx", "match", "pdq", A_PDQ)
+    assert "EX" in match_before
+
+    # Content ids 1-2 are the fetched content of EX
+    cli.assert_cli_output(
+        ("ignore", "--bank", "pdq", A_PDQ),
+        [f'EX ["pdq", "{A_PDQ}"] NEGATIVE_CLASS', "EX-IGNORE 3"],
+    )
+    settings = _settings(cli)
+    classifier = SignalTypeMatchClassifier(
+        settings.signal_types, settings.content_types, settings.indices, settings.banks
+    )
+    signal = PdqSignal.fromStr(A_PDQ)
+    assert classifier.match_signals([signal]).labels == {}
+    assert set(classifier.match_signals([signal], apply_ignore_banks=False).labels) == {
+        "EX",
+        "EX-IGNORE",
+    }
+    # tx match doesn't apply ignore banks yet
+    assert cli.cli_call("tx", "match", "pdq", A_PDQ) == match_before
+
+    # Once per bank, and found through the index after it's reloaded
+    cli.assert_cli_output(
+        ("ignore", "--bank", "pdq", A_PDQ),
+        [f'EX ["pdq", "{A_PDQ}"] NEGATIVE_CLASS', "EX-IGNORE 3"],
+    )
+    cli.assert_cli_output(
+        ("confirmed", "--bank", "pdq", A_PDQ),
+        [f'EX ["pdq", "{A_PDQ}"] POSITIVE_CLASS', "EX-CONFIRMED 4"],
+    )
+    # A near match isn't the same content
+    near = "b" + A_PDQ[1:]
+    cli.assert_cli_output(
+        ("ignore", "--bank", "pdq", near),
+        [f'EX ["pdq", "{A_PDQ}"] NEGATIVE_CLASS', "EX-IGNORE 5"],
+    )
+    assert _label_bank_content(cli) == (
+        f"3 EX-IGNORE pdq {A_PDQ}\n4 EX-CONFIRMED pdq {A_PDQ}\n5 EX-IGNORE pdq {near}\n"
+    )
+
+    # The index is as a rebuild leaves it
+    checkpoint = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
+    cli.cli_call("tx", "dataset", "rebuild-indices")
+    rebuilt = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
+    assert checkpoint is not None and rebuilt is not None
+    assert (checkpoint.last_item_id, checkpoint.total_hash_count) == (5, 5)
+    assert (rebuilt.last_item_id, rebuilt.total_hash_count) == (5, 5)
+    assert abs(checkpoint.last_item_timestamp - rebuilt.last_item_timestamp) <= 1
+
+
+def test_label_creates_missing_index(cli: ThreatExchangeCLIE2eHelper) -> None:
+    md5 = "d41d8cd98f00b204e9800998ecf8427e"
+    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
+    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
+    index = _settings(cli).indices.get_signal_type_index(VideoMD5Signal)
+    assert index is not None
+    assert [m.metadata for m in index.query(md5)] == [1]

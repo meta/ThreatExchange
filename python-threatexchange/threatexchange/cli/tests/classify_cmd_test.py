@@ -445,12 +445,11 @@ def test_signal_type_match_ignore_bank(te_cli: ThreatExchangeCLIE2eHelper) -> No
     expected = f"{_SAMPLE_PHOTO}\n  signal_type_match  SAMPLE_SIGNALS(pdq:0)\n"
     assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == expected
     te_cli.cli_call("label", "ignore", "--bank", _SAMPLE_PHOTO)
-    # TODO: Remove the rebuild once tx label adds content to the indices
-    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == expected
+    # With no rebuild
+    ignored = f"{_SAMPLE_PHOTO}\n  signal_type_match  None\n"
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == ignored
     te_cli.cli_call("dataset", "rebuild-indices")
-    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == (
-        f"{_SAMPLE_PHOTO}\n  signal_type_match  None\n"
-    )
+    assert te_cli.cli_call("classify", "photo", _SAMPLE_PHOTO) == ignored
 
 
 def test_signal_type_match_without_indices(
