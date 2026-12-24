@@ -1,11 +1,13 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import pathlib
-import shutil
 import typing as t
 
 import pytest
 
+from threatexchange.cli.storage.deprecated.tests.legacy_state_helper import (
+    replace_exchange_store_with_legacy_state,
+)
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
 )
@@ -75,11 +77,9 @@ def test_clear_refetches_and_deletes_what_is_gone(
 
 def _delete_exchange_store(te_cli: ThreatExchangeCLIE2eHelper) -> None:
     """Leave only the legacy fetched state, as from before this store existed"""
-    state_dir = te_cli._state_dir
-    shutil.rmtree(state_dir / "exchange_status")
-    shutil.rmtree(state_dir / "exchange_data")
-    for f in state_dir.glob("bank_content*"):
-        f.unlink()
+    replace_exchange_store_with_legacy_state(
+        te_cli._state_dir, [LocalFileSignalExchangeAPI], "EX"
+    )
     assert _content(te_cli) == []
 
 
@@ -104,6 +104,70 @@ def test_fetch_after_upgrade_copies_legacy_state(
 
     te_cli.cli_call("fetch")
     assert "Copying" not in capsys.readouterr().err
+
+
+def test_fetch_writes_no_legacy_state(
+    te_cli: ThreatExchangeCLIE2eHelper, exchange_file: pathlib.Path
+) -> None:
+    _write(exchange_file, PDQ_A)
+    te_cli.cli_call("fetch")
+    assert list((te_cli._state_dir / "fetched").rglob("*.pickle")) == []
+    # tx match reads the legacy index, which is still built
+    assert (te_cli._state_dir / "index" / "pdq.index").is_file()
+    assert "pdq" in te_cli.cli_call("match", "pdq", PDQ_A)
+
+
+def test_dataset_after_upgrade_copies_legacy_state(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    exchange_file: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Before any fetch, dataset commands see the legacy fetched records"""
+    _write(exchange_file, PDQ_A, PDQ_B)
+    te_cli.cli_call("fetch")
+    _delete_exchange_store(te_cli)
+    capsys.readouterr()
+
+    assert sorted(te_cli.cli_call("dataset", "csv").splitlines()[1:]) == [
+        f"pdq,{PDQ_A},EX,INVESTIGATION_SEED,",
+        f"pdq,{PDQ_B},EX,INVESTIGATION_SEED,",
+    ]
+    assert capsys.readouterr().err.count("Copying 2 previously fetched") == 1
+    assert _content(te_cli) == [("1", PDQ_A), ("2", PDQ_B)]
+    te_cli.cli_call("dataset", "stats")
+    assert "Copying" not in capsys.readouterr().err
+
+
+def test_rebuild_after_upgrade_keeps_legacy_records(
+    te_cli: ThreatExchangeCLIE2eHelper, exchange_file: pathlib.Path
+) -> None:
+    """Rebuilding indices before any fetch doesn't empty the legacy index"""
+    _write(exchange_file, PDQ_A)
+    te_cli.cli_call("fetch")
+    _delete_exchange_store(te_cli)
+    te_cli.cli_call("dataset", "rebuild-indices")
+    assert "pdq" in te_cli.cli_call("match", "pdq", PDQ_A)
+
+
+def test_fetch_clear_deletes_legacy_state(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    exchange_file: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Otherwise, the next fetch would copy it back"""
+    _write(exchange_file, PDQ_A)
+    te_cli.cli_call("fetch")
+    legacy = replace_exchange_store_with_legacy_state(
+        te_cli._state_dir, [LocalFileSignalExchangeAPI], "EX"
+    )
+    te_cli.cli_call("fetch", "--clear")
+    assert not legacy.exists()
+    capsys.readouterr()
+
+    _write(exchange_file, PDQ_B)
+    te_cli.cli_call("fetch")
+    assert "Copying" not in capsys.readouterr().err
+    assert _content(te_cli) == [("1", PDQ_B)]
 
 
 def test_no_legacy_copy_after_a_completed_fetch(

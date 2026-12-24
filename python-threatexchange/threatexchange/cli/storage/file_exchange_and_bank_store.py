@@ -736,6 +736,22 @@ class FileExchangeAndBankStore(
             raise KeyError(f"No data for key {key!r} in collaboration {collab_name!r}")
         return _load_record(raw, record_cls).value
 
+    def exchange_yield_data(
+        self, collab_name: str
+    ) -> t.Iterator[t.Tuple[TUpdateRecordKey, FetchedSignalMetadata]]:
+        """
+        Yield every stored record of an exchange, with its fetch_iter key.
+
+        Not part of ISignalExchangeStore, which HMA implements too: only the
+        CLI needs it, to build its legacy indices (see cli/storage/deprecated).
+        The db is closed between batches, as in iter_dbm_items.
+        """
+        record_cls = self._api_cls_for(collab_name).get_record_cls()
+        if not dbm.whichdb(str(self._exchange_data_path(collab_name))):
+            return
+        for key, raw in iter_dbm_items(lambda: self._open_exchange_data(collab_name)):
+            yield record_key_from_str(key.decode()), _load_record(raw, record_cls).value
+
     def exchange_set_opinion(
         self,
         collab_name: str,

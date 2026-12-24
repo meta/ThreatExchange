@@ -3,12 +3,17 @@
 """Implementation of the dataset subcommands with common functionality."""
 
 import logging
+import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.storage.deprecated.legacy_index_build import (
     rebuild_legacy_index,
 )
+from threatexchange.cli.storage.deprecated.legacy_migration import (
+    copy_legacy_fetched_state,
+)
+from threatexchange.cli.storage.file_exchange_and_bank_store import record_key_to_str
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -53,6 +58,26 @@ class DatasetSubcommandsImpl:
             collabs = [c for c in collabs if c.name in self.only_collabs]
         return collabs
 
+    def copy_legacy_fetched_state(
+        self, settings: CLISettings, collabs: t.Iterable[CollaborationConfigBase]
+    ) -> None:
+        """
+        Copy the legacy fetched state of these collabs into the exchange store,
+        if it's never had a fetch (see copy_legacy_fetched_state).
+
+        So that, on upgrading, dataset commands see the records before the
+        first fetch.
+        """
+        for collab in collabs:
+            copy_legacy_fetched_state(
+                settings.exchanges,
+                settings.legacy_fetched_state.get_for_collab(collab),
+                collab,
+                lambda msg: print(
+                    f"[{collab.api}] {collab.name} - {msg}", file=sys.stderr
+                ),
+            )
+
     def get_signals(
         self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType]]
     ) -> t.Dict[
@@ -62,26 +87,39 @@ class DatasetSubcommandsImpl:
 
         Counts deduplicate signals, while output and index payloads retain
         collaboration multiplicity. A tag matches any opinion in a record.
+        Records are read from the exchange store, in key order, so the output
+        doesn't depend on how they're stored.
         """
-        collab_by_api: t.Dict[str, t.List[CollaborationConfigBase]] = {}
-        for collab_config in self.get_collabs(settings):
-            collab_by_api.setdefault(collab_config.api, []).append(collab_config)
+        collabs = self.get_collabs(settings)
+        self.copy_legacy_fetched_state(settings, collabs)
+        api_by_name = settings.exchanges.exchange_apis_get_installed()
+        records = {
+            collab.name: dict(
+                sorted(
+                    settings.exchange_yield_data(collab.name),
+                    key=lambda item: record_key_to_str(item[0]),
+                )
+            )
+            for collab in collabs
+        }
         by_type = {}
         for s_type in signal_types:
             by_signal: t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]] = {}
-            for collabs_for_store in collab_by_api.values():
-                store = settings.legacy_fetched_state.get_for_collab(
-                    collabs_for_store[0]
+            for collab in collabs:
+                signals = (
+                    api_by_name[collab.api]
+                    .naive_convert_to_signal_type(
+                        [s_type], collab, records[collab.name]
+                    )
+                    .get(s_type, {})
                 )
-                by_collab = store.get_for_signal_type(collabs_for_store, s_type)
-                for collab, signals in by_collab.items():
-                    for signal, record in signals.items():
-                        if self.only_tags and not any(
-                            self.only_tags.intersection(opinion.tags)
-                            for opinion in record.get_as_opinions()
-                        ):
-                            continue
-                        by_signal.setdefault(signal, []).append((collab, record))
+                for signal, record in signals.items():
+                    if self.only_tags and not any(
+                        self.only_tags.intersection(opinion.tags)
+                        for opinion in record.get_as_opinions()
+                    ):
+                        continue
+                    by_signal.setdefault(signal, []).append((collab.name, record))
             by_type[s_type] = by_signal
         return by_type
 
@@ -99,8 +137,9 @@ class DatasetSubcommandsImpl:
 
     def rebuild(self, settings: CLISettings) -> None:
         """Rebuild selected types from fetched data; remove empty selections."""
-        for s_type in self.get_signal_types(settings):
-            signals = self.get_signals(settings, [s_type]).get(s_type, {})
+        # Read the records once, because each pass over them is slow
+        by_type = self.get_signals(settings, self.get_signal_types(settings))
+        for s_type, signals in by_type.items():
             rebuild_legacy_index(settings.legacy_index, s_type, signals)
         self._rebuild_bank_indices(settings)
 

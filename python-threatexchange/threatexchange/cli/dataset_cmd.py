@@ -106,7 +106,9 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
 
     def _ensure_data(self, settings: CLISettings) -> None:
         """Retain demo auto-fetch for non-clear operations only."""
-        if settings.legacy_fetched_state.empty():
+        collabs = list(settings.exchanges.exchanges_get().values())
+        self.copy_legacy_fetched_state(settings, collabs)
+        if not any(_has_fetched(settings, c.name) for c in collabs):
             if settings.has_configured_exchanges():
                 raise CommandError("No stored state available. Do you need to fetch?")
             from threatexchange.cli.fetch_cmd import FetchCommand
@@ -438,3 +440,9 @@ class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands)
         legacy.set_defaults(command_cls=cls)
         _LegacyDatasetCommand.init_argparse(settings, legacy)
         ap.legacy_parser = legacy
+
+
+def _has_fetched(settings: CLISettings, collab_name: str) -> bool:
+    """Whether a collab has stored records: a fetch committed or completed."""
+    status = settings.exchanges.exchange_get_fetch_status(collab_name)
+    return status.checkpoint_ts is not None or status.last_fetch_complete_ts is not None
