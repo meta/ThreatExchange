@@ -120,6 +120,7 @@ class FakeBankStore(IBankStore):
         self,
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
+        after_id: t.Optional[int] = None,
     ) -> t.Iterator[BankContentIterationItem]:
         raise NotImplementedError
 

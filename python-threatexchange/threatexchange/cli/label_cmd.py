@@ -7,7 +7,6 @@ Label command, for curating content you've confirmed or want to ignore.
 from argparse import ArgumentParser, ArgumentTypeError
 import argparse
 from dataclasses import dataclass
-import time
 import typing as t
 
 from threatexchange import common
@@ -29,7 +28,10 @@ from threatexchange.cli.storage.file_exchange_and_bank_store import (
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.signal_type.signal_base import FileHasher, SignalType
-from threatexchange.storage.interfaces import BankConfig, BankContentIterationItem
+from threatexchange.storage.interfaces import BankConfig
+from threatexchange.storage.signal_type_index_update import (
+    add_new_bank_content_to_index,
+)
 
 TSignals = t.Dict[t.Type[SignalType], str]
 
@@ -114,11 +116,16 @@ class _LabelCommandBase(command_base.Command):
 
         # Match everything first, so nothing is stored if any input fails
         matches = [self._get_matches(settings, *c) for c in contents]
+        added: t.List[t.Tuple[str, TSignals, int]] = []
         for (_, signals), records in zip(contents, matches):
             for record in records:
                 self._set_opinion(settings, record)
             if self.bank:
-                self._add_to_banks(settings, signals, records)
+                self._add_to_banks(settings, signals, records, added)
+        # So what was added matches now, rather than after the next rebuild.
+        # Once per signal type, since each update reads the bank's ids.
+        for s_type in {s for _, signals, _ in added for s in signals}:
+            add_new_bank_content_to_index(s_type, settings.banks, settings.indices)
 
     def _get_matches(
         self, settings: CLISettings, source: str, signals: TSignals
@@ -154,7 +161,9 @@ class _LabelCommandBase(command_base.Command):
         settings: CLISettings,
         signals: TSignals,
         records: t.Sequence["_MatchedRecord"],
+        added: t.List[t.Tuple[str, TSignals, int]],
     ) -> None:
+        """Add to banks, and to added as (bank name, signals, content id)"""
         banks = self._fixed_banks()
         if banks is None:
             # Several records can be from the same exchange
@@ -163,22 +172,20 @@ class _LabelCommandBase(command_base.Command):
         for bank in banks:
             if settings.banks.get_bank(bank.name) is None:
                 settings.banks.bank_update(bank, create=True)
-            content_id = _content_in_bank(settings, bank.name, signals)
+            # Content added by this command isn't in the indices yet
+            content_id = next(
+                (
+                    i
+                    for name, s, i in added
+                    if name == bank.name and _has_signals(s, signals)
+                ),
+                None,
+            )
+            if content_id is None:
+                content_id = _content_in_bank(settings, bank.name, signals)
             if content_id is None:
                 content_id = settings.banks.bank_add_content(bank.name, signals)
-                # So it matches now, rather than after the next rebuild. Not
-                # the stored created_ts, which isn't returned, but at most a
-                # second off, and only the index checkpoint uses it.
-                ts = int(time.time())
-                for s_type, val in signals.items():
-                    settings.indices.add_bank_content(
-                        s_type,
-                        [
-                            BankContentIterationItem(
-                                s_type.get_name(), val, content_id, ts
-                            )
-                        ],
-                    )
+                added.append((bank.name, signals, content_id))
             print(bank.name, content_id)
 
     def _read_contents(
@@ -304,6 +311,11 @@ def _content_in_bank(
         if all(stored[content_id].get(n) == v for n, v in wanted.items()):
             return content_id
     return None
+
+
+def _has_signals(content: TSignals, signals: TSignals) -> bool:
+    """Whether content has all of these signals, with the same values"""
+    return all(content.get(s_type) == val for s_type, val in signals.items())
 
 
 def _fetch_hint(

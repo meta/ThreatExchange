@@ -438,6 +438,11 @@ def test_bank_yield_content(tmp_path: Path) -> None:
     assert items() == everything
     assert items(batch_size=1) == everything
     assert items(signal_type=VideoMD5Signal) == [everything[0], everything[2]]
+    assert items(after_id=None) == everything
+    assert items(after_id=0) == everything
+    assert items(after_id=a) == everything[2:]
+    assert items(after_id=b, signal_type=VideoMD5Signal) == []
+    assert items(after_id=gone) == []
 
     # Can be written to while iterating
     for item in state.bank_yield_content(batch_size=1):
