@@ -10,6 +10,7 @@ import typing as t
 from threatexchange.cli.storage.deprecated.legacy_fetched_state import CliSimpleState
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
+    record_key_to_str,
 )
 from threatexchange.exchanges.fetch_state import FetchDelta
 from threatexchange.exchanges.signal_exchange_api import (
@@ -43,13 +44,22 @@ def replace_exchange_store_with_legacy_state(
     Turn a collab's records and checkpoint in the exchange store into legacy
     fetched state, and delete the exchange store: as if fetched by a release
     from before it existed.
+
+    The exchange store doesn't keep fetch order, and yields records in its
+    dbm's order, which differs between dbm backends. So the records are
+    written in key order, and copying them back gives content ids in that
+    order.
     """
     store = FileExchangeAndBankStore(list(apis), state_dir)
     collab = store.exchange_get(collab_name)
     assert collab is not None
     checkpoint = store.exchange_get_fetch_checkpoint(collab_name)
     assert checkpoint is not None
-    delta = FetchDelta(dict(store.exchange_yield_data(collab_name)), checkpoint)
+    records = sorted(
+        store.exchange_yield_data(collab_name),
+        key=lambda item: record_key_to_str(item[0]),
+    )
+    delta = FetchDelta(dict(records), checkpoint)
     api_cls = store.exchange_apis_get_installed()[collab.api]
     shutil.rmtree(store.exchange_status_dir)
     shutil.rmtree(store.exchange_data_dir)
