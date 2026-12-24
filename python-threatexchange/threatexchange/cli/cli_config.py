@@ -28,10 +28,12 @@ from threatexchange.cli.demo_mode import (
     is_demo_collab,
     make_demo_collab,
 )
-from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.history_store import FileHistoryStore
-from threatexchange.cli.storage.fetch_store_accessor import FetchStoreAccessor
 from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
+from threatexchange.cli.storage.deprecated.legacy_fetch_store_accessor import (
+    FetchStoreAccessor,
+)
+from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexStore
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
 )
@@ -148,11 +150,12 @@ class CLISettings:
         self._state = cli_state
         self._demo_message_printed = False
         self._config: t.Optional[CLiConfig] = None
-        # Payloads are fetched records. Being replaced by indices, below.
-        self.index = CliIndexStore(cli_state.index_dir)
+        # Deprecated: payloads are fetched records. Being replaced by indices.
+        self.legacy_index = CliIndexStore(cli_state.index_dir)
         # Payloads are bank content ids. Only label reads these so far.
         self.indices = FileSignalTypeIndexStore(cli_state.index_dir)
-        self.fetched_state = FetchStoreAccessor(
+        # Deprecated: being replaced by exchanges
+        self.legacy_fetched_state = FetchStoreAccessor(
             lambda: cli_state.fetched_state_dir,
             mapping.exchange.api_by_name,
             lambda: list(self.exchanges.exchanges_get().values()),

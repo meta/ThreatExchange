@@ -218,7 +218,7 @@ class MatchCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         inputs = self._resolve_inputs(settings)
 
-        if not settings.index.list():
+        if not settings.legacy_index.list():
             if settings.has_configured_exchanges():
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
@@ -230,7 +230,7 @@ class MatchCommand(command_base.Command):
             if self.only_signal not in (None, s_type):
                 return None
             if s_type not in indices:
-                indices[s_type] = settings.index.load(s_type)
+                indices[s_type] = settings.legacy_index.load(s_type)
                 if indices[s_type] is None:
                     logging.info("No index for %s, skipping", s_type.get_name())
             return indices[s_type]

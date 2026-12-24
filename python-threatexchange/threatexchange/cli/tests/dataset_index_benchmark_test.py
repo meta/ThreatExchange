@@ -8,7 +8,7 @@ import typing as t
 import pytest
 
 from threatexchange.cli import dataset_index_benchmark_cmd as benchmark
-from threatexchange.cli.cli_state import CliIndexStore
+from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexStore
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.signal_type.index import (
     IndexMatch,

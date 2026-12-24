@@ -1,5 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+"""
+The legacy CLI fetched state: every record of a collab in one pickle.
+
+Deprecated: replaced by the records in FileExchangeAndBankStore.
+"""
+
 import logging
 import pathlib
 import pickle

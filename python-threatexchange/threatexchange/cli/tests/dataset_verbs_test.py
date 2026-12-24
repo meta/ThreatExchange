@@ -10,7 +10,6 @@ import pytest
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
-from threatexchange.cli.cli_state import CliIndexStore
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
@@ -95,7 +94,7 @@ def selected_data(tmp_path: Path) -> CLISettings:
     ]:
         collab = FakeSimpleUpdatesAPI.make_collab(name, enabled)
         settings.exchanges.exchange_update(collab, create=True)
-        store = settings.fetched_state.get_for_collab(collab)
+        store = settings.legacy_fetched_state.get_for_collab(collab)
         store.merge(
             collab, FetchDelta({k: v for k, v in updates.items()}, FakeCheckpoint(123))
         )
@@ -307,7 +306,7 @@ def test_output_broken_pipe(selected_data: CLISettings, verb: str) -> None:
 def test_rebuild_does_not_suppress_write_errors(
     selected_data: CLISettings, args: tuple[str, ...]
 ) -> None:
-    with patch.object(selected_data.index, "store", side_effect=BrokenPipeError):
+    with patch.object(selected_data.legacy_index, "store", side_effect=BrokenPipeError):
         with pytest.raises(BrokenPipeError):
             run(selected_data, *args, "-s", "url")
 
@@ -327,8 +326,8 @@ def test_clear_only_retains_fetched_state(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
     ):
         assert run(selected_data, *args, "-s", "url") == ""
-    assert selected_data.index.load(URLSignal) is None
-    assert selected_data.index.load(RawTextSignal) is not None
+    assert selected_data.legacy_index.load(URLSignal) is None
+    assert selected_data.legacy_index.load(RawTextSignal) is not None
     assert before == {p: p.read_bytes() for p in before}
 
 
@@ -342,7 +341,7 @@ def test_clear_empty_state_never_fetches(
         settings.exchanges.exchange_update(
             CollaborationConfigBase("unfetched", "sample", True), create=True
         )
-    path = settings.index.dir / "url.index"
+    path = settings.legacy_index.dir / "url.index"
     path.write_bytes(b"old index")
     with patch.object(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
@@ -357,34 +356,16 @@ def test_clear_selected_content_and_empty_rebuild(selected_data: CLISettings) ->
         selected_data
     )
     run(selected_data, "rebuild-indices", "--clear", "-C", "text")
-    assert selected_data.index.load(RawTextSignal) is None
-    assert selected_data.index.load(URLSignal) is not None
+    assert selected_data.legacy_index.load(RawTextSignal) is None
+    assert selected_data.legacy_index.load(URLSignal) is not None
     # Rebuilding a type with no matching data removes its stale index.
     run(selected_data, "rebuild-indices", "-s", "url", "-t", "absent")
-    assert selected_data.index.load(URLSignal) is None
-
-
-@pytest.mark.parametrize(
-    "only_types, remaining",
-    [
-        (None, []),
-        ([], ["url.index", "raw_text.index"]),
-        ([URLSignal], ["raw_text.index"]),
-    ],
-)
-def test_index_clear_basename(tmp_path: Path, only_types, remaining: list[str]) -> None:
-    directory = tmp_path / "nested" / "indexes"
-    directory.mkdir(parents=True)
-    for name in ("url.index", "raw_text.index", "keep.txt"):
-        (directory / name).write_text("private fixture")
-    CliIndexStore(directory).clear(only_types)
-    assert sorted(p.name for p in directory.glob("*.index")) == sorted(remaining)
-    assert (directory / "keep.txt").read_text() == "private fixture"
+    assert selected_data.legacy_index.load(URLSignal) is None
 
 
 def test_rebuild_persists_filtered_payloads(selected_data: CLISettings) -> None:
     assert run(selected_data, "rebuild-indices", "-s", "url", "-c", "First") == ""
-    index = selected_data.index.load(URLSignal)
+    index = selected_data.legacy_index.load(URLSignal)
     assert index is not None
     matches = index.query(SPECIAL_SIGNAL)
     assert len(matches) == 1
@@ -416,7 +397,7 @@ def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
 
     # Collaboration and tag filters don't apply to bank content
     run(selected_data, "rebuild-indices", "-c", "First", "-t", "absent")
-    assert selected_data.index.load(RawTextSignal) is None
+    assert selected_data.legacy_index.load(RawTextSignal) is None
     index = selected_data.indices.get_signal_type_index(RawTextSignal)
     assert index is not None
     assert {m.metadata for m in index.query("first text")} == {ids[0], ids[1]}

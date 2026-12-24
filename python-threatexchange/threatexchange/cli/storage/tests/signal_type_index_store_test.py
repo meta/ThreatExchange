@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from threatexchange.cli.cli_state import CliIndexStore
+from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexStore
 from threatexchange.cli.storage.signal_type_index_store import FileSignalTypeIndexStore
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.url import URLSignal

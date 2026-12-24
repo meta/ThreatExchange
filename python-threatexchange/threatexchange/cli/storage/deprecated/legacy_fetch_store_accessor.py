@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import pathlib
 import typing as t
 
-from threatexchange.cli.storage.simple_fetched_state import CliSimpleState
+from threatexchange.cli.storage.deprecated.legacy_fetched_state import CliSimpleState
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPI,
