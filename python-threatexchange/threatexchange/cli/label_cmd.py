@@ -29,6 +29,9 @@ from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.signal_type.signal_base import FileHasher, SignalType
 from threatexchange.storage.interfaces import BankConfig
+from threatexchange.storage.signal_type_index_update import (
+    add_new_bank_content_to_index,
+)
 
 TSignals = t.Dict[t.Type[SignalType], str]
 
@@ -113,11 +116,16 @@ class _LabelCommandBase(command_base.Command):
 
         # Match everything first, so nothing is stored if any input fails
         matches = [self._get_matches(settings, *c) for c in contents]
+        added: t.List[t.Tuple[str, TSignals, int]] = []
         for (_, signals), records in zip(contents, matches):
             for record in records:
                 self._set_opinion(settings, record)
             if self.bank:
-                self._add_to_banks(settings, signals, records)
+                self._add_to_banks(settings, signals, records, added)
+        # So what was added matches now, rather than after the next rebuild.
+        # Once per signal type, since each update reads the bank's ids.
+        for s_type in {s for _, signals, _ in added for s in signals}:
+            add_new_bank_content_to_index(s_type, settings.banks, settings.indices)
 
     def _get_matches(
         self, settings: CLISettings, source: str, signals: TSignals
@@ -153,18 +161,31 @@ class _LabelCommandBase(command_base.Command):
         settings: CLISettings,
         signals: TSignals,
         records: t.Sequence["_MatchedRecord"],
+        added: t.List[t.Tuple[str, TSignals, int]],
     ) -> None:
+        """Add to banks, and to added as (bank name, signals, content id)"""
         banks = self._fixed_banks()
         if banks is None:
             # Several records can be from the same exchange
             exchanges = {r.exchange.name: r.exchange for r in records}
             banks = [self._bank_for(e) for e in exchanges.values()]
-        # TODO: Skip content already in the bank, once content added here is
-        # in the indices without rebuilding them.
         for bank in banks:
             if settings.banks.get_bank(bank.name) is None:
                 settings.banks.bank_update(bank, create=True)
-            content_id = settings.banks.bank_add_content(bank.name, signals)
+            # Content added by this command isn't in the indices yet
+            content_id = next(
+                (
+                    i
+                    for name, s, i in added
+                    if name == bank.name and _has_signals(s, signals)
+                ),
+                None,
+            )
+            if content_id is None:
+                content_id = _content_in_bank(settings, bank.name, signals)
+            if content_id is None:
+                content_id = settings.banks.bank_add_content(bank.name, signals)
+                added.append((bank.name, signals, content_id))
             print(bank.name, content_id)
 
     def _read_contents(
@@ -264,6 +285,39 @@ def _match_records(
     return sorted(ret, key=lambda r: (r.exchange.name, r.key))
 
 
+def _content_in_bank(
+    settings: CLISettings, bank_name: str, signals: TSignals
+) -> t.Optional[int]:
+    """
+    The id of content in the bank with all of these signals, if there is any.
+
+    It's found through the indices, which are current for content added by
+    label. Content added by earlier versions isn't in them until a rebuild.
+    """
+    candidates: t.Set[int] = set()
+    for s_type, val in signals.items():
+        index = settings.indices.get_signal_type_index(s_type)
+        if index is not None:
+            candidates.update(m.metadata for m in index.query(val))
+    in_bank = [
+        c.id
+        for c in settings.banks.bank_content_get(candidates)
+        if c.bank.name == bank_name
+    ]
+    stored = settings.banks.bank_content_get_signals(in_bank)
+    wanted = {s_type.get_name(): val for s_type, val in signals.items()}
+    for content_id in sorted(in_bank):
+        # Indices can match near values, but only the same value is a repeat
+        if all(stored[content_id].get(n) == v for n, v in wanted.items()):
+            return content_id
+    return None
+
+
+def _has_signals(content: TSignals, signals: TSignals) -> bool:
+    """Whether content has all of these signals, with the same values"""
+    return all(content.get(s_type) == val for s_type, val in signals.items())
+
+
 def _fetch_hint(
     settings: CLISettings,
     signals: TSignals,
@@ -294,8 +348,10 @@ class LabelConfirmedCommand(_LabelCommandBase):
 
     With --bank, also adds the content to the <EXCHANGE>-CONFIRMED bank of
     the --exchange, or of each exchange it matches, and prints "<bank> <id>"
-    for each content added. Content must match, unless both --bank and
-    --exchange are given.
+    for each content added. Content that a bank already has, with the same
+    signals, isn't added again, and its id is printed. It matches as soon as
+    it's added. Content must match, unless both --bank and --exchange are
+    given.
     """
 
     _OPINION = SignalOpinionCategory.POSITIVE_CLASS
@@ -319,8 +375,10 @@ class LabelIgnoreCommand(_LabelCommandBase):
 
     With --bank, also adds the content to the <EXCHANGE>-IGNORE bank of the
     --exchange, or of each exchange it matches, and prints "<bank> <id>"
-    for each content added. Content must match, unless both --bank and
-    --exchange are given.
+    for each content added. Content that a bank already has, with the same
+    signals, isn't added again, and its id is printed. It matches as soon as
+    it's added. Content must match, unless both --bank and --exchange are
+    given.
 
     With --global, only adds it to the GLOBAL-IGNORE bank, which applies to
     every exchange, and stores no opinions.

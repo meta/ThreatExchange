@@ -3,6 +3,7 @@
 """File-backed storage for indices of bank content."""
 
 import logging
+import os
 import pathlib
 import pickle
 import typing as t
@@ -29,8 +30,8 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
     """
     Stores one file per signal type: its index of bank content ids.
 
-    Each file is a pickled _StoredIndex. What was loaded is cached, including
-    that there is no index.
+    Each file is a pickled _StoredIndex. What was loaded or stored is
+    cached, including that there is no index.
     """
 
     # CliIndexStore keeps its indices in the same directory, as .index files
@@ -69,11 +70,14 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
         index: SignalTypeIndex,
         checkpoint: SignalTypeIndexBuildCheckpoint,
     ) -> None:
-        self._cache.pop(signal_type, None)
-        with self._index_file(signal_type).open("wb") as fout:
-            pickle.dump(
-                _StoredIndex(checkpoint, index), fout, protocol=pickle.HIGHEST_PROTOCOL
-            )
+        stored = _StoredIndex(checkpoint, index)
+        path = self._index_file(signal_type)
+        # Replaced in one step, so an interrupted write leaves the old index
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("wb") as fout:
+            pickle.dump(stored, fout, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+        self._cache[signal_type] = stored
 
     def get_last_index_build_checkpoint(
         self, signal_type: type[SignalType]
