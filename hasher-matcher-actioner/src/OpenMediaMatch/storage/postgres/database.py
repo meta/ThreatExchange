@@ -10,7 +10,6 @@ references which are meant to be reaped at some future time.
 """
 
 import datetime
-import io
 import json
 import re
 import logging
@@ -32,6 +31,7 @@ from sqlalchemy import (
     UniqueConstraint,
     BigInteger,
     event,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import OID
@@ -438,6 +438,11 @@ class ExchangeData(db.Model):  # type: ignore[name-defined]
     __table_args__ = (UniqueConstraint("collab_id", "fetch_id"),)
 
 
+# Mode for opening a large object read-only, from postgres's libpq/libpq-fs.h
+_LOBJ_INV_READ = 0x40000
+_LOBJ_READ_CHUNK_BYTES = 1024 * 1024
+
+
 class SignalIndex(db.Model):  # type: ignore[name-defined]
     """
     Table for storing the large indices and their build status.
@@ -468,11 +473,15 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         """
         if session is None:
             session = get_read_session()
+        # Look up the oid again as part of the query. A new build could have
+        # replaced the lobj since we read this record.
         count = session.execute(
             text(
-                "SELECT count(1) FROM pg_largeobject_metadata "
-                + f"WHERE oid = {self.serialized_index_large_object_oid};"
-            )
+                "SELECT count(1) FROM pg_largeobject_metadata WHERE oid = "
+                "(SELECT serialized_index_large_object_oid "
+                "FROM signal_index WHERE id = :id);"
+            ),
+            {"id": self.id},
         ).scalar_one()
         return count == 1
 
@@ -498,35 +507,38 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
 
         store_start_time = time.time()
         # Deep dark magic - direct access postgres large object API
-        raw_conn = db.engine.raw_connection()
-        try:
-            l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
-            self._log(
-                "imported tmpfile as lobject oid %d took %s",
-                l_obj.oid,
-                duration_to_human_str(time.time() - store_start_time),
+        # Use the connection of the session, so that the new lobject, the record
+        # pointing to it, and the removal of the old lobject commit as one.
+        # Otherwise other processes can see a record without its lobject.
+        session = get_write_session()
+        raw_conn = session.connection().connection
+        l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
+        self._log(
+            "imported tmpfile as lobject oid %d took %s",
+            l_obj.oid,
+            duration_to_human_str(time.time() - store_start_time),
+        )
+        if self.serialized_index_large_object_oid is not None:
+            # Another process could have stored an index since we read this record.
+            # Get the lobject of that one, and lock the record until we commit.
+            session.refresh(
+                self, ["serialized_index_large_object_oid"], with_for_update=True
             )
-            if self.serialized_index_large_object_oid is not None:
-                if self.index_lobj_exists(session=get_write_session()):
-                    old_obj = raw_conn.lobject(
-                        self.serialized_index_large_object_oid, "n"
-                    )
-                    self._log("deallocating old lobject %d", old_obj.oid)
-                    old_obj.unlink()
-                else:
-                    self._log(
-                        "old lobject %d doesn't exist? "
-                        + "This might be a previous partial failure",
-                        self.serialized_index_large_object_oid,
-                        level=logging.WARNING,
-                    )
+            if self.index_lobj_exists(session=session):
+                old_obj = raw_conn.lobject(self.serialized_index_large_object_oid, "n")
+                self._log("deallocating old lobject %d", old_obj.oid)
+                old_obj.unlink()
+            else:
+                self._log(
+                    "old lobject %d doesn't exist? "
+                    + "This might be a previous partial failure",
+                    self.serialized_index_large_object_oid,
+                    level=logging.WARNING,
+                )
 
-            self.serialized_index_large_object_oid = l_obj.oid
-            db.session.add(self)
-            raw_conn.commit()
-        finally:
-            # explicitly close the raw connection to free memory
-            raw_conn.close()
+        self.serialized_index_large_object_oid = l_obj.oid
+        session.add(self)
+        session.commit()
 
         self._log(
             "commited new index, %d signals %s took %s",
@@ -550,50 +562,55 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         """
         Reads the serialized index from the read replica via large object API.
 
-        When using read/write replicas, as long as we read this object
-        and its ID from the same db (including replicas), the lobj should be there,
-        as the lobj is written before the record with the ID.
-
-        However, it is still possible to get an error due to races with the
-        garbage collection process that deletes lobjs.
+        A new build can replace the lobj, and delete the old one, at any time.
+        Postgres lets us finish reading an lobj that we already have open, even
+        if it gets deleted, so look up the oid and open the lobj in a single
+        statement. Beware of anything that opens it by oid again after that,
+        like export() in psycopg2. On a replica, postgres can still cancel a
+        read that takes long, see max_standby_streaming_delay.
         """
-        oid = self.serialized_index_large_object_oid
-        assert oid is not None
         # If we were being fully proper, we would get the SignalType
         # class and use that index to compare them. However, every existing
         # index as of 10/2/2023 is using pickle, which will produce the right
         # class no matter which interface we call it on.
         # I'm sorry future debugger finding this comment.
         load_start_time = time.time()
-        raw_conn = db.engines["read"].raw_connection()
-        try:
-            l_obj = raw_conn.lobject(oid, "rb")
+        session = get_read_session()
+        oid, lobj_fd = session.execute(
+            select(
+                SignalIndex.serialized_index_large_object_oid,
+                func.lo_open(
+                    SignalIndex.serialized_index_large_object_oid, _LOBJ_INV_READ
+                ),
+            ).where(SignalIndex.id == self.id)
+        ).one()
+        assert oid is not None
 
-            with tempfile.NamedTemporaryFile("rb") as tmpfile:
-                self._log(
-                    "importing lobject oid %d to tmpfile %s", l_obj.oid, tmpfile.name
-                )
-                l_obj.export(tmpfile.name)
-                tmpfile.seek(0, io.SEEK_END)
-                self._log(
-                    "downloading %s to tmpfile took %s",
-                    _human_friendly_bytesize(tmpfile.tell()),
-                    duration_to_human_str(time.time() - load_start_time),
-                )
-                tmpfile.seek(0)
+        with tempfile.NamedTemporaryFile("w+b") as tmpfile:
+            self._log("importing lobject oid %d to tmpfile %s", oid, tmpfile.name)
+            while chunk := session.scalar(
+                select(func.loread(lobj_fd, _LOBJ_READ_CHUNK_BYTES))
+            ):
+                tmpfile.write(chunk)
+            # End the transaction, since deserializing can take long, and a replica
+            # disconnects us if we hold on to a deleted lobject for too long.
+            session.connection().connection.commit()
+            self._log(
+                "downloading %s to tmpfile took %s",
+                _human_friendly_bytesize(tmpfile.tell()),
+                duration_to_human_str(time.time() - load_start_time),
+            )
+            tmpfile.seek(0)
 
-                deserialize_start = time.time()
-                index = t.cast(
-                    SignalTypeIndex[int],
-                    SignalTypeIndex.deserialize(t.cast(t.BinaryIO, tmpfile.file)),
-                )
-                self._log(
-                    "deserialize took %s",
-                    duration_to_human_str(time.time() - deserialize_start),
-                )
-        finally:
-            # explicitly close the raw connection to free memory
-            raw_conn.close()
+            deserialize_start = time.time()
+            index = t.cast(
+                SignalTypeIndex[int],
+                SignalTypeIndex.deserialize(t.cast(t.BinaryIO, tmpfile.file)),
+            )
+            self._log(
+                "deserialize took %s",
+                duration_to_human_str(time.time() - deserialize_start),
+            )
 
         self._log(
             "loading signal index took %s",

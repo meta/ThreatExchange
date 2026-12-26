@@ -204,6 +204,25 @@ def test_load_signal_index_uses_read_engine(app: Flask) -> None:
     mock_write.assert_not_called()
 
 
+def test_load_signal_index_uses_connection_of_read_session(app: Flask) -> None:
+    """
+    With load balanced read replicas, another connection could be to a replica
+    that doesn't have the lobj for this record yet.
+    """
+    _create_index_record()
+    read_engine = database.db.engines["read"]
+
+    with patch.object(
+        read_engine, "raw_connection", wraps=read_engine.raw_connection
+    ) as mock_read:
+        db_record = (
+            database.get_read_session().execute(select(database.SignalIndex))
+        ).scalar_one()
+        db_record.load_signal_index()
+
+    mock_read.assert_called_once()
+
+
 def test_index_lobj_exists_uses_read_session_by_default(app: Flask) -> None:
     db_record = _create_index_record()
 
