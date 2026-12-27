@@ -44,7 +44,6 @@ from threatexchange.exchanges.impl.ncmec_api import (
 )
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIISignalMetadata
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
-from threatexchange.exchanges.write_api_mixins import ExchangeRecordRef
 from threatexchange.exchanges.tests.fake_exchange import (
     FakeCheckpoint,
     FakeIdKeyedAPI,
@@ -495,11 +494,11 @@ def test_set_opinion(tmp_path: pathlib.Path) -> None:
     assert local.opinion_ts is not None
 
     # The same opinion adds signal types, and needs syncing again
-    _set_record_local(store, "EX", 1, opinion_synced=True, last_sync_error="x")
+    _set_record_local(store, "EX", 1, opinion_synced=True)
     store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
     local = _record_local(store, "EX", 1)
     assert local.opinion_signal_types == ["pdq", "video_md5"]
-    assert (local.opinion_synced, local.last_sync_error) == (False, None)
+    assert not local.opinion_synced
 
     # Another opinion replaces it
     store.exchange_set_opinion("EX", 1, negative, [PdqSignal])
@@ -516,137 +515,67 @@ def test_set_opinion(tmp_path: pathlib.Path) -> None:
         store.exchange_set_opinion("NOPE", 1, positive, [PdqSignal])
 
 
-def _pending(
-    store: FileExchangeAndBankStore, name: str = "EX", **kwargs: t.Any
-) -> t.Dict[t.Any, iface.PendingRecordShare]:
-    return {p.record.key: p for p in store.exchange_get_pending_shares(name, **kwargs)}
-
-
-def test_mark_matched(tmp_path: pathlib.Path) -> None:
+def test_match_opinion(tmp_path: pathlib.Path) -> None:
+    """ON_PLATFORM records a match, but never replaces an opinion"""
     store = _store(tmp_path)
     collab = _exchange(store)
-    record = FakeIdRecord(pdq=PDQ_A)
-    store.exchange_commit_fetch(collab, None, {1: record, 2: record}, CP1)
-    content = _bank_content(store, "EX")
-    assert _pending(store) == {}
-
-    assert store.exchange_mark_matched("EX", 1, [PdqSignal])
-    local = _record_local(store, "EX", 1)
-    assert local.pending_seen_ts is not None
-    assert local.seen_signal_types == ["pdq"]
-    assert _pending(store) == {
-        1: iface.PendingRecordShare("EX", ExchangeRecordRef(1, record, [PdqSignal]))
-    }
-
-    # Matching again keeps the first time, and adds signal types
-    _set_record_local(store, "EX", 1, pending_seen_ts=5)
-    assert store.exchange_mark_matched("EX", 1, [VideoMD5Signal])
-    local = _record_local(store, "EX", 1)
-    assert (local.pending_seen_ts, local.seen_signal_types) == (5, ["pdq", "video_md5"])
-
-    # What was fetched isn't changed
-    assert store.exchange_get_data("EX", 1) == record
-    assert _bank_content(store, "EX") == content
-    with pytest.raises(KeyError, match="No data"):
-        store.exchange_mark_matched("EX", 3, [PdqSignal])
-    with pytest.raises(KeyError, match="No such collaboration"):
-        store.exchange_mark_matched("NOPE", 1, [PdqSignal])
-
-
-def test_opinion_covers_match(tmp_path: pathlib.Path) -> None:
-    """Feedback is shared instead of a match, whether it's shared yet or not"""
-    store = _store(tmp_path)
-    collab = _exchange(store)
-    store.exchange_commit_fetch(collab, None, {1: FakeIdRecord(pdq=PDQ_A)}, CP1)
+    store.exchange_commit_fetch(
+        collab, None, {i: FakeIdRecord(pdq=PDQ_A) for i in (1, 2)}, CP1
+    )
+    matched = SignalOpinionCategory.ON_PLATFORM
     positive = SignalOpinionCategory.POSITIVE_CLASS
 
-    # A pending match stops being pending once there's an opinion
-    assert store.exchange_mark_matched("EX", 1, [PdqSignal])
-    store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
-    assert _pending(store) == {}
-    # And a later match isn't stored
-    _set_record_local(store, "EX", 1, pending_seen_ts=None)
-    assert not store.exchange_mark_matched("EX", 1, [PdqSignal])
-    assert _record_local(store, "EX", 1).pending_seen_ts is None
-
-
-def test_share_result(tmp_path: pathlib.Path) -> None:
-    store = _store(tmp_path)
-    collab = _exchange(store)
-    record = FakeIdRecord(pdq=PDQ_A)
-    store.exchange_commit_fetch(collab, None, {1: record}, CP1)
-    store.exchange_mark_matched("EX", 1, [PdqSignal])
-    [item] = _pending(store).values()
-
-    # A failure stays pending, with its error
-    store.exchange_record_share_result(item, "ValueError: " + "x" * 1000)
-    [item] = _pending(store).values()
-    assert item.last_sync_error is not None
-    assert item.last_sync_error.startswith("ValueError: x")
-    assert len(item.last_sync_error) == 500
-
-    # Success isn't pending, and the record isn't matched again
-    store.exchange_record_share_result(item, None)
+    store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
     local = _record_local(store, "EX", 1)
-    assert (local.pending_seen_ts, local.last_sync_error) == (None, None)
-    assert local.seen_shared_ts is not None
-    assert _pending(store) == {}
-    assert not store.exchange_mark_matched("EX", 1, [PdqSignal])
-    assert _pending(store) == {}
+    assert (local.opinion, local.opinion_synced) == ("ON_PLATFORM", False)
+    assert local.opinion_signal_types == ["pdq"]
 
-    # Fetching keeps it
-    store.exchange_commit_fetch(collab, CP1, {1: FakeIdRecord(pdq=PDQ_B)}, CP1)
-    assert _record_local(store, "EX", 1).seen_shared_ts == local.seen_shared_ts
+    # Matching again changes nothing, whether the match was shared or not
+    store.exchange_set_opinion("EX", 1, matched, [VideoMD5Signal])
+    assert _record_local(store, "EX", 1) == local
+    _set_record_local(store, "EX", 1, opinion_synced=True)
+    store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    assert _record_local(store, "EX", 1).opinion_synced
 
-    # A result for a record deleted meanwhile does nothing
-    store.exchange_commit_fetch(collab, CP1, {1: None}, CP1)
-    store.exchange_record_share_result(item, None)
-    assert _pending(store) == {}
+    # Feedback replaces a match
+    store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
+    local = _record_local(store, "EX", 1)
+    assert (local.opinion, local.opinion_synced) == ("POSITIVE_CLASS", False)
 
-
-def test_pending_shares(tmp_path: pathlib.Path) -> None:
-    store = _store(tmp_path)
-    # No records fetched yet
-    _exchange(store, name="EMPTY")
-    assert _pending(store, "EMPTY") == {}
-    with pytest.raises(KeyError, match="No such collaboration"):
-        _pending(store, "NOPE")
-
-    collab = _exchange(store)
-    records = {i: FakeIdRecord(pdq=PDQ_A) for i in range(1, 5)}
-    store.exchange_commit_fetch(collab, None, records, CP1)
-    for i in (1, 2, 3):
-        store.exchange_mark_matched("EX", i, [PdqSignal])
-    # A signal type the store no longer has is left out
-    _set_record_local(store, "EX", 3, seen_signal_types=["gone", "pdq"])
-
-    assert set(_pending(store)) == {1, 2, 3}
-    assert _pending(store)[3].record.matched_signal_types == [PdqSignal]
-    # Keys limit them, and ones with nothing pending or no record are skipped
-    assert set(_pending(store, keys=[2, 3, 4, 99])) == {2, 3}
-    assert _pending(store, keys=[]) == {}
+    # A match doesn't replace feedback, shared or not
+    store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    assert _record_local(store, "EX", 1) == local
+    store.exchange_set_opinion("EX", 2, positive, [PdqSignal])
+    _set_record_local(store, "EX", 2, opinion_synced=True)
+    store.exchange_set_opinion("EX", 2, matched, [PdqSignal])
+    local = _record_local(store, "EX", 2)
+    assert (local.opinion, local.opinion_synced) == ("POSITIVE_CLASS", True)
 
 
 def test_old_record_local_state_loads() -> None:
-    """State stored before matches were recorded has none pending"""
+    """State stored with fields that were removed still loads"""
     raw = json.dumps(
         {
             "value": {"owner": 1, "tags": [], "md5": None, "pdq": PDQ_A},
             "bank_content_id": 3,
             "local": {
-                "opinion": None,
-                "opinion_ts": None,
-                "opinion_signal_types": [],
-                "opinion_synced": True,
+                "opinion": "POSITIVE_CLASS",
+                "opinion_ts": 5,
+                "opinion_signal_types": ["pdq"],
+                "opinion_synced": False,
                 "pending_seen_ts": None,
                 "last_sync_error": None,
                 "fetch_generation": 2,
             },
         }
     ).encode()
-    local = febs._load_record(raw, FakeIdRecord).local
-    assert local == RecordLocalState(fetch_generation=2)
-    assert not local.pending_match
+    assert febs._load_record(raw, FakeIdRecord).local == RecordLocalState(
+        opinion="POSITIVE_CLASS",
+        opinion_ts=5,
+        opinion_signal_types=["pdq"],
+        opinion_synced=False,
+        fetch_generation=2,
+    )
 
 
 def _fetch(

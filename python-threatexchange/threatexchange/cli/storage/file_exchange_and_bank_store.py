@@ -31,7 +31,6 @@ from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPI,
     TSignalExchangeAPICls,
 )
-from threatexchange.exchanges.write_api_mixins import ExchangeRecordRef
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
@@ -43,11 +42,6 @@ _BANKS_KEY = "_banks"
 
 # How many fetched records to write to disk at a time
 _COMMIT_BATCH_SIZE = 1000
-
-_T = t.TypeVar("_T")
-
-# Longer errors from sharing with an exchange are cut to this length
-_MAX_SYNC_ERROR_LEN = 500
 
 
 @dataclass
@@ -105,62 +99,18 @@ class RecordLocalState:
     It's kept next to the API's record value, never inside it, so merging
     fetched updates (SignalExchangeAPI.fetch_value_merge) doesn't touch it.
     It's deleted with the record.
-
-    A record has at most one thing to share with its exchange: feedback if
-    it has an opinion, otherwise a match. Feedback says more than a match
-    does, so an opinion covers the match, even before it's shared.
     """
 
-    # Set by `tx label` (see exchange_set_opinion). Sending it to the API is
-    # a later stage.
+    # Our opinion of the record, to share with the exchange (see
+    # exchange_set_opinion): ON_PLATFORM for a match, or a label from
+    # `tx label`. Sending it to the API is a later stage.
     opinion: t.Optional[str] = None  # a SignalOpinionCategory name
     opinion_ts: t.Optional[int] = None
-    # Names of the signal types that labeled content matched the record on
+    # Names of the signal types that content matched the record on
     opinion_signal_types: t.List[str] = field(default_factory=list)
     opinion_synced: bool = True
-    # When content first matched the record, if that match is yet to be
-    # shared (see exchange_mark_matched)
-    pending_seen_ts: t.Optional[int] = None
-    # Names of the signal types that content matched the record on
-    seen_signal_types: t.List[str] = field(default_factory=list)
-    # When the exchange accepted our match
-    seen_shared_ts: t.Optional[int] = None
-    # Why the last attempt to share failed
-    last_sync_error: t.Optional[str] = None
     # See _ExchangeStatus.fetch_generation
     fetch_generation: int = 0
-
-    @property
-    def pending_match(self) -> bool:
-        """Whether there's a match to share, not covered by an opinion"""
-        return self.pending_seen_ts is not None and self.opinion is None
-
-    def mark_matched(
-        self, signal_types: t.Iterable[t.Type[SignalType]], now: int
-    ) -> bool:
-        """
-        Note that content matched the record, to share. Return whether that
-        match is pending.
-
-        Nothing changes if a match was already shared, or the record has an
-        opinion. A pending match keeps its time, and adds the signal types.
-        """
-        if self.seen_shared_ts is not None or self.opinion is not None:
-            return False
-        if self.pending_seen_ts is None:
-            self.pending_seen_ts = now
-        names = {s.get_name() for s in signal_types}
-        self.seen_signal_types = sorted(names.union(self.seen_signal_types))
-        return True
-
-    def set_match_result(self, error: t.Optional[str], now: int) -> None:
-        """After trying to share the match: None if the exchange accepted it"""
-        if error is not None:
-            self.last_sync_error = error[:_MAX_SYNC_ERROR_LEN]
-            return
-        self.pending_seen_ts = None
-        self.seen_shared_ts = now
-        self.last_sync_error = None
 
     def set_opinion(
         self,
@@ -173,7 +123,12 @@ class RecordLocalState:
 
         If the earlier opinion was the same, its signal types are kept too,
         as they may not have been sent yet.
+
+        ON_PLATFORM (a match) never replaces an opinion, not even an earlier
+        ON_PLATFORM, so a match is shared once. Any other opinion replaces it.
         """
+        if opinion == SignalOpinionCategory.ON_PLATFORM and self.opinion is not None:
+            return
         names = {s.get_name() for s in signal_types}
         if self.opinion == opinion.name:
             names.update(self.opinion_signal_types)
@@ -181,7 +136,6 @@ class RecordLocalState:
         self.opinion_ts = now
         self.opinion_signal_types = sorted(names)
         self.opinion_synced = False
-        self.last_sync_error = None
 
 
 @dataclass
@@ -812,90 +766,6 @@ class FileExchangeAndBankStore(
 
         See RecordLocalState.set_opinion.
         """
-        now = int(time.time())
-        self._update_record_local(
-            collab_name,
-            key,
-            lambda local: local.set_opinion(opinion, signal_types, now),
-        )
-
-    def exchange_mark_matched(
-        self,
-        collab_name: str,
-        key: TUpdateRecordKey,
-        signal_types: t.Iterable[t.Type[SignalType]],
-    ) -> bool:
-        """See RecordLocalState.mark_matched."""
-        now = int(time.time())
-        return self._update_record_local(
-            collab_name, key, lambda local: local.mark_matched(signal_types, now)
-        )
-
-    def exchange_get_pending_shares(
-        self,
-        collab_name: str,
-        keys: t.Optional[t.Iterable[TUpdateRecordKey]] = None,
-    ) -> t.Iterator[iface.PendingRecordShare]:
-        """
-        Records with a match to share. Keys without a stored record are
-        skipped. Signal types this store doesn't know are left out.
-        """
-        record_cls = self._api_cls_for(collab_name).get_record_cls()
-        if not dbm.whichdb(str(self._exchange_data_path(collab_name))):
-            return
-        items: t.Iterable[t.Tuple[bytes, bytes]]
-        if keys is None:
-            items = iter_dbm_items(lambda: self._open_exchange_data(collab_name))
-        else:
-            db_keys = [record_key_to_str(k).encode() for k in keys]
-            with self._open_exchange_data(collab_name) as db:
-                items = [(k, db[k]) for k in db_keys if k in db]
-        types_by_name = {s.get_name(): s for s in self._signal_types}
-        for db_key, raw in items:
-            record = _load_record(raw, record_cls)
-            if not record.local.pending_match:
-                continue
-            signal_types = [
-                types_by_name[n]
-                for n in record.local.seen_signal_types
-                if n in types_by_name
-            ]
-            yield iface.PendingRecordShare(
-                collab_name,
-                ExchangeRecordRef(
-                    record_key_from_str(db_key.decode()), record.value, signal_types
-                ),
-                record.local.last_sync_error,
-            )
-
-    def exchange_record_share_result(
-        self, item: iface.PendingRecordShare, error: t.Optional[str]
-    ) -> None:
-        """
-        See RecordLocalState.set_match_result. If the record was deleted
-        meanwhile, its pending state went with it, so this does nothing.
-        """
-        now = int(time.time())
-        try:
-            self._update_record_local(
-                item.collab_name,
-                item.record.key,
-                lambda local: local.set_match_result(error, now),
-            )
-        except KeyError:
-            logging.info(
-                "Record %r of %s was deleted while sharing",
-                item.record.key,
-                item.collab_name,
-            )
-
-    def _update_record_local(
-        self,
-        collab_name: str,
-        key: TUpdateRecordKey,
-        update: t.Callable[[RecordLocalState], _T],
-    ) -> _T:
-        """Change a record's local state, or raise KeyError if no record."""
         record_cls = self._api_cls_for(collab_name).get_record_cls()
         db_key = record_key_to_str(key).encode()
         with self._open_exchange_data(collab_name) as db:
@@ -905,9 +775,8 @@ class FileExchangeAndBankStore(
                     f"No data for key {key!r} in collaboration {collab_name!r}"
                 )
             record = _load_record(raw, record_cls)
-            ret = update(record.local)
+            record.local.set_opinion(opinion, signal_types, int(time.time()))
             db[db_key] = _dump_record(record)
-        return ret
 
     # IBankStore
     #
