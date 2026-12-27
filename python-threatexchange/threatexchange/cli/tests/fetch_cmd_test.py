@@ -112,8 +112,8 @@ def test_fetch_writes_no_legacy_state(
     _write(exchange_file, PDQ_A)
     te_cli.cli_call("fetch")
     assert list((te_cli._state_dir / "fetched").rglob("*.pickle")) == []
-    # tx match reads the legacy index, which is still built
-    assert (te_cli._state_dir / "index" / "pdq.index").is_file()
+    # Nor legacy indices: tx match reads the bank content indices
+    assert list((te_cli._state_dir / "index").glob("*.index")) == []
     assert "pdq" in te_cli.cli_call("match", "pdq", PDQ_A)
 
 

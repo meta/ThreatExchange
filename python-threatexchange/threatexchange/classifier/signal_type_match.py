@@ -11,6 +11,7 @@ ids (see ISignalTypeIndexStore). A lookup:
 3. Drops content that is disabled (BankContentConfig.enabled).
 4. Drops content whose bank loses the coin flip on matching_enabled_ratio.
    There is one draw per query, shared by every bank, as in HMA's lookup().
+   With an exchange store, the bank of a disabled exchange is dropped too.
 5. Drops matches in ignore banks, and in the banks that they suppress
    (BankConfig.suppresses).
 """
@@ -44,6 +45,7 @@ from threatexchange.storage.interfaces import (
     BankConfig,
     IBankStore,
     IContentTypeConfigStore,
+    ISignalExchangeStore,
     ISignalTypeConfigStore,
     ISignalTypeIndexStore,
 )
@@ -93,6 +95,9 @@ class SignalTypeMatchClassifier(Classifier):
     in the config stores, so types from extensions work too.
 
     Only banks that match are in the result: there are no negative labels.
+
+    Each exchange has a bank with its name. With exchanges, a disabled
+    exchange's bank doesn't match, whatever its matching_enabled_ratio.
     """
 
     def __init__(
@@ -101,11 +106,13 @@ class SignalTypeMatchClassifier(Classifier):
         content_types: IContentTypeConfigStore,
         indices: ISignalTypeIndexStore,
         banks: IBankStore,
+        exchanges: t.Optional[ISignalExchangeStore] = None,
     ) -> None:
         self.signal_types = signal_types
         self.content_types = content_types
         self.indices = indices
         self.banks = banks
+        self.exchanges = exchanges
 
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
@@ -211,13 +218,30 @@ class SignalTypeMatchClassifier(Classifier):
                     "pass at most one of each type"
                 )
             signal_strs[signal_type] = str(signal)
+        return self.match_queries(
+            signal_strs, seed=seed, apply_ignore_banks=apply_ignore_banks
+        )
+
+    def match_queries(
+        self,
+        queries: t.Mapping[t.Type[SignalType], str],
+        *,
+        seed: t.Optional[t.Union[int, str]] = None,
+        apply_ignore_banks: bool = True,
+    ) -> ClassificationResult[BankMatchInfo]:
+        """
+        As match_signals(), with what to query each type's index with.
+
+        That's str(signal), except for MatchesStr types, which are queried
+        with the text to match rather than a signal.
+        """
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
-        for signal_type in signal_strs:
+        for signal_type in queries:
             index = self.indices.get_signal_type_index(signal_type)
             if index is not None:
                 indices[signal_type] = index
         return self._match(
-            signal_strs, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
+            queries, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
         )
 
     def _match(
@@ -252,10 +276,11 @@ class SignalTypeMatchClassifier(Classifier):
         # always does. HMA compares with ratio >= coinflip, which lets 0.0
         # through on a draw of exactly 0.0.
         coinflip = random.Random(seed).random()
+        disabled = self._disabled_exchanges()
         by_bank: t.Dict[str, t.List[BankMatch]] = {}
         suppressed: t.Set[str] = set()
         for content in self.banks.bank_content_get(hits):
-            if not content.enabled:
+            if not content.enabled or content.bank.name in disabled:
                 continue
             if not coinflip < content.bank.matching_enabled_ratio:
                 continue
@@ -273,6 +298,16 @@ class SignalTypeMatchClassifier(Classifier):
                 if bank_name not in suppressed
             }
         )
+
+    def _disabled_exchanges(self) -> t.Set[str]:
+        """The names of disabled exchanges, whose banks don't match."""
+        if self.exchanges is None:
+            return set()
+        return {
+            name
+            for name, collab in self.exchanges.exchanges_get().items()
+            if not collab.enabled
+        }
 
 
 def _is_closer(a: SignalSimilarityInfo, b: SignalSimilarityInfo) -> bool:

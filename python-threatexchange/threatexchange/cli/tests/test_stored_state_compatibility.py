@@ -48,6 +48,7 @@ def test_reopens_previous_release_state(
             "Expected the CLI to read historical state without fetching or rebuilding"
         )
 
+    rebuild = DatasetSubcommandsImpl.rebuild
     monkeypatch.setattr(FetchCommand, "execute", unexpected_refresh)
     monkeypatch.setattr(LocalFileSignalExchangeAPI, "fetch_iter", unexpected_refresh)
     monkeypatch.setattr(DatasetSubcommandsImpl, "rebuild", unexpected_refresh)
@@ -74,13 +75,35 @@ def test_reopens_previous_release_state(
     )
 
     query = tmp_path / "query.txt"
-    for signal_type, content_type, signals, miss, score in cases:
-        mode = () if signal_type == "raw_text" else ("-H",)
-        args = ("match", *mode, "-S", signal_type, content_type, str(query))
-        for signal in signals:
-            query.write_text(signal, encoding="utf-8")
-            assert cli.cli_call(*args).strip() == (
-                f"{signal_type} {score} (CompatSmoke) INVESTIGATION_SEED"
-            )
-        query.write_text(miss, encoding="utf-8")
-        assert cli.cli_call(*args).strip() == ""
+
+    def assert_matches() -> None:
+        for signal_type, content_type, signals, miss, score in cases:
+            mode = () if signal_type == "raw_text" else ("-H",)
+            args = ("match", *mode, "-S", signal_type, content_type, str(query))
+            for signal in signals:
+                query.write_text(signal, encoding="utf-8")
+                assert cli.cli_call(*args).strip() == (
+                    f"{signal_type} {score} (CompatSmoke) INVESTIGATION_SEED"
+                )
+            query.write_text(miss, encoding="utf-8")
+            assert cli.cli_call(*args).strip() == ""
+
+    assert_matches()
+
+    # Labeling builds bank content indices with only what it labeled, which
+    # must not hide the records fetched by the previous release
+    pdq_miss = cases[2][3]
+    cli.cli_call("label", "confirmed", "--bank", "-e", "CompatSmoke", "pdq", pdq_miss)
+    assert (state / "index/pdq.index2").is_file()
+    assert_matches()
+
+    # A full rebuild copies the records into banks, and replaces the indices
+    monkeypatch.setattr(DatasetSubcommandsImpl, "rebuild", rebuild)
+    cli.cli_call("dataset", "rebuild-indices")
+    assert list((state / "index").glob("*.index")) == []
+    assert sorted(p.name for p in (state / "index").glob("*.index2")) == [
+        "pdq.index2",
+        "raw_text.index2",
+        "video_md5.index2",
+    ]
+    assert_matches()

@@ -14,6 +14,7 @@ from threatexchange.classifier.signal_type_match import (
     BankMatchInfo,
     SignalTypeMatchClassifier,
 )
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
@@ -38,6 +39,7 @@ from threatexchange.signal_type.signal_base import (
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 from threatexchange.storage.interfaces import (
+    ISignalExchangeStore,
     BankConfig,
     BankContentConfig,
     BankContentIterationItem,
@@ -257,6 +259,27 @@ def test_index_match(store: FakeBankStore) -> None:
         VideoMD5Signal
     }
     assert matcher(store).match_signals([VideoMD5Signal.fromStr("f" * 32)]).labels == {}
+
+
+class FakeExchanges:
+    """Just enough of an ISignalExchangeStore for exchanges_get()."""
+
+    def __init__(self, **enabled: bool) -> None:
+        self.collabs = {
+            name: CollaborationConfigBase(name=name, api="fake", enabled=on)
+            for name, on in enabled.items()
+        }
+
+    def exchanges_get(self) -> t.Mapping[str, CollaborationConfigBase]:
+        return self.collabs
+
+
+def test_disabled_exchange_bank_does_not_match(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    b = store.add("B", {VideoMD5Signal: MD5})
+    m = matcher(store)
+    m.exchanges = t.cast(ISignalExchangeStore, FakeExchanges(A=False, B=True))
+    assert ids(m.match_signals([VideoMD5Signal.fromStr(MD5)])) == {"B": [b]}
 
 
 def test_match_on_several_signal_types(store: FakeBankStore) -> None:

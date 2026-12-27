@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import argparse
 import logging
 import pathlib
+import sys
 import typing as t
 import tempfile
 
@@ -26,6 +27,9 @@ from threatexchange.cli.content_input import (
     validate_signal,
 )
 from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    record_key_from_str,
+)
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -35,7 +39,6 @@ from threatexchange.signal_type.signal_base import (
     FileHasher,
 )
 from threatexchange.signal_type.index import (
-    IndexMatch,
     SignalTypeIndex,
     IndexMatchUntyped,
     SignalSimilarityInfo,
@@ -43,8 +46,7 @@ from threatexchange.signal_type.index import (
 )
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
-TMatcher = t.Callable[[pathlib.Path], t.List[IndexMatch]]
-TGetIndex = t.Callable[[t.Type[SignalType]], t.Optional[SignalTypeIndex]]
+THasIndex = t.Callable[[t.Type[SignalType]], bool]
 
 
 @dataclass
@@ -218,36 +220,26 @@ class MatchCommand(command_base.Command):
     def execute(self, settings: CLISettings) -> None:
         inputs = self._resolve_inputs(settings)
 
-        if not settings.legacy_index.list():
+        if not settings.legacy_index.list() and settings.indices.is_empty():
             if settings.has_configured_exchanges():
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
 
-        indices: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
-
-        def get_index(s_type: t.Type[SignalType]) -> t.Optional[SignalTypeIndex]:
-            if self.only_signal not in (None, s_type):
-                return None
-            if s_type not in indices:
-                indices[s_type] = settings.legacy_index.load(s_type)
-                if indices[s_type] is None:
-                    logging.info("No index for %s, skipping", s_type.get_name())
-            return indices[s_type]
+        matcher = _Matcher(settings, self.only_signal)
 
         with settings.history as history:
             for inp in inputs:
-                results: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]
-
+                queries: t.List[_Query]
                 if inp.path is None:
-                    results = _match_history_record(
-                        inp.record, inp.hash_types, get_index
+                    queries = _history_record_queries(
+                        inp.record, inp.hash_types, matcher.has_index
                     )
                 elif inp.content_type is None:
-                    results = _match_hashes(
+                    queries = _hash_queries(
                         inp.path,
                         inp.hash_types,
-                        get_index,
+                        matcher.has_index,
                         strip_prefix=inp.strip_prefix,
                     )
                 else:
@@ -259,25 +251,24 @@ class MatchCommand(command_base.Command):
                         inp.path,
                         ", ".join(s.get_name() for s in signal_types) or "None!",
                     )
-                    results = []
-                    for s_type in signal_types:
-                        index = get_index(s_type)
-                        if index is None:
-                            continue
-                        results.extend(
-                            (s_type, result)
-                            for result in _match_file(
-                                inp.path,
-                                s_type,
-                                index,
-                                inp.record,
-                                rotations=self.rotations,
-                            )
-                        )
+                    queries = _file_queries(
+                        inp.path,
+                        [s for s in signal_types if matcher.has_index(s)],
+                        inp.record,
+                        rotations=self.rotations,
+                    )
                     if inp.record.signal_type_name_to_signal:
                         self.stderr(f"m{inp.record.id}")
                         inp.record.content_type_name = inp.content_type.get_name()
                         history.append(inp.record)
+
+                results = [r for q in queries for r in matcher.match(q)]
+                if self.rotations:
+                    # By signal type, then rotation, as before
+                    type_order = list(
+                        dict.fromkeys(s for q in queries for s in q.signals)
+                    )
+                    results.sort(key=lambda r: type_order.index(r[0]))
 
                 seen = set()  # TODO - maybe take the highest certainty?
                 for s_type, r in results:
@@ -296,7 +287,7 @@ class MatchCommand(command_base.Command):
                             s_type.get_name(), distance_str, f"({collab})", fetched_data
                         )
 
-        if not any(indices.values()):
+        if not matcher.had_any_index:
             self.stderr("No data to match against")
 
     def _signal_types_for_content(
@@ -329,117 +320,270 @@ class MatchCommand(command_base.Command):
         return ret
 
 
-def _match_history_record(
+@dataclass
+class _Query:
+    """The signals of one input, or one rotation of it, matched together."""
+
+    signals: t.Dict[t.Type[SignalType], str]
+    rotation_type: t.Optional[RotationType] = None
+
+
+class _Matcher:
+    """
+    Matches signals against the bank content indices.
+
+    A signal type that still has an index built by an earlier version (until
+    the next full rebuild deletes it) is matched against that instead. That
+    gives the same results as earlier versions, before the records they
+    fetched are copied into banks.
+
+    Either way, each match has the fetched records it found, as
+    (collab name, metadata).
+    """
+
+    def __init__(
+        self, settings: CLISettings, only_signal: t.Optional[t.Type[SignalType]]
+    ) -> None:
+        self.settings = settings
+        self.only_signal = only_signal
+        self.bank_matcher = settings.make_bank_matcher()
+        self._legacy: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
+        self._has_index: t.Dict[t.Type[SignalType], bool] = {}
+        self.had_any_index = False
+
+    def _legacy_index(self, s_type: t.Type[SignalType]) -> t.Optional[SignalTypeIndex]:
+        if s_type not in self._legacy:
+            self._legacy[s_type] = self.settings.legacy_index.load(s_type)
+        return self._legacy[s_type]
+
+    def has_index(self, s_type: t.Type[SignalType]) -> bool:
+        """Whether signals of this type can be matched."""
+        if self.only_signal not in (None, s_type):
+            return False
+        if s_type not in self._has_index:
+            has = (
+                self._legacy_index(s_type) is not None
+                or self.settings.indices.get_signal_type_index(s_type) is not None
+            )
+            if not has:
+                logging.info("No index for %s, skipping", s_type.get_name())
+            self._has_index[s_type] = has
+            self.had_any_index |= has
+        return self._has_index[s_type]
+
+    def match(
+        self, query: _Query
+    ) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+        """The matches of one query, by signal type in the query's order."""
+        matches: t.List[t.Tuple[t.Type[SignalType], IndexMatchUntyped]] = []
+        bank_signals: t.Dict[t.Type[SignalType], str] = {}
+        for s_type, signal in query.signals.items():
+            legacy = self._legacy_index(s_type)
+            if legacy is None:
+                bank_signals[s_type] = signal
+            else:
+                matches.extend((s_type, m) for m in legacy.query(signal))
+        if bank_signals:
+            matches.extend(self._match_banks(bank_signals))
+        order = list(query.signals)
+        matches.sort(key=lambda m: order.index(m[0]))
+        return [
+            (s_type, _IndexMatchWithRotation(match, query.rotation_type))
+            for s_type, match in matches
+        ]
+
+    def _match_banks(
+        self, signals: t.Dict[t.Type[SignalType], str]
+    ) -> t.List[t.Tuple[t.Type[SignalType], IndexMatchUntyped]]:
+        """
+        Match against the bank content indices, then look up the records.
+
+        Matches are grouped and ordered as the legacy index had them, so the
+        first match of a collab, which is the one printed without --all, is
+        the same. That is one per signal value, ordered by the first record
+        with it, by collab and then record key. Its metadata is what each
+        collab's API converts its records with that value to. Bank content
+        without records (such as the banks that `tx label` adds to) isn't
+        printed.
+        """
+        # Text for MatchesStr types, which fromStr() isn't for
+        result = self.bank_matcher.match_queries(signals)
+        bank_matches = [m for info in result.labels.values() for m in info.matches]
+        if not bank_matches:
+            return []
+        ids = {m.bank_content_id for m in bank_matches}
+        contents = {c.id: c for c in self.settings.banks.bank_content_get(ids)}
+        content_signals = self.settings.banks.bank_content_get_signals(ids)
+        collabs = self.settings.exchanges.exchanges_get()
+        collab_order = {name: i for i, name in enumerate(collabs)}
+
+        groups: t.Dict[t.Tuple[t.Type[SignalType], str], _RecordGroup] = {}
+        for m in bank_matches:
+            content = contents.get(m.bank_content_id)
+            value = content_signals.get(m.bank_content_id, {}).get(
+                m.signal_type.get_name()
+            )
+            if content is None or value is None:
+                continue
+            for collab_name, keys in content.collab_metadata.items():
+                if collab_name not in collabs:
+                    continue
+                for key_str in keys:
+                    key = record_key_from_str(key_str)
+                    try:
+                        record = self.settings.exchanges.exchange_get_data(
+                            collab_name, key
+                        )
+                    except KeyError:
+                        logging.warning(
+                            "No record %s in %s for bank content %d",
+                            key_str,
+                            collab_name,
+                            content.id,
+                        )
+                        continue
+                    group = groups.setdefault(
+                        (m.signal_type, value), _RecordGroup(m.similarity_info)
+                    )
+                    group.add(
+                        (collab_order[collab_name], collab_name), key_str, key, record
+                    )
+
+        apis = self.settings.exchanges.exchange_apis_get_installed()
+        ret: t.List[t.Tuple[_RecordGroup, t.Type[SignalType], IndexMatchUntyped]] = []
+        for (s_type, value), group in groups.items():
+            metadata: t.List[t.Tuple[str, FetchedSignalMetadata]] = []
+            for (_, collab_name), records in sorted(group.by_collab.items()):
+                collab = collabs[collab_name]
+                if collab.api not in apis:
+                    continue
+                converted = (
+                    apis[collab.api]
+                    .naive_convert_to_signal_type([s_type], collab, records)
+                    .get(s_type, {})
+                )
+                if value in converted:
+                    metadata.append((collab_name, converted[value]))
+            if metadata:
+                ret.append(
+                    (group, s_type, IndexMatchUntyped(group.similarity_info, metadata))
+                )
+        ret.sort(key=lambda r: r[0].first)
+        return [(s_type, match) for _, s_type, match in ret]
+
+
+@dataclass
+class _RecordGroup:
+    """The records with one signal value, which the legacy index had one entry for"""
+
+    similarity_info: SignalSimilarityInfo
+    # (collab position, collab name) -> record key -> record
+    by_collab: t.Dict[t.Tuple[int, str], t.Dict[t.Any, t.Any]] = field(
+        default_factory=dict
+    )
+    # Where the legacy index had it: (collab position, record key string)
+    first: t.Tuple[int, str] = (sys.maxsize, "")
+
+    def add(
+        self, collab: t.Tuple[int, str], key_str: str, key: t.Any, record: t.Any
+    ) -> None:
+        self.by_collab.setdefault(collab, {})[key] = record
+        self.first = min(self.first, (collab[0], key_str))
+
+
+def _history_record_queries(
     record: SignalQueryHistoryRecord,
     hash_types: t.Sequence[t.Type[SignalType]],
-    get_index: TGetIndex,
-) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    has_index: THasIndex,
+) -> t.List[_Query]:
     """
     Match the signals recorded by an earlier match.
 
     Signals of other types, or without an index, are skipped.
     """
     types_by_name = {s_type.get_name(): s_type for s_type in hash_types}
-    ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
-    matched_any_type = False
+    signals: t.Dict[t.Type[SignalType], str] = {}
     for st_name, signal in record.signal_type_name_to_signal.items():
         s_type = types_by_name.get(st_name)
-        index = None if s_type is None else get_index(s_type)
-        if s_type is None or index is None:
+        if s_type is None or not has_index(s_type):
             logging.info(
                 "Skipping %s from m%s, which doesn't apply", st_name, record.id
             )
             continue
-        matched_any_type = True
-        ret.extend(_query_signal(s_type, index, signal, f"m{record.id}"))
-    if not matched_any_type:
+        signals[s_type] = validate_signal(s_type, signal, f"m{record.id}")
+    if not signals:
         MatchCommand.stderr(
             f"m{record.id} has no signals that apply, so nothing was matched"
         )
-    return ret
+        return []
+    return [_Query(signals)]
 
 
-def _match_file(
+def _file_queries(
     path: pathlib.Path,
-    s_type: t.Type[SignalType],
-    index: SignalTypeIndex,
+    signal_types: t.Sequence[t.Type[SignalType]],
     hist_record: SignalQueryHistoryRecord,
     rotations: bool = False,
-) -> t.Sequence[_IndexMatchWithRotation]:
-    if issubclass(s_type, MatchesStr):
-        matches = index.query(path.read_text())
-        return [_IndexMatchWithRotation(match=match) for match in matches]
+) -> t.List[_Query]:
+    """
+    Hash a file with each signal type.
 
-    assert issubclass(s_type, FileHasher)
-
+    The hashes are recorded in hist_record, except for rotations.
+    """
     if not rotations:
-        hash = s_type.hash_from_file(path)
-        if not hash:
-            # e.g. a photo below the PDQ quality threshold has no hash to match
-            return []
-        matches = index.query(hash)
-        hist_record.signal_type_name_to_signal[s_type.get_name()] = hash
-        return [_IndexMatchWithRotation(match=match) for match in matches]
+        signals: t.Dict[t.Type[SignalType], str] = {}
+        for s_type in signal_types:
+            if issubclass(s_type, MatchesStr):
+                signals[s_type] = path.read_text()
+                continue
+            assert issubclass(s_type, FileHasher)
+            hash = s_type.hash_from_file(path)
+            if hash:
+                signals[s_type] = hash
+                hist_record.signal_type_name_to_signal[s_type.get_name()] = hash
+            # Otherwise, e.g. a photo below the PDQ quality threshold has no
+            # hash to match
+        return [_Query(signals)] if signals else []
 
-    # Handle rotations for photos
-    with open(path, "rb") as f:
-        image_data = f.read()
-
+    # Rotations are only for photos, so every signal type hashes files
+    image_data = path.read_bytes()
     rotated_images: t.Dict[RotationType, bytes] = PhotoContent.all_simple_rotations(
         image_data
     )
-    all_matches = []
-
+    ret = []
     for rotation_type, rotated_bytes in rotated_images.items():
         # Create a temporary file to hold the image bytes
         with tempfile.NamedTemporaryFile() as temp_file:
             temp_file.write(rotated_bytes)
             temp_file.flush()
             temp_file_path = pathlib.Path(temp_file.name)
-            hash = s_type.hash_from_file(temp_file_path)
-            if not hash:
-                continue
-            matches = index.query(hash)
-
-        # Add rotation information if any matches were found
-        matches_with_rotations = []
-        for match in matches:
-            matches_with_rotations.append(
-                _IndexMatchWithRotation(match=match, rotation_type=rotation_type)
-            )
-
-        all_matches.extend(matches_with_rotations)
-
-    return all_matches
-
-
-def _match_hashes(
-    path: pathlib.Path,
-    hash_types: t.Sequence[t.Type[SignalType]],
-    get_index: TGetIndex,
-    *,
-    strip_prefix: bool,
-) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
-    """
-    Match rows of signal values (see parse_hash_rows).
-
-    Known types without an index are skipped, not reinterpreted as another type.
-    Collect results before printing so a bad row does not partially print a file.
-    """
-    ret: t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]] = []
-    for s_type, hash in parse_hash_rows(path, hash_types, strip_prefix=strip_prefix):
-        index = get_index(s_type)
-        if index is None:
-            continue
-        ret.extend(_query_signal(s_type, index, hash, str(path)))
+            signals = {}
+            for s_type in signal_types:
+                assert issubclass(s_type, FileHasher)
+                hash = s_type.hash_from_file(temp_file_path)
+                if hash:
+                    signals[s_type] = hash
+        if signals:
+            ret.append(_Query(signals, rotation_type))
     return ret
 
 
-def _query_signal(
-    s_type: t.Type[SignalType], index: SignalTypeIndex, signal: str, source: str
-) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
-    """Validate a signal from source (for error messages), then query it"""
-    signal = validate_signal(s_type, signal, source)
+def _hash_queries(
+    path: pathlib.Path,
+    hash_types: t.Sequence[t.Type[SignalType]],
+    has_index: THasIndex,
+    *,
+    strip_prefix: bool,
+) -> t.List[_Query]:
+    """
+    Match rows of signal values (see parse_hash_rows), one query per row.
+
+    Known types without an index are skipped, not reinterpreted as another type.
+    Every row is read before matching, so a bad row does not partially print a
+    file.
+    """
     return [
-        (s_type, _IndexMatchWithRotation(match=match)) for match in index.query(signal)
+        _Query({s_type: validate_signal(s_type, hash, str(path))})
+        for s_type, hash in parse_hash_rows(path, hash_types, strip_prefix=strip_prefix)
+        if has_index(s_type)
     ]

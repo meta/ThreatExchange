@@ -7,11 +7,9 @@ import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
-)
-from threatexchange.cli.storage.deprecated.legacy_index_build import (
-    rebuild_legacy_index,
 )
 from threatexchange.cli.storage.deprecated.legacy_migration import (
     copy_legacy_fetched_state,
@@ -137,17 +135,25 @@ class DatasetSubcommandsImpl:
 
     def rebuild(self, settings: CLISettings, incremental: bool = False) -> None:
         """
-        Rebuild selected types from fetched data; remove empty selections.
+        Rebuild the bank content indices of the selected types.
 
-        If incremental, the bank content indices only get the content added
-        since they were built. The indices of fetched data are still rebuilt.
+        First, records fetched by earlier versions are copied into the exchange
+        store (see copy_legacy_fetched_state), which makes their bank content.
+        Then, once the indices are built, the legacy indices of these types are
+        deleted, so `tx match` reads the bank content indices from then on.
+
+        If incremental, the indices only get the content added since they
+        were built.
         """
-        # Read the records once, because each pass over them is slow
-        by_type = self.get_signals(settings, self.get_signal_types(settings))
-        for s_type, signals in by_type.items():
-            rebuild_legacy_index(settings.legacy_index, s_type, signals)
+        if self.only_collabs or self.only_tags:
+            raise CommandError.user(
+                "Indices can't be limited to some collaborations or tags: "
+                "they hold every bank, and matching skips disabled collaborations"
+            )
+        signal_types = self.get_signal_types(settings)
+        self.copy_legacy_fetched_state(settings, self.get_collabs(settings))
         if incremental:
-            for s_type in self.get_signal_types(settings):
+            for s_type in signal_types:
                 added = add_new_bank_content_to_index(
                     s_type, settings.banks, settings.indices
                 )
@@ -157,16 +163,20 @@ class DatasetSubcommandsImpl:
                     s_type.get_name(),
                 )
         else:
-            self._rebuild_bank_indices(settings)
+            self._rebuild_bank_indices(settings, signal_types)
+        # Only after every index is built, so if that fails, match still has
+        # what it had
+        settings.legacy_index.clear(signal_types)
 
-    def _rebuild_bank_indices(self, settings: CLISettings) -> None:
+    def _rebuild_bank_indices(
+        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType]]
+    ) -> None:
         """
-        Rebuild settings.indices for the selected types.
+        Rebuild settings.indices for these types.
 
-        These always hold the content of every bank: collaboration and tag
-        filters don't apply, since matches are filtered by bank when querying.
+        These always hold the content of every bank, since matches are
+        filtered by bank when querying.
         """
-        signal_types = self.get_signal_types(settings)
         # Before reading, so content added meanwhile isn't missed by the next
         # add_new_bank_content_to_index(), though it may be added twice
         targets = {
@@ -181,10 +191,11 @@ class DatasetSubcommandsImpl:
             if not items:
                 settings.indices.clear([s_type])
                 continue
-            logging.info(
-                "Building bank index for %s with %d signals",
+            print(
+                "Building index for",
                 s_type.get_name(),
-                len(items),
+                f"with {len(items)} signals...",
+                file=sys.stderr,
             )
             settings.indices.store_signal_type_index(
                 s_type,

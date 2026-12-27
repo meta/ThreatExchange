@@ -4,7 +4,7 @@ import pathlib
 import tempfile
 import os
 import typing as t
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from PIL import Image
 import pytest
 
@@ -144,7 +144,8 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 ("-H", "video", "--", f"video_md5 {value}"),
                 "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             )
-        validate.assert_called_once_with(value)
+        # Then again for the matched record's signal, when converting it
+        assert validate.call_args_list[0] == call(value)
 
     def test_known_prefix_with_missing_index_is_skipped(self):
         self.cli_call("tx", "fetch")

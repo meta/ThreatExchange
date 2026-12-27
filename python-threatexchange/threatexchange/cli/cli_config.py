@@ -232,10 +232,22 @@ class CLISettings:
         against stores, so it gets the CLI's.
         """
         if classifier_type is SignalTypeMatchClassifier:
-            return SignalTypeMatchClassifier(
-                self.signal_types, self.content_types, self.indices, self.banks
-            )
+            return self.make_bank_matcher()
         return classifier_type.get_with_default_settings()
+
+    def make_bank_matcher(self) -> SignalTypeMatchClassifier:
+        """
+        Match against the bank content indices, as every command does.
+
+        A disabled exchange's bank doesn't match.
+        """
+        return SignalTypeMatchClassifier(
+            self.signal_types,
+            self.content_types,
+            self.indices,
+            self.banks,
+            self.exchanges,
+        )
 
     # Demo mode: see demo_mode.py
 
