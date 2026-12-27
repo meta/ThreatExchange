@@ -29,7 +29,10 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
-from threatexchange.exchanges.write_api_mixins import ExchangeWithMatchedOnPlatform
+from threatexchange.exchanges.write_api_mixins import (
+    ExchangeWithMatchedOnPlatform,
+    ExchangeWithUpload,
+)
 from threatexchange.exchanges.impl.file_api import (
     FileCollaborationConfig,
     LocalFileSignalExchangeAPI,
@@ -73,6 +76,7 @@ class ConfigCollabPrintCommand(command_base.Command):
         "api": "local_file",
         "enabled": true,
         "share_matched": false,
+        "share_uploads": false,
         "signal_type": null
     }
     $ threatexchange config collab delete my_collab
@@ -115,8 +119,9 @@ class _UpdateCollabCommand(command_base.Command):
         "name",
         "api",
         "enabled",
-        # Has its own flag, only for APIs that can share matches
+        # Have their own flags, only for APIs that can share that way
         "share_matched",
+        "share_uploads",
         # "only_signal_types",
         # "not_signal_types",
         # "only_owners",
@@ -163,17 +168,28 @@ class _UpdateCollabCommand(command_base.Command):
             help="disable the config",
         )
 
+        sharing_flags: t.List[t.Tuple[str, str]] = []
         if issubclass(cls._API_CLS, ExchangeWithMatchedOnPlatform):
-            sharing_ap = ap.add_argument_group(description="sharing")
-            # Same form as --enable: a plain type=bool would read "0" as true
-            sharing_ap.add_argument(
-                "--share-matched",
-                nargs="?",
-                type=int,
-                const=1,
-                choices=[0, 1],
-                help="tell the exchange when content matches its signals (default off)",
+            sharing_flags.append(
+                (
+                    "--share-matched",
+                    "tell the exchange when content matches its signals (default off)",
+                )
             )
+        if issubclass(cls._API_CLS, ExchangeWithUpload):
+            sharing_flags.append(
+                (
+                    "--share-uploads",
+                    "upload new signals for content you confirm and bank (default off)",
+                )
+            )
+        if sharing_flags:
+            sharing_ap = ap.add_argument_group(description="sharing")
+            for flag, help in sharing_flags:
+                # Same form as --enable: a plain type=bool would read "0" as true
+                sharing_ap.add_argument(
+                    flag, nargs="?", type=int, const=1, choices=[0, 1], help=help
+                )
 
         type_specific_fields = [f for f in fields(cfg_cls) if cls._is_argument_field(f)]
         if type_specific_fields:
@@ -271,9 +287,10 @@ class _UpdateCollabCommand(command_base.Command):
             self.edit_kwargs["enabled"] = bool(enable)
 
         # Only set for APIs that have the flag
-        share_matched = getattr(full_argparse_namespace, "share_matched", None)
-        if share_matched is not None:
-            self.edit_kwargs["share_matched"] = bool(share_matched)
+        for name in ("share_matched", "share_uploads"):
+            val = getattr(full_argparse_namespace, name, None)
+            if val is not None:
+                self.edit_kwargs[name] = bool(val)
 
         for field in fields(self._API_CLS.get_config_cls()):
             if not field.init:
@@ -327,6 +344,8 @@ class _UpdateCollabCommand(command_base.Command):
             self._API_CLS, ExchangeWithMatchedOnPlatform
         ):
             raise CommandError(f"the {collab.api} api can't share matches", 2)
+        if collab.share_uploads and not issubclass(self._API_CLS, ExchangeWithUpload):
+            raise CommandError(f"the {collab.api} api can't take uploads", 2)
 
 
 def _check_collab_files(collab: CollaborationConfigBase) -> None:

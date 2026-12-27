@@ -37,6 +37,7 @@ def test_editing_collab(cli: ThreatExchangeCLIE2eHelper) -> None:
   "api": "ncmec",
   "enabled": true,
   "share_matched": false,
+  "share_uploads": false,
   "environment": "%s",
   "only_esp_ids": []
 }
@@ -89,6 +90,7 @@ def test_complex_types(cli: ThreatExchangeCLIE2eHelper) -> None:
   "api": "fake",
   "enabled": true,
   "share_matched": false,
+  "share_uploads": false,
   "an_int": 1,
   "a_str": "a",
   "a_list": [
@@ -144,26 +146,29 @@ def test_local_file_rejects_malformed_files(
     assert f'"filename": "{good}"' in cli.cli_call("print", "EX")
 
 
-def test_share_matched(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("field", ["share_matched", "share_uploads"])
+def test_sharing_flag(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path, field: str
+) -> None:
+    flag = "--" + field.replace("_", "-")
+
     def shared() -> bool:
-        return json.loads(cli.cli_call("print", "EX"))["share_matched"]
+        return json.loads(cli.cli_call("print", "EX"))[field]
 
     file_arg = f"--filename={tmp_path / 'signals.txt'}"
     cli.cli_call("edit", "local_file", "-C", "EX", file_arg)
     assert shared() is False  # Off by default
-    cli.cli_call("edit", "local_file", "EX", file_arg, "--share-matched")
+    cli.cli_call("edit", "local_file", "EX", file_arg, flag)
     assert shared() is True
     # Other edits keep it
     cli.cli_call("edit", "local_file", "EX", file_arg, "--signal-type=raw_text")
     assert shared() is True
     # 0 is false (a plain type=bool flag would read it as true)
-    cli.cli_call("edit", "local_file", "EX", file_arg, "--share-matched=0")
+    cli.cli_call("edit", "local_file", "EX", file_arg, f"{flag}=0")
     assert shared() is False
-    cli.cli_call("edit", "local_file", "EX", file_arg, "--share-matched=1")
+    cli.cli_call("edit", "local_file", "EX", file_arg, f"{flag}=1")
     assert shared() is True
-    cli.assert_cli_usage_error(
-        ("edit", "local_file", "EX", file_arg, "--share-matched=2")
-    )
+    cli.assert_cli_usage_error(("edit", "local_file", "EX", file_arg, f"{flag}=2"))
 
     # print -> --json round-trips it
     printed = cli.cli_call("print", "EX")
@@ -172,30 +177,45 @@ def test_share_matched(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) 
     assert shared() is True
 
 
-def test_share_matched_needs_an_api_that_can(cli: ThreatExchangeCLIE2eHelper) -> None:
-    env = f"--environment={NCMECEnvironment.test_NGO.name}"
-    cli.assert_cli_usage_error(("edit", "ncmec", "-C", "EX", env, "--share-matched"))
-    cli.assert_cli_usage_error(
-        ("edit", "ncmec", "-C", env, "--json", '{"name": "EX", "share_matched": true}'),
-        "can't share matches",
-    )
-    cli.assert_cli_output(("list",), "")
-    cli.cli_call("edit", "ncmec", "-C", env, "--json", '{"name": "EX"}')
-    cli.assert_cli_usage_error(
-        ("edit", "ncmec", env, "--json", '{"name": "EX", "share_matched": true}'),
-        "can't share matches",
-    )
-    assert json.loads(cli.cli_call("print", "EX"))["share_matched"] is False
-
-
-def test_config_without_share_matched_loads(
+def test_sharing_flags_are_independent(
     cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
 ) -> None:
-    """Configs saved before share_matched existed don't share matches"""
+    file_arg = f"--filename={tmp_path / 'signals.txt'}"
+    cli.cli_call("edit", "local_file", "-C", "EX", file_arg, "--share-uploads")
+    printed = json.loads(cli.cli_call("print", "EX"))
+    assert printed["share_uploads"] is True
+    assert printed["share_matched"] is False
+
+
+@pytest.mark.parametrize(
+    "field,refusal",
+    [("share_matched", "can't share matches"), ("share_uploads", "can't take uploads")],
+)
+def test_sharing_needs_an_api_that_can(
+    cli: ThreatExchangeCLIE2eHelper, field: str, refusal: str
+) -> None:
+    flag = "--" + field.replace("_", "-")
+    env = f"--environment={NCMECEnvironment.test_NGO.name}"
+    asks = json.dumps({"name": "EX", field: True})
+    cli.assert_cli_usage_error(("edit", "ncmec", "-C", "EX", env, flag))
+    cli.assert_cli_usage_error(("edit", "ncmec", "-C", env, "--json", asks), refusal)
+    cli.assert_cli_output(("list",), "")
+    cli.cli_call("edit", "ncmec", "-C", env, "--json", '{"name": "EX"}')
+    cli.assert_cli_usage_error(("edit", "ncmec", env, "--json", asks), refusal)
+    assert json.loads(cli.cli_call("print", "EX"))[field] is False
+
+
+def test_config_without_sharing_fields_loads(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    """Configs saved before the sharing fields existed don't share"""
     cli.cli_call("edit", "local_file", "-C", "EX", f"--filename={tmp_path / 'f'}")
     path = cli._state_dir / "collab_configs" / "EX.json"
     saved = json.loads(path.read_text())
     del saved["share_matched"]
+    del saved["share_uploads"]
     path.write_text(json.dumps(saved))
 
-    assert json.loads(cli.cli_call("print", "EX"))["share_matched"] is False
+    printed = json.loads(cli.cli_call("print", "EX"))
+    assert printed["share_matched"] is False
+    assert printed["share_uploads"] is False
