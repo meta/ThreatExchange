@@ -17,7 +17,12 @@ from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
-from threatexchange.storage.interfaces import BankConfig, BankContentConfig, IBankStore
+from threatexchange.storage.interfaces import (
+    BankConfig,
+    BankContentConfig,
+    IBankStore,
+    SignalTypeIndexBuildCheckpoint,
+)
 
 
 def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
@@ -438,11 +443,18 @@ def test_bank_yield_content(tmp_path: Path) -> None:
     assert items() == everything
     assert items(batch_size=1) == everything
     assert items(signal_type=VideoMD5Signal) == [everything[0], everything[2]]
-    assert items(after_id=None) == everything
-    assert items(after_id=0) == everything
-    assert items(after_id=a) == everything[2:]
-    assert items(after_id=b, signal_type=VideoMD5Signal) == []
-    assert items(after_id=gone) == []
+
+    def upto(content_id: int) -> SignalTypeIndexBuildCheckpoint:
+        return SignalTypeIndexBuildCheckpoint(-1, content_id, -1)
+
+    target = state.get_current_index_build_target(VideoMD5Signal)
+    assert target == upto(gone)
+    assert items(after=None, until=target) == everything
+    assert items(after=SignalTypeIndexBuildCheckpoint.get_empty()) == everything
+    assert items(after=upto(a)) == everything[2:]
+    assert items(after=upto(a), until=upto(b)) == [everything[2]]
+    assert items(after=upto(b), signal_type=VideoMD5Signal) == []
+    assert items(until=upto(a)) == everything[:2]
 
     # Can be written to while iterating
     for item in state.bank_yield_content(batch_size=1):

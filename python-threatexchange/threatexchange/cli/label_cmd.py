@@ -22,6 +22,9 @@ from threatexchange.cli.content_input import (
 )
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.signal_type_index_update import (
+    add_new_bank_content_to_index,
+)
 from threatexchange.cli.storage.file_exchange_and_bank_store import (
     record_key_from_str,
 )
@@ -29,11 +32,17 @@ from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.signal_type.signal_base import FileHasher, SignalType
 from threatexchange.storage.interfaces import BankConfig
-from threatexchange.storage.signal_type_index_update import (
-    add_new_bank_content_to_index,
-)
 
 TSignals = t.Dict[t.Type[SignalType], str]
+
+
+@dataclass
+class _AddedContent:
+    """Content that this command added to a bank"""
+
+    bank_name: str
+    signals: TSignals
+    content_id: int
 
 
 class _LabelCommandBase(command_base.Command):
@@ -116,7 +125,7 @@ class _LabelCommandBase(command_base.Command):
 
         # Match everything first, so nothing is stored if any input fails
         matches = [self._get_matches(settings, *c) for c in contents]
-        added: t.List[t.Tuple[str, TSignals, int]] = []
+        added: t.List[_AddedContent] = []
         for (_, signals), records in zip(contents, matches):
             for record in records:
                 self._set_opinion(settings, record)
@@ -124,7 +133,7 @@ class _LabelCommandBase(command_base.Command):
                 self._add_to_banks(settings, signals, records, added)
         # So what was added matches now, rather than after the next rebuild.
         # Once per signal type, since each update reads the bank's ids.
-        for s_type in {s for _, signals, _ in added for s in signals}:
+        for s_type in {s for a in added for s in a.signals}:
             add_new_bank_content_to_index(s_type, settings.banks, settings.indices)
 
     def _get_matches(
@@ -161,9 +170,9 @@ class _LabelCommandBase(command_base.Command):
         settings: CLISettings,
         signals: TSignals,
         records: t.Sequence["_MatchedRecord"],
-        added: t.List[t.Tuple[str, TSignals, int]],
+        added: t.List[_AddedContent],
     ) -> None:
-        """Add to banks, and to added as (bank name, signals, content id)"""
+        """Add to banks, and append what was added to added"""
         banks = self._fixed_banks()
         if banks is None:
             # Several records can be from the same exchange
@@ -175,9 +184,9 @@ class _LabelCommandBase(command_base.Command):
             # Content added by this command isn't in the indices yet
             content_id = next(
                 (
-                    i
-                    for name, s, i in added
-                    if name == bank.name and _has_signals(s, signals)
+                    a.content_id
+                    for a in added
+                    if a.bank_name == bank.name and _has_signals(a.signals, signals)
                 ),
                 None,
             )
@@ -185,7 +194,7 @@ class _LabelCommandBase(command_base.Command):
                 content_id = _content_in_bank(settings, bank.name, signals)
             if content_id is None:
                 content_id = settings.banks.bank_add_content(bank.name, signals)
-                added.append((bank.name, signals, content_id))
+                added.append(_AddedContent(bank.name, signals, content_id))
             print(bank.name, content_id)
 
     def _read_contents(

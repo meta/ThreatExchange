@@ -7,6 +7,9 @@ import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.signal_type_index_update import (
+    add_new_bank_content_to_index,
+)
 from threatexchange.cli.storage.deprecated.legacy_index_build import (
     rebuild_legacy_index,
 )
@@ -18,13 +21,7 @@ from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.storage.interfaces import (
-    BankContentIterationItem,
-    SignalTypeIndexBuildCheckpoint,
-)
-from threatexchange.storage.signal_type_index_update import (
-    add_new_bank_content_to_index,
-)
+from threatexchange.storage.interfaces import BankContentIterationItem
 
 
 class DatasetSubcommandsImpl:
@@ -169,11 +166,17 @@ class DatasetSubcommandsImpl:
         These always hold the content of every bank: collaboration and tag
         filters don't apply, since matches are filtered by bank when querying.
         """
+        signal_types = self.get_signal_types(settings)
+        # Before reading, so content added meanwhile isn't missed by the next
+        # add_new_bank_content_to_index(), though it may be added twice
+        targets = {
+            s: settings.banks.get_current_index_build_target(s) for s in signal_types
+        }
         # Read the banks once, because each pass over them is slow
         by_type: t.Dict[str, t.List[BankContentIterationItem]] = {}
         for item in settings.banks.bank_yield_content():
             by_type.setdefault(item.signal_type_name, []).append(item)
-        for s_type in self.get_signal_types(settings):
+        for s_type in signal_types:
             items = by_type.get(s_type.get_name())
             if not items:
                 settings.indices.clear([s_type])
@@ -188,11 +191,5 @@ class DatasetSubcommandsImpl:
                 s_type.get_index_cls().build(
                     (i.signal_val, i.bank_content_id) for i in items
                 ),
-                # The largest id, not that of the latest content, since
-                # add_new_bank_content_to_index() adds content after it
-                SignalTypeIndexBuildCheckpoint(
-                    last_item_timestamp=max(i.bank_content_timestamp for i in items),
-                    last_item_id=max(i.bank_content_id for i in items),
-                    total_hash_count=len(items),
-                ),
+                targets[s_type],
             )

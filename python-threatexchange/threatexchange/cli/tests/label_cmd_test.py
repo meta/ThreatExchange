@@ -357,10 +357,9 @@ def test_labeled_content_matches_without_rebuild(
     checkpoint = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
     cli.cli_call("tx", "dataset", "rebuild-indices")
     rebuilt = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
-    assert checkpoint is not None and rebuilt is not None
-    assert (checkpoint.last_item_id, checkpoint.total_hash_count) == (5, 5)
-    assert (rebuilt.last_item_id, rebuilt.total_hash_count) == (5, 5)
-    assert abs(checkpoint.last_item_timestamp - rebuilt.last_item_timestamp) <= 1
+    assert checkpoint is not None
+    assert checkpoint.last_item_id == 5
+    assert rebuilt == checkpoint
 
 
 def test_label_creates_missing_index(cli: ThreatExchangeCLIE2eHelper) -> None:

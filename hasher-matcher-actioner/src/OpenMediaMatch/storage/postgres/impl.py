@@ -733,11 +733,14 @@ class DefaultOMMStore(IFlaskUnifiedStore):
         self,
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
-        after_id: t.Optional[int] = None,
+        after: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
+        until: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
     ) -> t.Iterator[BankContentIterationItem]:
-        if after_id is not None:
-            # TODO: filter on content_id, for incremental index builds
-            raise NotImplementedError("after_id")
+        if after is not None or until is not None:
+            # TODO: select content for incremental index builds. Content ids
+            # and create times can commit out of order, so neither alone is a
+            # safe cursor.
+            raise NotImplementedError("after and until")
         # Columns only: loading whole ContentSignal rows dominated index build time
         query = (
             select(

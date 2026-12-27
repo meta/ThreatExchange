@@ -11,7 +11,6 @@ from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifie
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
-from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
@@ -406,8 +405,9 @@ def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
     assert selected_data.indices.get_signal_type_index(URLSignal) is None
     checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
     assert checkpoint is not None
-    assert checkpoint.last_item_id == ids[2]
-    assert checkpoint.total_hash_count == 3
+    assert checkpoint == selected_data.banks.get_current_index_build_target(
+        RawTextSignal
+    )
 
     classifier = SignalTypeMatchClassifier(
         selected_data.signal_types,
@@ -475,5 +475,5 @@ def test_rebuild_bank_indices_incremental(selected_data: CLISettings) -> None:
         == checkpoint
     )
 
-    with pytest.raises(CommandError, match="--incremental"):
+    with pytest.raises(SystemExit):
         run(selected_data, "rebuild-indices", "--clear", "--incremental")

@@ -260,12 +260,13 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
         _init_selectors(settings, ap)
-        ap.add_argument(
+        mode = ap.add_mutually_exclusive_group()
+        mode.add_argument(
             "--clear",
             action="store_true",
             help="clear indexes only; do not rebuild or fetch",
         )
-        ap.add_argument(
+        mode.add_argument(
             "--incremental",
             action="store_true",
             help=(
@@ -287,8 +288,6 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
         super().__init__(only_collabs, only_signals, only_content, only_tags)
         self.clear_only = clear
         self.incremental = incremental
-        if clear and incremental:
-            raise CommandError("--clear can't be used with --incremental", 2)
 
     def execute(self, settings: CLISettings) -> None:
         if self.clear_only:
