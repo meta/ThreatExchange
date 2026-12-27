@@ -54,6 +54,7 @@ from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPI,
     TSignalExchangeAPICls,
 )
+from threatexchange.exchanges.write_api_mixins import ExchangeRecordRef
 from threatexchange.utils import dataclass_json
 
 
@@ -314,6 +315,21 @@ class FetchStatus:
         )
 
 
+@dataclass(frozen=True)
+class PendingRecordShare:
+    """
+    A fetched record with something we have yet to share with its exchange.
+
+    Today that's always a match (ExchangeWithMatchedOnPlatform).
+    """
+
+    collab_name: str
+    # matched_signal_types are those content matched the record on
+    record: ExchangeRecordRef[t.Any, t.Any]
+    # Why the last attempt to share it failed, if it did
+    last_sync_error: t.Optional[str] = None
+
+
 class ISignalExchangeStore(metaclass=abc.ABCMeta):
     """Interface for accessing SignalExchange configuration"""
 
@@ -464,6 +480,51 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
 
         Optional and experimental: it's being tried out in the CLI, so other
         implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
+
+    def exchange_mark_matched(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        signal_types: t.Iterable[t.Type[SignalType]],
+    ) -> bool:
+        """
+        Store that our content matched a fetched record, to share with the
+        exchange. Return whether that match is now pending.
+
+        It isn't if a match was already shared, or if the record has our
+        opinion (see exchange_set_opinion): feedback says more than a match,
+        so it's shared instead. A match that's already pending keeps its
+        time, and gains the signal types. Raises KeyError if there is no
+        such record.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_get_pending_shares(
+        self,
+        collab_name: str,
+        keys: t.Optional[t.Iterable[TUpdateRecordKey]] = None,
+    ) -> t.Iterator[PendingRecordShare]:
+        """
+        The records of an exchange with something to share, limited to keys
+        if given.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_record_share_result(
+        self, item: PendingRecordShare, error: t.Optional[str]
+    ) -> None:
+        """
+        Store the result of trying to share an item: None if the exchange
+        accepted it, so it's no longer pending, or else why it failed, so it
+        stays pending.
+
+        Optional and experimental, like exchange_set_opinion.
         """
         raise NotImplementedError
 
