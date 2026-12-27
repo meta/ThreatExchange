@@ -1050,22 +1050,41 @@ class FileExchangeAndBankStore(
     def get_current_index_build_target(
         self, signal_type: t.Type[SignalType]
     ) -> iface.SignalTypeIndexBuildCheckpoint:
-        raise NotImplementedError
+        """
+        Only last_item_id is set: the last content id given out, of any type.
+
+        Since ids only increase, it's all bank_yield_content() needs, and
+        counting the signals of a type would read every content item.
+        """
+        with self._open_bank_db() as db:
+            last_id = int(db.get(_NEXT_ID_KEY, b"1")) - 1
+        return iface.SignalTypeIndexBuildCheckpoint(
+            last_item_timestamp=-1, last_item_id=last_id, total_hash_count=-1
+        )
 
     def bank_yield_content(
         self,
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
+        after: t.Optional[iface.SignalTypeIndexBuildCheckpoint] = None,
+        until: t.Optional[iface.SignalTypeIndexBuildCheckpoint] = None,
     ) -> t.Iterator[iface.BankContentIterationItem]:
         """
         Yield the signals of all stored bank content, in id order.
 
         Disabled content is included. The db is closed between batches, so
         it can be used while iterating. Content added meanwhile isn't yielded.
+        after and until select ids, (after.last_item_id, until.last_item_id].
         """
         signal_type_name = None if signal_type is None else signal_type.get_name()
         with self._open_bank_db() as db:
-            ids = sorted(int(k) for k in db.keys() if not k.startswith(b"_"))
+            # Only keys are read here, so selecting ids is cheap
+            ids = sorted(
+                i
+                for i in (int(k) for k in db.keys() if not k.startswith(b"_"))
+                if (after is None or i > after.last_item_id)
+                and (until is None or i <= until.last_item_id)
+            )
         for start in range(0, len(ids), batch_size):
             with self._open_bank_db() as db:
                 batch = [

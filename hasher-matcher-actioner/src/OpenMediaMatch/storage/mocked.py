@@ -248,8 +248,14 @@ class MockedUnifiedStore(IFlaskUnifiedStore):
         return SignalTypeIndexBuildCheckpoint.get_empty()
 
     def bank_yield_content(
-        self, signal_type: t.Optional[t.Type[SignalType]] = None, batch_size: int = 100
+        self,
+        signal_type: t.Optional[t.Type[SignalType]] = None,
+        batch_size: int = 100,
+        after: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
+        until: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
     ) -> t.Iterator[BankContentIterationItem]:
+        if after is not None or until is not None:
+            raise NotImplementedError("after and until")
         if signal_type in (None, PdqSignal):
             for fake_id, signal in enumerate(PdqSignal.get_examples()):
                 yield BankContentIterationItem(

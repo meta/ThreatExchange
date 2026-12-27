@@ -7,6 +7,9 @@ import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.signal_type_index_update import (
+    add_new_bank_content_to_index,
+)
 from threatexchange.cli.storage.deprecated.legacy_index_build import (
     rebuild_legacy_index,
 )
@@ -18,10 +21,7 @@ from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.storage.interfaces import (
-    BankContentIterationItem,
-    SignalTypeIndexBuildCheckpoint,
-)
+from threatexchange.storage.interfaces import BankContentIterationItem
 
 
 class DatasetSubcommandsImpl:
@@ -135,13 +135,29 @@ class DatasetSubcommandsImpl:
         settings.legacy_index.clear(only_signals)
         settings.indices.clear(only_signals)
 
-    def rebuild(self, settings: CLISettings) -> None:
-        """Rebuild selected types from fetched data; remove empty selections."""
+    def rebuild(self, settings: CLISettings, incremental: bool = False) -> None:
+        """
+        Rebuild selected types from fetched data; remove empty selections.
+
+        If incremental, the bank content indices only get the content added
+        since they were built. The indices of fetched data are still rebuilt.
+        """
         # Read the records once, because each pass over them is slow
         by_type = self.get_signals(settings, self.get_signal_types(settings))
         for s_type, signals in by_type.items():
             rebuild_legacy_index(settings.legacy_index, s_type, signals)
-        self._rebuild_bank_indices(settings)
+        if incremental:
+            for s_type in self.get_signal_types(settings):
+                added = add_new_bank_content_to_index(
+                    s_type, settings.banks, settings.indices
+                )
+                logging.info(
+                    "Added %d signals to the bank index for %s",
+                    added,
+                    s_type.get_name(),
+                )
+        else:
+            self._rebuild_bank_indices(settings)
 
     def _rebuild_bank_indices(self, settings: CLISettings) -> None:
         """
@@ -150,11 +166,17 @@ class DatasetSubcommandsImpl:
         These always hold the content of every bank: collaboration and tag
         filters don't apply, since matches are filtered by bank when querying.
         """
+        signal_types = self.get_signal_types(settings)
+        # Before reading, so content added meanwhile isn't missed by the next
+        # add_new_bank_content_to_index(), though it may be added twice
+        targets = {
+            s: settings.banks.get_current_index_build_target(s) for s in signal_types
+        }
         # Read the banks once, because each pass over them is slow
         by_type: t.Dict[str, t.List[BankContentIterationItem]] = {}
         for item in settings.banks.bank_yield_content():
             by_type.setdefault(item.signal_type_name, []).append(item)
-        for s_type in self.get_signal_types(settings):
+        for s_type in signal_types:
             items = by_type.get(s_type.get_name())
             if not items:
                 settings.indices.clear([s_type])
@@ -164,17 +186,10 @@ class DatasetSubcommandsImpl:
                 s_type.get_name(),
                 len(items),
             )
-            last = max(
-                items, key=lambda i: (i.bank_content_timestamp, i.bank_content_id)
-            )
             settings.indices.store_signal_type_index(
                 s_type,
                 s_type.get_index_cls().build(
                     (i.signal_val, i.bank_content_id) for i in items
                 ),
-                SignalTypeIndexBuildCheckpoint(
-                    last_item_timestamp=last.bank_content_timestamp,
-                    last_item_id=last.bank_content_id,
-                    total_hash_count=len(items),
-                ),
+                targets[s_type],
             )

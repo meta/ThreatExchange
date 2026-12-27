@@ -260,10 +260,20 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
         _init_selectors(settings, ap)
-        ap.add_argument(
+        mode = ap.add_mutually_exclusive_group()
+        mode.add_argument(
             "--clear",
             action="store_true",
             help="clear indexes only; do not rebuild or fetch",
+        )
+        mode.add_argument(
+            "--incremental",
+            action="store_true",
+            help=(
+                "only add bank content added since the bank content indexes "
+                "were built, rather than rebuild them (content changed or "
+                "removed since isn't updated)"
+            ),
         )
 
     def __init__(
@@ -273,19 +283,21 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
         clear: bool = False,
+        incremental: bool = False,
     ) -> None:
         super().__init__(only_collabs, only_signals, only_content, only_tags)
         self.clear_only = clear
+        self.incremental = incremental
 
     def execute(self, settings: CLISettings) -> None:
         if self.clear_only:
             self.clear(settings)
         else:
             self._ensure_data(settings)
-            self.rebuild(settings)
+            self.rebuild(settings, self.incremental)
 
     def execute_for_data(self, settings: CLISettings) -> None:
-        self.rebuild(settings)
+        self.rebuild(settings, self.incremental)
 
 
 class DatasetHistoryCommand(command_base.Command):

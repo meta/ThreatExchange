@@ -627,19 +627,32 @@ class IBankStore(metaclass=abc.ABCMeta):
     def get_current_index_build_target(
         self, signal_type: t.Type[SignalType]
     ) -> SignalTypeIndexBuildCheckpoint:
-        """Get information about the total bank size for skipping an index build"""
+        """
+        Get information about the total bank size for skipping an index build
+
+        Also what bank_yield_content() takes as after and until. Fields this
+        store doesn't need for that or for skipping builds may be placeholders.
+        """
 
     @abc.abstractmethod
     def bank_yield_content(
         self,
         signal_type: t.Optional[t.Type[SignalType]] = None,
         batch_size: int = 100,
+        after: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
+        until: t.Optional[SignalTypeIndexBuildCheckpoint] = None,
     ) -> t.Iterator[BankContentIterationItem]:
         """
         Yield the entire content of the bank in batches.
 
         If a signal type is provided, will yield signals of that type if
         they are available for that content.
+
+        after and until are checkpoints from get_current_index_build_target().
+        Content added by until is yielded, except what was added by after, so
+        an index built up to after can be brought up to until. Content changed
+        or removed in between needn't be. Implementations may raise
+        NotImplementedError if either is given.
         """
 
 
