@@ -25,7 +25,7 @@ from threatexchange.signal_type.md5 import VideoMD5Signal
 
 @pytest.fixture
 def exchange(api: NCMECHashAPI, monkeypatch: pytest.MonkeyPatch):
-    collab = NCMECCollabConfig(NCMECEnvironment.Industry, "Test")
+    collab = NCMECCollabConfig("Test", environment=NCMECEnvironment.Industry)
     signal_exchange = NCMECSignalExchangeAPI(collab, "user", "pass")
     monkeypatch.setattr(signal_exchange, "get_client", lambda _environment: api)
     return signal_exchange
@@ -33,7 +33,7 @@ def exchange(api: NCMECHashAPI, monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def empty_exchange(empty_api_response: NCMECHashAPI, monkeypatch: pytest.MonkeyPatch):
-    collab = NCMECCollabConfig(NCMECEnvironment.Industry, "Test")
+    collab = NCMECCollabConfig("Test", environment=NCMECEnvironment.Industry)
     signal_exchange = NCMECSignalExchangeAPI(collab, "user", "pass")
     monkeypatch.setattr(
         signal_exchange, "get_client", lambda _environment: empty_api_response
@@ -140,7 +140,7 @@ def test_fetch(exchange: NCMECSignalExchangeAPI, monkeypatch: pytest.MonkeyPatch
     assert next(it, None) is None  # We fetched everything
 
     # Test esp_id filter
-    collab = NCMECCollabConfig(NCMECEnvironment.Industry, "Test")
+    collab = NCMECCollabConfig("Test", environment=NCMECEnvironment.Industry)
     collab.only_esp_ids = {101}
     as_signals = NCMECSignalExchangeAPI.naive_convert_to_signal_type(
         [VideoMD5Signal], collab, total_updates

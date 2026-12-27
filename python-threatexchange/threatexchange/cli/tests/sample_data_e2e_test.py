@@ -113,7 +113,7 @@ def test_delete_collab_deletes_its_banks(tmp_path: pathlib.Path) -> None:
     store.collab_dir.mkdir()
     demo = make_demo_collab()
     other = CollaborationConfigBase(
-        "OTHER", StaticSampleSignalExchangeAPI.get_name(), True
+        "OTHER", api=StaticSampleSignalExchangeAPI.get_name()
     )
     store.exchange_update(demo, create=True)
     # Creating beside the demo collab is allowed, the CLI leaves demo mode after

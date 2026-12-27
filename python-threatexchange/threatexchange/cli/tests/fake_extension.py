@@ -8,7 +8,6 @@ import pathlib
 import typing as t
 from threatexchange.exchanges.collab_config import (
     CollaborationConfigBase,
-    CollaborationConfigWithDefaults,
 )
 from threatexchange.exchanges.fetch_state import (
     FetchCheckpointBase,
@@ -39,18 +38,12 @@ class FakeEnum(enum.Enum):
 
 
 @dataclass
-class _FakeCollabConfigRequiredFields:
+class FakeCollabConfig(CollaborationConfigBase):
     an_int: int = field(metadata={"help": "Demonstrate int"})
     a_str: str = field(metadata={"help": "Demonstrate str"})
     a_list: t.List[str] = field(metadata={"help": "Demonstrate list"})
     a_set: t.Set[int] = field(metadata={"help": "Demonstrate set"})
     an_enum: FakeEnum = field(metadata={"help": "Demonstrate enum"})
-
-
-@dataclass
-class FakeCollabConfig(
-    CollaborationConfigWithDefaults, _FakeCollabConfigRequiredFields
-):
     optional: t.Optional[float] = field(
         default=None, metadata={"help": "Demonstrate optional float"}
     )

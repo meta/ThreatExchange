@@ -4,7 +4,7 @@
 Settings used to inform a SignalExchangeAPI what to fetch
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -17,17 +17,22 @@ class CollaborationConfigBase:
 
     Management of persisting these is left to the specific platform
     (i.e. CLI or HMA).
+
+    Every field but `name` is keyword-only, so subclasses can add fields
+    without defaults directly.
     """
 
     name: str
-    api: str  # Often a const for implementations
+    # Often a const for implementations, which pin it with
+    # `api: str = field(init=False, default=...)`
+    api: str = field(kw_only=True)
     # Whether to fetch/sync. Some implementations (like the CLI) may gate matching
     # to avoid waiting for an index rebuild to stop processing matches
-    enabled: bool
+    enabled: bool = field(default=True, kw_only=True)
     # Whether to tell the exchange when our content matches its signals. Only
     # APIs that are ExchangeWithMatchedOnPlatform can, and it's up to the
     # platform (i.e. CLI or HMA) to act on it.
-    share_matched: bool = False
+    share_matched: bool = field(default=False, kw_only=True)
     # TODO - eventually re-merge these back into collab config, or allow them as
     #        mixins
     # # Only fetch and index these types
@@ -42,17 +47,5 @@ class CollaborationConfigBase:
     # not_tags: t.Set[str]
 
 
-@dataclass
-class CollaborationConfigWithDefaults(CollaborationConfigBase):
-    """
-    Helper to re-order arguments for defaults
-    """
-
-    api: str = ""
-    enabled: bool = True
-    # only_signal_types: t.Set[str] = field(default_factory=set)
-    # not_signal_types: t.Set[str] = field(default_factory=set)
-    # only_owners: t.Set[int] = field(default_factory=set)
-    # not_owners: t.Set[int] = field(default_factory=set)
-    # only_tags: t.Set[str] = field(default_factory=set)
-    # not_tags: t.Set[str] = field(default_factory=set)
+# Deprecated: the defaults it added are now on CollaborationConfigBase
+CollaborationConfigWithDefaults = CollaborationConfigBase

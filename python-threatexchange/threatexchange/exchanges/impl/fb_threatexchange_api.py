@@ -24,7 +24,7 @@ from threatexchange.exchanges import auth, fetch_state as state
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPIWithSimpleUpdates,
 )
-from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
@@ -34,21 +34,14 @@ _API_NAME = "fb_threatexchange"
 
 
 @dataclass
-class _FBThreatExchangeCollabConfigRequiredFields:
+class FBThreatExchangeCollabConfig(CollaborationConfigBase):
+    api: str = field(init=False, default=_API_NAME)
     privacy_group: int = field(
         metadata={
             "help": "ThreatPrivacyGroup ID for this collaboration",
             "metavar": "id",
         }
     )
-
-
-@dataclass
-class FBThreatExchangeCollabConfig(
-    CollaborationConfigWithDefaults,
-    _FBThreatExchangeCollabConfigRequiredFields,
-):
-    api: str = field(init=False, default=_API_NAME)
 
 
 @dataclass

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from threatexchange.exchanges import auth, fetch_state as state, signal_exchange_api
 from threatexchange.exchanges.clients.techagainstterrorism import api
-from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.signal_base import SignalType
@@ -47,9 +47,9 @@ class TATCredentials(auth.CredentialHelper):
 
 
 class TATSignalExchangeAPI(
-    auth.SignalExchangeWithAuth[CollaborationConfigWithDefaults, TATCredentials],
+    auth.SignalExchangeWithAuth[CollaborationConfigBase, TATCredentials],
     signal_exchange_api.SignalExchangeAPIWithSimpleUpdates[
-        CollaborationConfigWithDefaults,
+        CollaborationConfigBase,
         TATCheckpoint,
         state.FetchedSignalMetadata,
     ],
@@ -61,8 +61,8 @@ class TATSignalExchangeAPI(
         self.password = password
 
     @staticmethod
-    def get_config_cls() -> t.Type[CollaborationConfigWithDefaults]:
-        return CollaborationConfigWithDefaults
+    def get_config_cls() -> t.Type[CollaborationConfigBase]:
+        return CollaborationConfigBase
 
     @staticmethod
     def get_checkpoint_cls() -> t.Type[TATCheckpoint]:
@@ -83,7 +83,7 @@ class TATSignalExchangeAPI(
     @classmethod
     def for_collab(
         cls,
-        collab: CollaborationConfigWithDefaults,
+        collab: CollaborationConfigBase,
         credentials: t.Optional["TATCredentials"] = None,
     ) -> "TATSignalExchangeAPI":
         credentials = credentials or TATCredentials.get(cls)

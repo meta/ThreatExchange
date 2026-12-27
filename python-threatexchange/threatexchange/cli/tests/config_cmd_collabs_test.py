@@ -33,11 +33,11 @@ def test_editing_collab(cli: ThreatExchangeCLIE2eHelper) -> None:
     name = "COLLAB_NAME"
     expected = """
 {
-  "environment": "%s",
   "name": "COLLAB_NAME",
   "api": "ncmec",
   "enabled": true,
   "share_matched": false,
+  "environment": "%s",
   "only_esp_ids": []
 }
     """.strip()
@@ -85,6 +85,10 @@ def test_complex_types(cli: ThreatExchangeCLIE2eHelper) -> None:
     )
     expected = """
 {
+  "name": "FAKE",
+  "api": "fake",
+  "enabled": true,
+  "share_matched": false,
   "an_int": 1,
   "a_str": "a",
   "a_list": [
@@ -97,10 +101,6 @@ def test_complex_types(cli: ThreatExchangeCLIE2eHelper) -> None:
     3
   ],
   "an_enum": "a",
-  "name": "FAKE",
-  "api": "fake",
-  "enabled": true,
-  "share_matched": false,
   "optional": null
 }
     """.strip()

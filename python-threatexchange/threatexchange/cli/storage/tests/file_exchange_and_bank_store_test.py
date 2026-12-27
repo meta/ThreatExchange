@@ -32,8 +32,10 @@ def test_collaborations_are_implicit_banks(tmp_path: Path) -> None:
     api = StaticSampleSignalExchangeAPI.get_name()
 
     assert banks.get_banks() == {}
-    state.exchange_update(CollaborationConfigBase("first", api, True), create=True)
-    state.exchange_update(CollaborationConfigBase("second", api, False), create=True)
+    state.exchange_update(CollaborationConfigBase("first", api=api), create=True)
+    state.exchange_update(
+        CollaborationConfigBase("second", api=api, enabled=False), create=True
+    )
     assert set(banks.get_banks()) == {"first", "second"}
     assert banks.get_bank("first") == BankConfig("first", matching_enabled_ratio=1.0)
 
@@ -54,7 +56,7 @@ def _store_reopen(tmp_path: Path) -> FileExchangeAndBankStore:
 def test_bank_create_and_update(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()
-    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("C", api=api), create=True)
 
     state.bank_update(BankConfig("C-CONFIRMED", 1.0), create=True)
     assert set(state.get_banks()) == {"C", "C-CONFIRMED"}
@@ -66,7 +68,7 @@ def test_bank_create_and_update(tmp_path: Path) -> None:
             state.bank_update(BankConfig(taken, 1.0), create=True)
     with pytest.raises(ValueError, match="already exists"):
         state.exchange_update(
-            CollaborationConfigBase("C-CONFIRMED", api, True), create=True
+            CollaborationConfigBase("C-CONFIRMED", api=api), create=True
         )
     with pytest.raises(ValueError, match="does not exist"):
         state.bank_update(BankConfig("MISSING", 1.0))
@@ -77,7 +79,7 @@ def test_bank_create_and_update(tmp_path: Path) -> None:
 def test_bank_ratio(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()
-    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("C", api=api), create=True)
     state.bank_update(BankConfig("A", 0.25), create=True)
     a = state.bank_add_content("A", {VideoMD5Signal: "a"})
     state.bank_update(BankConfig("C", 0.0))
@@ -102,7 +104,7 @@ def test_bank_ratio(tmp_path: Path) -> None:
     state.bank_delete("A")
     state.bank_update(BankConfig("A", 1.0), create=True)
     state.exchange_delete("C")
-    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("C", api=api), create=True)
     assert state.get_banks() == {"A": BankConfig("A", 1.0), "C": BankConfig("C", 1.0)}
 
 
@@ -151,7 +153,7 @@ def test_all_banks_name_is_reserved(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="reserved"):
         state.bank_update(BankConfig("*", 1.0), create=True)
     with pytest.raises(ValueError, match="reserved"):
-        state.exchange_update(CollaborationConfigBase("*", api, True), create=True)
+        state.exchange_update(CollaborationConfigBase("*", api=api), create=True)
     assert state.get_banks() == {}
 
 
@@ -159,7 +161,7 @@ def test_bank_ratio_of_exchange_bank_not_stored_yet(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()
     # As if creating the exchange was interrupted before its bank was stored
-    state.update_collab(CollaborationConfigBase("C", api, True))
+    state.update_collab(CollaborationConfigBase("C", api=api))
     assert state.get_banks() == {"C": BankConfig("C", 1.0)}
 
     state.bank_update(BankConfig("C", 0.5))
@@ -247,7 +249,7 @@ def test_bank_content_lifecycle(tmp_path: Path) -> None:
 def test_bank_add_content_requires_stored_bank(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()
-    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("C", api=api), create=True)
     for name in ("C", "MISSING"):
         with pytest.raises(KeyError):
             state.bank_add_content(name, {VideoMD5Signal: "x"})
@@ -256,7 +258,7 @@ def test_bank_add_content_requires_stored_bank(tmp_path: Path) -> None:
 def test_bank_delete(tmp_path: Path) -> None:
     state = _store(tmp_path)
     api = StaticSampleSignalExchangeAPI.get_name()
-    state.exchange_update(CollaborationConfigBase("C", api, True), create=True)
+    state.exchange_update(CollaborationConfigBase("C", api=api), create=True)
     for name in ("A", "B"):
         state.bank_update(BankConfig(name, 1.0), create=True)
     a = state.bank_add_content("A", {VideoMD5Signal: "a"})
@@ -340,7 +342,7 @@ def test_store_writes_and_deletes_at_overridden_collab_path(tmp_path: Path) -> N
     state = CustomPathStore([StaticSampleSignalExchangeAPI], tmp_path)
     state.collab_dir.mkdir()
     collab = CollaborationConfigBase(
-        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+        "fixture", api=StaticSampleSignalExchangeAPI.get_name()
     )
 
     state.exchange_update(collab, create=True)
@@ -368,7 +370,7 @@ def test_legacy_and_new_methods_share_collab_cache(tmp_path: Path) -> None:
     state = FileExchangeAndBankStore([StaticSampleSignalExchangeAPI], tmp_path)
     state.collab_dir.mkdir()
     collab = CollaborationConfigBase(
-        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+        "fixture", api=StaticSampleSignalExchangeAPI.get_name()
     )
     assert state.exchange_get(collab.name) is None
     state.update_collab(collab)
@@ -396,7 +398,7 @@ def test_store_resolves_collab_dir_when_used(tmp_path: Path, copy_state: bool) -
     original.collab_dir.mkdir(parents=True)
     other.collab_dir.mkdir(parents=True)
     collab = CollaborationConfigBase(
-        "fixture", StaticSampleSignalExchangeAPI.get_name(), True
+        "fixture", api=StaticSampleSignalExchangeAPI.get_name()
     )
     original.update_collab(collab)
     original_path = original.path_for_collab_config(collab)
