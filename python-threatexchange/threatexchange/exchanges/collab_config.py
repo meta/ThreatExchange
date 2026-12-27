@@ -33,6 +33,10 @@ class CollaborationConfigBase:
     # APIs that are ExchangeWithMatchedOnPlatform can, and it's up to the
     # platform (i.e. CLI or HMA) to act on it.
     share_matched: bool = field(default=False, kw_only=True)
+    # Whether to upload new signals for content we confirm and bank. Only APIs
+    # that are ExchangeWithUpload can, and it's up to the platform (i.e. CLI or
+    # HMA) to act on it.
+    share_uploads: bool = field(default=False, kw_only=True)
     # TODO - eventually re-merge these back into collab config, or allow them as
     #        mixins
     # # Only fetch and index these types
