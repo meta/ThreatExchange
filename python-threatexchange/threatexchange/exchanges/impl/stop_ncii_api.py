@@ -218,7 +218,7 @@ def _get_delta_mapping(
         return ("", ""), None
 
     # If no active cases associated with the hash, should it be deleted?
-    if record.hashValue in (
+    if record.hashStatus in (
         api.StopNCIICaseStatus.Withdrawn,
         api.StopNCIICaseStatus.Deleted,
     ):

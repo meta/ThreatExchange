@@ -9,7 +9,13 @@ from threatexchange.exchanges.clients.stopncii.tests.test_api import api
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIISignalExchangeAPI
 from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
 
-from threatexchange.exchanges.clients.stopncii.api import StopNCIIAPI
+from threatexchange.exchanges.clients.stopncii.api import (
+    FetchHashesResponse,
+    StopNCIIAPI,
+    StopNCIICaseStatus,
+    StopNCIIHashRecord,
+    StopNCIISignalType,
+)
 
 
 @pytest.fixture
@@ -59,3 +65,33 @@ def test_fetch(exchange: StopNCIISignalExchangeAPI, monkeypatch: pytest.MonkeyPa
     assert ao.tags == {"Nude", "Objectionable"}
 
     assert next(it, None) is None  # We fetched everything
+
+
+@pytest.mark.parametrize(
+    "status", [StopNCIICaseStatus.Withdrawn, StopNCIICaseStatus.Deleted]
+)
+def test_fetch_deletes_inactive_hashes(
+    exchange: StopNCIISignalExchangeAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    status: StopNCIICaseStatus,
+) -> None:
+    def response(hash_status: StopNCIICaseStatus) -> FetchHashesResponse:
+        record = StopNCIIHashRecord(
+            lastModtimestamp=1,
+            signalType=StopNCIISignalType.ImagePDQ,
+            hashValue="a" * 64,
+            hashStatus=hash_status,
+            caseNumbers={},
+        )
+        return FetchHashesResponse(1, None, 1, False, [record])
+
+    monkeypatch.setattr(
+        exchange.api,
+        "fetch_hashes_iter",
+        lambda **_: iter([response(StopNCIICaseStatus.Active), response(status)]),
+    )
+    active, inactive = exchange.fetch_iter([], None)
+    key = ("pdq", "a" * 64)
+    assert active.updates[key] is not None
+    # None tells the caller to delete its stored copy
+    assert inactive.updates == {key: None}
