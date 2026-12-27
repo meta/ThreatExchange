@@ -24,6 +24,10 @@ class CollaborationConfigBase:
     # Whether to fetch/sync. Some implementations (like the CLI) may gate matching
     # to avoid waiting for an index rebuild to stop processing matches
     enabled: bool
+    # Whether to tell the exchange when our content matches its signals. Only
+    # APIs that are ExchangeWithMatchedOnPlatform can, and it's up to the
+    # platform (i.e. CLI or HMA) to act on it.
+    share_matched: bool = False
     # TODO - eventually re-merge these back into collab config, or allow them as
     #        mixins
     # # Only fetch and index these types

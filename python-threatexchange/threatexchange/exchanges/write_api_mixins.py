@@ -8,8 +8,18 @@ we're just about at the limit of understandable complexity for the typing on
 SignalExchangeAPI, and so moving these into mixins might allow us to simplify
 the logic a bit.
 
+An API can do a kind of write only if it inherits the mixin for it: check with
+issubclass() or isinstance(). The methods are abstract, so nothing raises
+NotImplementedError to mean "unsupported".
+
+A client from for_collab() is bound to its collaboration, so the methods
+don't take one.
+
+The methods raise on failure (any exception), and must be safe to retry: where
+the API allows it, a retry after an unclear failure shouldn't share twice.
+
 Example
-  class MyApiWithFeedback(
+  class MyApiWithWrites(
     SignalExchangeAPI[
         MyCollabConfig,
         MyCheckpoint,
@@ -17,34 +27,57 @@ Example
         str,
         MyUpdateRecordValue,
     ],
-    ExchangeWithSeen[MyCollabConfig, MyUpdateRecordValue],
-    ExchangeWithFeedback[MyCollabConfig, MyUpdateRecordValue],
-    ExchangeWithUpload[MyCollabConfig],
+    ExchangeWithMatchedOnPlatform[str, MyUpdateRecordValue],
+    ExchangeWithReviewFeedback[str, MyUpdateRecordValue],
+    ExchangeWithUpload,
     ):
       pass
 
   # Inside py-tx reflection
-  if isinstance(exchange, ExchangeWithSeen):
-    exchange.submit_matched(collab, metadata)
+  if isinstance(exchange, ExchangeWithMatchedOnPlatform):
+    exchange.submit_matched(ExchangeRecordRef(key, value, [PdqSignal]))
 
 
 @see SignalExchangeAPI
 """
 
+import abc
+from dataclasses import dataclass
 import typing as t
 
 from threatexchange.exchanges import fetch_state
 from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.exchanges.collab_config import CollaborationConfigBase
 
-TCollabConfig = t.TypeVar("TCollabConfig", bound=CollaborationConfigBase)
-TFetchedSignalMetadata = t.TypeVar(
-    "TFetchedSignalMetadata", bound=fetch_state.FetchedSignalMetadata
-)
+TReviewResult = t.Literal[
+    fetch_state.SignalOpinionCategory.POSITIVE_CLASS,
+    fetch_state.SignalOpinionCategory.NEGATIVE_CLASS,
+]
+
+
+@dataclass(frozen=True)
+class ExchangeRecordRef(
+    t.Generic[fetch_state.TUpdateRecordKey, fetch_state.TUpdateRecordValue]
+):
+    """
+    A fetched record that our content matched.
+
+    It carries more than the key, because some APIs can't act on the key
+    alone. For example, ThreatExchange keys records by indicator, and reacts
+    to descriptors whose ids are only in the stored value.
+    """
+
+    # As fetch_iter() returned it
+    key: fetch_state.TUpdateRecordKey
+    # The stored record, as last fetched
+    value: fetch_state.TUpdateRecordValue
+    # The signal types our content matched it on. Some APIs need them (NCMEC
+    # gives feedback per fingerprint type).
+    matched_signal_types: t.Sequence[t.Type[SignalType]]
 
 
 class ExchangeWithMatchedOnPlatform(
-    t.Generic[TCollabConfig, fetch_state.TUpdateRecordKey]
+    t.Generic[fetch_state.TUpdateRecordKey, fetch_state.TUpdateRecordValue],
+    abc.ABC,
 ):
     """
     Mixin for an exchange that supports recording you have successfully made a match
@@ -53,14 +86,13 @@ class ExchangeWithMatchedOnPlatform(
     functioning, or to allow insights on platform spread.
     """
 
+    @abc.abstractmethod
     def submit_matched(
         self,
-        # The collaboration we should share the event to
-        collab: TCollabConfig,
-        # The API record that we matched, corresponding to the key
-        # from the original API. This seems to be unifying across all existing APIs
-        # though some can reconstruct the feedback target from the signal or the metadata
-        matched_record_key: fetch_state.TUpdateRecordKey,
+        # The record that we matched
+        record: ExchangeRecordRef[
+            fetch_state.TUpdateRecordKey, fetch_state.TUpdateRecordValue
+        ],
     ) -> None:
         """
         Report that you matched this signal to content on your platform.
@@ -70,11 +102,11 @@ class ExchangeWithMatchedOnPlatform(
         functional, and help other platforms track platform-to-platform
         spread.
         """
-        raise NotImplementedError
 
 
 class ExchangeWithReviewFeedback(
-    t.Generic[TCollabConfig, fetch_state.TUpdateRecordKey]
+    t.Generic[fetch_state.TUpdateRecordKey, fetch_state.TUpdateRecordValue],
+    abc.ABC,
 ):
     """
     Mixin for exchanges that supports recording the results of a manual review.
@@ -83,43 +115,35 @@ class ExchangeWithReviewFeedback(
     prioritize the ones that seem to work well accross multiple platforms.
     """
 
+    @abc.abstractmethod
     def submit_review_feedback(
         self,
-        # The collaboration we should share the event to
-        collab: TCollabConfig,
-        # The API record that we're sharing feedback on, corresponding to the key
-        # from the original API. This seems to be unifying across all existing APIs
-        # though some can reconstruct the feedback target from the signal or the metadata
-        matched_record_key: fetch_state.TUpdateRecordKey,
+        # The record that we're sharing feedback on
+        record: ExchangeRecordRef[
+            fetch_state.TUpdateRecordKey, fetch_state.TUpdateRecordValue
+        ],
         # Whether the review of matched content corresponded to material the
         # exchange aims to find. Usually this corresponds to harmful content
-        review_result: t.Literal[
-            fetch_state.SignalOpinionCategory.POSITIVE_CLASS,
-            fetch_state.SignalOpinionCategory.NEGATIVE_CLASS,
-        ],
+        review_result: TReviewResult,
         # Someday, we might also support tags, since StopNCII supports it
         # tags: t.Optional[t.Set[str]] = None
     ) -> None:
         """
-        Report that you matched this signal to content on your platform.
+        Report what a manual review of content matching this record found.
 
-        This doesn't have any indication of whether this content is harmful,
-        but this can help certify that your matching implementation is
-        functional, and help other platforms track platform-to-platform
-        spread.
+        POSITIVE_CLASS means the content is what the exchange aims to find,
+        and NEGATIVE_CLASS means it isn't (for example, a false positive).
         """
-        raise NotImplementedError
 
 
-class ExchangeWithUpload(t.Generic[TCollabConfig]):
+class ExchangeWithUpload(abc.ABC):
     """
     Mixin for exchanges that supports uploading new opinions to the exchange
     """
 
+    @abc.abstractmethod
     def submit_opinion(
         self,
-        # The collaboration we should upload the opinion to
-        collab: TCollabConfig,
         # The SignalType we are uploading
         s_type: t.Type[SignalType],
         # The signal value we are uploading
@@ -133,4 +157,3 @@ class ExchangeWithUpload(t.Generic[TCollabConfig]):
         Most implementations will want a full replacement specialization, but this
         allows a common interface for all uploads for the simplest usecases.
         """
-        raise NotImplementedError

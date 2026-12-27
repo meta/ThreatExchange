@@ -13,7 +13,8 @@ from enum import Enum
 
 # Fields that are set by the UI (bank name, api type, enabled) and should
 # not appear in the "type-specific" config schema for creating an exchange.
-CONFIG_IGNORE_FIELDS = frozenset({"name", "api", "enabled"})
+# share_matched: HMA doesn't share matches with exchanges yet
+CONFIG_IGNORE_FIELDS = frozenset({"name", "api", "enabled", "share_matched"})
 
 
 def _field_type_kind(field: dataclasses.Field) -> t.Tuple[str, t.Any]:
