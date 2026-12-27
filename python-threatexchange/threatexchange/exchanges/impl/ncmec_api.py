@@ -12,12 +12,11 @@ import typing as t
 from dataclasses import dataclass, field
 
 from threatexchange.exchanges.clients.ncmec import hash_api as api
+from threatexchange.exchanges.clients.ncmec.hash_api import NCMECEnvironment
 
 from threatexchange.exchanges import auth, fetch_state as state
 from threatexchange.exchanges import signal_exchange_api
-from threatexchange.exchanges.collab_config import (
-    CollaborationConfigWithDefaults,
-)
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
@@ -97,17 +96,11 @@ class NCMECCheckpoint(
 
 
 @dataclass
-class _NCMECCollabConfigRequiredFields:
-    environment: api.NCMECEnvironment = field(
+class NCMECCollabConfig(CollaborationConfigBase):
+    # Not api.NCMECEnvironment: in this class body `api` is the field below
+    environment: NCMECEnvironment = field(
         metadata={"help": "which database to connect to"}
     )
-
-
-@dataclass
-class NCMECCollabConfig(
-    CollaborationConfigWithDefaults,
-    _NCMECCollabConfigRequiredFields,
-):
     api: str = field(init=False, default=_API_NAME)
     only_esp_ids: t.Set[int] = field(
         default_factory=set,

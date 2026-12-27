@@ -340,7 +340,7 @@ def test_clear_empty_state_never_fetches(
     settings, _ = _get_settings(CLiConfig(), tmp_path)
     if not demo:
         settings.exchanges.exchange_update(
-            CollaborationConfigBase("unfetched", "sample", True), create=True
+            CollaborationConfigBase("unfetched", api="sample"), create=True
         )
     path = settings.legacy_index.dir / "url.index"
     path.write_bytes(b"old index")

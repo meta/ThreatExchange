@@ -27,7 +27,7 @@ from threatexchange.exchanges import fetch_state as state
 from threatexchange.exchanges.signal_exchange_api import (
     SignalExchangeAPIWithSimpleUpdates,
 )
-from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.helpers import SimpleFetchedSignalMetadata
 from threatexchange.exchanges.write_api_mixins import (
     ExchangeRecordRef,
@@ -61,16 +61,10 @@ _FEEDBACK_CATEGORIES = {
 
 
 @dataclass
-class _FileCollaborationConfigRequiredFields:
+class FileCollaborationConfig(CollaborationConfigBase):
     filename: str = field(
         metadata={"help": "the absolute file path to the signal file"}
     )
-
-
-@dataclass
-class FileCollaborationConfig(
-    CollaborationConfigWithDefaults, _FileCollaborationConfigRequiredFields
-):
     signal_type: t.Optional[str] = field(
         default=None,
         metadata={

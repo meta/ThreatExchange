@@ -7,7 +7,7 @@ from threatexchange.exchanges.fetch_state import AggregateSignalOpinionCategory
 from threatexchange.exchanges.clients.stopncii.tests.test_api import api
 
 from threatexchange.exchanges.impl.stop_ncii_api import StopNCIISignalExchangeAPI
-from threatexchange.exchanges.collab_config import CollaborationConfigWithDefaults
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 
 from threatexchange.exchanges.clients.stopncii.api import (
     FetchHashesResponse,
@@ -20,7 +20,7 @@ from threatexchange.exchanges.clients.stopncii.api import (
 
 @pytest.fixture
 def exchange(api: StopNCIIAPI):
-    collab = CollaborationConfigWithDefaults("Test")
+    collab = CollaborationConfigBase("Test", api=StopNCIISignalExchangeAPI.get_name())
     return StopNCIISignalExchangeAPI(collab, api)
 
 

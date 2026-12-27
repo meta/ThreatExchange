@@ -17,7 +17,7 @@ DEMO_COLLAB_NAME = "SAMPLE_SIGNALS"
 
 def make_demo_collab() -> CollaborationConfigBase:
     return CollaborationConfigBase(
-        DEMO_COLLAB_NAME, StaticSampleSignalExchangeAPI.get_name(), enabled=True
+        DEMO_COLLAB_NAME, api=StaticSampleSignalExchangeAPI.get_name(), enabled=True
     )
 
 

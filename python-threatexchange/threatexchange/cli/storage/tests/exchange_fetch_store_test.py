@@ -213,9 +213,7 @@ def test_fetch_status_lifecycle(tmp_path: pathlib.Path) -> None:
 
 def test_commit_fetch_populates_bank(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
-    collab = CollaborationConfigBase(
-        "EX", StaticSampleSignalExchangeAPI.get_name(), True
-    )
+    collab = CollaborationConfigBase("EX", api=StaticSampleSignalExchangeAPI.get_name())
     store.exchange_update(collab, create=True)
     cp = FakeCheckpoint()
 
@@ -252,9 +250,7 @@ def test_commit_fetch_populates_bank(tmp_path: pathlib.Path) -> None:
 
 def test_exchange_yield_data(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
-    collab = CollaborationConfigBase(
-        "EX", StaticSampleSignalExchangeAPI.get_name(), True
-    )
+    collab = CollaborationConfigBase("EX", api=StaticSampleSignalExchangeAPI.get_name())
     store.exchange_update(collab, create=True)
     # Never fetched: nothing, and no db is made for it
     assert list(store.exchange_yield_data("EX")) == []
@@ -483,7 +479,7 @@ def _set_record_local(
 
 def test_set_opinion(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
-    collab = CollaborationConfigBase("EX", FakeIdKeyedAPI.get_name(), True)
+    collab = CollaborationConfigBase("EX", api=FakeIdKeyedAPI.get_name())
     store.exchange_update(collab, create=True)
     record = FakeIdRecord(pdq=PDQ_A)
     store.exchange_commit_fetch(collab, None, {1: record}, CP1)

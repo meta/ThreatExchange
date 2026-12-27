@@ -43,7 +43,10 @@ def _exchange(
     path: Path, configured_type: t.Optional[str] = None
 ) -> LocalFileSignalExchangeAPI:
     collab = FileCollaborationConfig(
-        name="test", filename=str(path), signal_type=configured_type
+        name="test",
+        api=LocalFileSignalExchangeAPI.get_name(),
+        filename=str(path),
+        signal_type=configured_type,
     )
     return LocalFileSignalExchangeAPI.for_collab(collab)
 
@@ -219,7 +222,9 @@ def test_unsupported_opinion_leaves_file_unchanged(
     path = tmp_path / "signals.txt"
     initial = b"raw_text existing signal"
     path.write_bytes(initial)
-    collab = FileCollaborationConfig(name="test", filename=str(path))
+    collab = FileCollaborationConfig(
+        name="test", api=LocalFileSignalExchangeAPI.get_name(), filename=str(path)
+    )
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
     with pytest.raises(NotImplementedError, match="untagged positive opinions"):
@@ -246,7 +251,10 @@ def test_unrepresentable_row_leaves_file_unchanged(
     path = tmp_path / "signals.txt"
     path.touch()
     collab = FileCollaborationConfig(
-        name="test", filename=str(path), signal_type=configured_type
+        name="test",
+        api=LocalFileSignalExchangeAPI.get_name(),
+        filename=str(path),
+        signal_type=configured_type,
     )
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
@@ -263,7 +271,9 @@ def test_append_rejects_lossy_encoding(
     monkeypatch.setattr("locale.getpreferredencoding", lambda _setlocale: "cp932")
     path = tmp_path / "signals.txt"
     path.touch()
-    collab = FileCollaborationConfig(name="test", filename=str(path))
+    collab = FileCollaborationConfig(
+        name="test", api=LocalFileSignalExchangeAPI.get_name(), filename=str(path)
+    )
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
     with pytest.raises(ValueError, match="encoding does not preserve"):
