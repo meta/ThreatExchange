@@ -9,7 +9,9 @@ slower than just slinging sql on the tables, so you may see direct
 references which are meant to be reaped at some future time.
 """
 
+from contextlib import ExitStack
 import datetime
+import io
 import json
 import re
 import logging
@@ -438,11 +440,6 @@ class ExchangeData(db.Model):  # type: ignore[name-defined]
     __table_args__ = (UniqueConstraint("collab_id", "fetch_id"),)
 
 
-# Mode for opening a large object read-only, from postgres's libpq/libpq-fs.h
-_LOBJ_INV_READ = 0x40000
-_LOBJ_READ_CHUNK_BYTES = 1024 * 1024
-
-
 class SignalIndex(db.Model):  # type: ignore[name-defined]
     """
     Table for storing the large indices and their build status.
@@ -459,64 +456,61 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
 
     serialized_index_large_object_oid: Mapped[int | None] = mapped_column(OID)
 
+    @classmethod
+    def get_current(cls, session: Session, signal_type: str) -> t.Self | None:
+        """Ignore dangling index records (see #1673)."""
+        return session.scalar(
+            select(cls)
+            .where(
+                cls.signal_type == signal_type,
+                text(
+                    "serialized_index_large_object_oid IN "
+                    "(SELECT oid FROM pg_largeobject_metadata)"
+                ),
+            )
+            .execution_options(populate_existing=True)
+        )
+
     def index_lobj_exists(self, session: t.Optional[Session] = None) -> bool:
-        """
-        Return true if the index lobj exists and load_signal_index should work.
-
-        In normal operation, this should always return true. However,
-        we've observed in github.com/meta/ThreatExchange/issues/1673
-        that some partial failure is possible. This can be used to
-        detect that condition.
-
-        Uses the read replica by default. Pass a write session when
-        checking existence as part of a write operation (e.g. commit_signal_index).
-        """
+        """Check the specific object referenced by this record."""
         if session is None:
             session = get_read_session()
-        # Look up the oid again as part of the query. A new build could have
-        # replaced the lobj since we read this record.
         count = session.execute(
-            text(
-                "SELECT count(1) FROM pg_largeobject_metadata WHERE oid = "
-                "(SELECT serialized_index_large_object_oid "
-                "FROM signal_index WHERE id = :id);"
-            ),
-            {"id": self.id},
+            text("SELECT count(1) FROM pg_largeobject_metadata WHERE oid = :oid"),
+            {"oid": self.serialized_index_large_object_oid},
         ).scalar_one()
         return count == 1
 
-    def commit_signal_index(
+    def set_signal_index(
         self, index: SignalTypeIndex[int], checkpoint: SignalTypeIndexBuildCheckpoint
     ) -> t.Self:
-        self.updated_to_id = checkpoint.last_item_id
-        self.updated_to_ts = checkpoint.last_item_timestamp
-        self.signal_count = checkpoint.total_hash_count
-
+        """Stage the index and checkpoint in the caller's write transaction."""
         serialize_start_time = time.time()
-        with tempfile.NamedTemporaryFile("wb", delete=False) as tmpfile:
-            self._log("serializing index to tmpfile %s", tmpfile.name)
-            index.serialize(t.cast(t.BinaryIO, tmpfile.file))
-            size = tmpfile.tell()
-        size_str = _human_friendly_bytesize(size)
-        self._log(
-            "finished writing to tmpfile, %d signals %s bytes took %s",
-            self.signal_count,
-            size_str,
-            duration_to_human_str(time.time() - serialize_start_time),
-        )
-
-        store_start_time = time.time()
-        # Even with one builder, a reader can see the old oid after unlink
-        # if the lobject changes commit separately from the row update.
         session = get_write_session()
-        try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "index")
+            with open(path, "wb") as tmpfile:
+                self._log("serializing index to tmpfile %s", path)
+                index.serialize(tmpfile)
+                size = tmpfile.tell()
+            size_str = _human_friendly_bytesize(size)
+            self._log(
+                "finished writing to tmpfile, %d signals %s bytes took %s",
+                checkpoint.total_hash_count,
+                size_str,
+                duration_to_human_str(time.time() - serialize_start_time),
+            )
+
+            # Publish the row and unlink the old object in the same transaction.
+            store_start_time = time.time()
             raw_conn = session.connection().connection
-            l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
+            l_obj = raw_conn.lobject(0, "wb", 0, path)
             self._log(
                 "imported tmpfile as lobject oid %d took %s",
                 l_obj.oid,
                 duration_to_human_str(time.time() - store_start_time),
             )
+
             if self.serialized_index_large_object_oid is not None:
                 if self.index_lobj_exists(session=session):
                     old_obj = raw_conn.lobject(
@@ -532,83 +526,68 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
                         level=logging.WARNING,
                     )
 
-            self.serialized_index_large_object_oid = l_obj.oid
-            session.add(self)
-        finally:
-            try:
-                os.unlink(tmpfile.name)
-            except OSError:
-                self._log(
-                    "failed to clean up tmpfile %s!", tmpfile.name, level=logging.ERROR
-                )
-
+        self.updated_to_id = checkpoint.last_item_id
+        self.updated_to_ts = checkpoint.last_item_timestamp
+        self.signal_count = checkpoint.total_hash_count
+        self.serialized_index_large_object_oid = l_obj.oid
         self._log(
-            "committing new index, %d signals %s took %s",
+            "staged new index, %d signals %s took %s",
             self.signal_count,
             size_str,
             duration_to_human_str(time.time() - serialize_start_time),
             level=logging.INFO,
         )
 
-        session.commit()
         return self
 
-    def load_signal_index(self) -> SignalTypeIndex[int]:
-        """
-        Reads the serialized index from the read replica via large object API.
-
-        Look up and open the current oid in one statement. INV_READ keeps
-        that snapshot even if a rebuild unlinks the object during download.
-        Read from the descriptor since psycopg2's export() reopens by oid.
-        """
-        # If we were being fully proper, we would get the SignalType
-        # class and use that index to compare them. However, every existing
-        # index as of 10/2/2023 is using pickle, which will produce the right
-        # class no matter which interface we call it on.
-        # I'm sorry future debugger finding this comment.
+    @classmethod
+    def load_signal_index(
+        cls, signal_type: str, previous: SignalTypeIndexBuildCheckpoint | None = None
+    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
+        """Load the index and its checkpoint from the same PostgreSQL snapshot."""
         load_start_time = time.time()
-        session = get_read_session()
-        with tempfile.NamedTemporaryFile("w+b") as tmpfile:
-            # Rolling back the savepoint closes the descriptor on failure
-            # without ending the caller's transaction.
-            with session.begin_nested():
-                oid_column = SignalIndex.serialized_index_large_object_oid
-                oid, lobj_fd = session.execute(
-                    select(oid_column, func.lo_open(oid_column, _LOBJ_INV_READ)).where(
-                        SignalIndex.id == self.id
-                    )
-                ).one()
-                assert oid is not None
-                self._log("importing lobject oid %d to tmpfile %s", oid, tmpfile.name)
-                while chunk := session.scalar(
-                    select(func.loread(lobj_fd, _LOBJ_READ_CHUNK_BYTES))
-                ):
-                    tmpfile.write(chunk)
-                session.scalar(select(func.lo_close(lobj_fd)))
+        with ExitStack() as files:
+            with Session(db.engines["read"]) as session:
+                conn = session.connection(
+                    execution_options={"isolation_level": "REPEATABLE READ"}
+                )
+                record = cls.get_current(session, signal_type)
+                if record is None:
+                    return None
+                checkpoint = record.as_checkpoint()
+                if checkpoint == previous:
+                    return None
 
-            self._log(
+                # export() opens by oid. Keep the snapshot that selected it
+                # until the download finishes, even if a rebuild unlinks it.
+                oid = record.serialized_index_large_object_oid
+                assert oid is not None
+                tmpfile = files.enter_context(tempfile.NamedTemporaryFile("rb"))
+                conn.connection.lobject(oid, "n").export(tmpfile.name)
+
+            tmpfile.seek(0, io.SEEK_END)
+            record._log(
                 "downloading %s to tmpfile took %s",
                 _human_friendly_bytesize(tmpfile.tell()),
                 duration_to_human_str(time.time() - load_start_time),
             )
             tmpfile.seek(0)
-
             deserialize_start = time.time()
             index = t.cast(
                 SignalTypeIndex[int],
                 SignalTypeIndex.deserialize(t.cast(t.BinaryIO, tmpfile.file)),
             )
-            self._log(
+            record._log(
                 "deserialize took %s",
                 duration_to_human_str(time.time() - deserialize_start),
             )
 
-        self._log(
+        record._log(
             "loading signal index took %s",
             duration_to_human_str(time.time() - load_start_time),
             level=logging.INFO,
         )
-        return index
+        return index, checkpoint
 
     def as_checkpoint(self) -> SignalTypeIndexBuildCheckpoint:
         return SignalTypeIndexBuildCheckpoint(

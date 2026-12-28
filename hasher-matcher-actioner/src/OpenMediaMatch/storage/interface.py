@@ -15,10 +15,12 @@ import typing as t
 import flask
 from threatexchange.exchanges import auth
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.signal_type.index import SignalTypeIndex
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage.interfaces import (
     BankContentConfig as _BankContentConfig,
     IUnifiedStore as _IUnifiedStore,
+    SignalTypeIndexBuildCheckpoint,
 )
 
 # Where the credentials used for an exchange came from, in resolution order.
@@ -50,6 +52,12 @@ class IFlaskUnifiedStore(
     """
     All the store classes combined into one interface, extended with OMM-specific hooks.
     """
+
+    @abc.abstractmethod
+    def get_signal_type_index_if_changed(
+        self, signal_type: type[SignalType], previous: SignalTypeIndexBuildCheckpoint
+    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
+        """Return a matching index and checkpoint, or None if absent or unchanged."""
 
     # TODO: Merge into pytx, remove this version
     @abc.abstractmethod

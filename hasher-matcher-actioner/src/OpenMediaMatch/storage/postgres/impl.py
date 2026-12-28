@@ -190,21 +190,13 @@ class DefaultOMMStore(IFlaskUnifiedStore):
     def get_signal_type_index(
         self, signal_type: type[SignalType]
     ) -> t.Optional[SignalTypeIndex[int]]:
+        result = database.SignalIndex.load_signal_index(signal_type.get_name())
+        return result[0] if result is not None else None
 
-        db_record = (
-            get_read_session()
-            .execute(
-                select(database.SignalIndex).where(
-                    database.SignalIndex.signal_type == signal_type.get_name()
-                )
-            )
-            .scalar_one_or_none()
-        )
-
-        if db_record is None or not db_record.index_lobj_exists():
-            return None
-
-        return db_record.load_signal_index()
+    def get_signal_type_index_if_changed(
+        self, signal_type: type[SignalType], previous: SignalTypeIndexBuildCheckpoint
+    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
+        return database.SignalIndex.load_signal_index(signal_type.get_name(), previous)
 
     def store_signal_type_index(
         self,
@@ -223,24 +215,16 @@ class DefaultOMMStore(IFlaskUnifiedStore):
                 signal_type=signal_type.get_name(),
             )
             sesh.add(db_record)
-        db_record.commit_signal_index(index, checkpoint)
+        db_record.set_signal_index(index, checkpoint)
+        sesh.commit()
 
     def get_last_index_build_checkpoint(
         self, signal_type: t.Type[SignalType]
     ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
-        db_record = (
-            get_read_session()
-            .execute(
-                select(database.SignalIndex).where(
-                    database.SignalIndex.signal_type == signal_type.get_name()
-                )
-            )
-            .scalar_one_or_none()
+        record = database.SignalIndex.get_current(
+            get_read_session(), signal_type.get_name()
         )
-
-        if db_record is None or not db_record.index_lobj_exists():
-            return None
-        return db_record.as_checkpoint()
+        return record.as_checkpoint() if record is not None else None
 
     # Collabs
     def exchange_update(

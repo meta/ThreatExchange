@@ -78,6 +78,12 @@ class MockedUnifiedStore(IFlaskUnifiedStore):
             )
         )
 
+    def get_signal_type_index_if_changed(
+        self, signal_type: type[SignalType], previous: SignalTypeIndexBuildCheckpoint
+    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
+        # The mock has no build checkpoints.
+        return None
+
     def store_signal_type_index(
         self,
         signal_type: t.Type[SignalType],

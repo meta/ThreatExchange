@@ -2,6 +2,7 @@
 
 import typing as t
 from unittest.mock import patch, MagicMock
+import pytest
 from flask import Flask
 from sqlalchemy import select, and_, event
 
@@ -15,6 +16,7 @@ from threatexchange.signal_type.signal_base import TrivialSignalTypeIndex
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 
+from OpenMediaMatch.blueprints.matching import _SignalIndexInMemoryCache
 from OpenMediaMatch.persistence import get_storage
 from OpenMediaMatch.storage.postgres import database
 from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
@@ -81,7 +83,7 @@ def test_store_index(app: Flask) -> None:
             updated_to_ts=12345,
             updated_to_id=5678,
             signal_count=len(content),
-        ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+        ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     )
     database.db.session.commit()
     database.db.session.query()
@@ -89,7 +91,9 @@ def test_store_index(app: Flask) -> None:
         select(database.SignalIndex).where(database.SignalIndex.signal_type == "test")
     ).scalar_one()
 
-    deserialized_index = t.cast(TrivialSignalTypeIndex, db_record.load_signal_index())
+    loaded = database.SignalIndex.load_signal_index(db_record.signal_type)
+    assert loaded is not None
+    deserialized_index = t.cast(TrivialSignalTypeIndex, loaded[0])
 
     assert index.__class__ == deserialized_index.__class__
     assert index.state == deserialized_index.state
@@ -108,7 +112,7 @@ def test_store_index_updated_at(app: Flask) -> None:
             updated_to_ts=1234,
             updated_to_id=5678,
             signal_count=len(content),
-        ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+        ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     )
     database.db.session.commit()
     db_record = database.db.session.execute(
@@ -120,12 +124,15 @@ def test_store_index_updated_at(app: Flask) -> None:
     index = TrivialSignalTypeIndex.build(content)
 
     # Update index to trigger time change
-    db_record.commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+    db_record.set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+    database.db.session.commit()
     db_record = database.db.session.execute(
         select(database.SignalIndex).where(database.SignalIndex.signal_type == "test")
     ).scalar_one()
 
-    deserialized_index = t.cast(TrivialSignalTypeIndex, db_record.load_signal_index())
+    loaded = database.SignalIndex.load_signal_index(db_record.signal_type)
+    assert loaded is not None
+    deserialized_index = t.cast(TrivialSignalTypeIndex, loaded[0])
 
     assert index.__class__ == deserialized_index.__class__
     assert index.state == deserialized_index.state
@@ -175,7 +182,7 @@ def _create_index_record() -> database.SignalIndex:
         updated_to_ts=1,
         updated_to_id=1,
         signal_count=len(content),
-    ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+    ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     database.db.session.add(record)
     database.db.session.commit()
     return database.db.session.execute(
@@ -199,81 +206,108 @@ def test_load_signal_index_uses_read_engine(app: Flask) -> None:
     ) as mock_read, patch.object(
         write_engine, "raw_connection", wraps=write_engine.raw_connection
     ) as mock_write:
-        db_record.load_signal_index()
+        database.SignalIndex.load_signal_index(db_record.signal_type)
 
     mock_read.assert_called_once()
     mock_write.assert_not_called()
 
 
-def _store_md5_index(index: TrivialSignalTypeIndex[int]) -> None:
-    get_storage().store_signal_type_index(
-        VideoMD5Signal, index, SignalTypeIndexBuildCheckpoint.get_empty()
-    )
+_OLD_CHECKPOINT = SignalTypeIndexBuildCheckpoint(
+    last_item_timestamp=100, last_item_id=1, total_hash_count=1
+)
+_NEW_CHECKPOINT = SignalTypeIndexBuildCheckpoint(
+    last_item_timestamp=200, last_item_id=3, total_hash_count=2
+)
+_OLD_INDEX = TrivialSignalTypeIndex.build([("old", 1)])
+_NEW_INDEX = TrivialSignalTypeIndex.build([("new", 2), ("tail", 3)])
+
+
+def _assert_cached(
+    cache: _SignalIndexInMemoryCache,
+    index: TrivialSignalTypeIndex[int],
+    checkpoint: SignalTypeIndexBuildCheckpoint,
+) -> None:
+    assert cache.checkpoint == checkpoint
+    assert isinstance(cache.index, TrivialSignalTypeIndex)
+    assert cache.index.state == index.state
 
 
 def test_load_signal_index_during_rebuild(app: Flask) -> None:
-    """A single builder must leave a readable index on either side of commit."""
-    original = TrivialSignalTypeIndex.build([("old", 1)])
-    _store_md5_index(original)
-    session = database.get_read_session()
-    reader = session.execute(select(database.SignalIndex)).scalar_one()
-    assert reader.index_lobj_exists()
-    observed = []
+    """A reader sees the old build until the replacement commits."""
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
 
     @event.listens_for(database.db.session(), "before_commit")
     def load_before_commit(write_session):
-        index = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
-        observed.append(index.state)
+        write_session.flush()
+        cache.reload_if_needed(store)
 
-    replacement = TrivialSignalTypeIndex.build([("new", 2)])
-    _store_md5_index(replacement)
-    assert observed == [original.state]
+    store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
 
-    # The reader still has the old oid. The next load must open the new one.
-    assert reader.index_lobj_exists()
-    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
-    assert loaded.state == replacement.state
+    cache.reload_if_needed(store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
 
 def test_index_replaced_before_open(app: Flask) -> None:
-    """The oid lookup and the open must not be separate statements."""
-    _store_md5_index(TrivialSignalTypeIndex.build([("old", 1)]))
-    session = database.get_read_session()
-    reader = session.execute(select(database.SignalIndex)).scalar_one()
-    replacement = TrivialSignalTypeIndex.build([("new", 2)])
-    replaced = False
+    """Replacing the object after the lookup must not mix two builds."""
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    get_current = database.SignalIndex.get_current
 
-    @event.listens_for(session.connection(), "before_cursor_execute")
-    def replace_before_open(conn, cursor, statement, *args):
-        nonlocal replaced
-        if not replaced and "lo_open" in statement:
-            replaced = True
-            _store_md5_index(replacement)
+    def replace_after_lookup(session, signal_type):
+        record = get_current(session, signal_type)
+        store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+        return record
 
-    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
-    assert replaced
-    assert loaded.state == replacement.state
+    with patch.object(database.SignalIndex, "get_current", replace_after_lookup):
+        cache.reload_if_needed(store)
+    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
+
+    cache.reload_if_needed(store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
+
+    current = cache.index
+    cache.reload_if_needed(store)
+    assert cache.index is current
 
 
-def test_index_replaced_during_download(app: Flask) -> None:
-    """The reader must finish the original index on the same connection."""
-    payload = "x" * (2 * database._LOBJ_READ_CHUNK_BYTES)
-    original = TrivialSignalTypeIndex.build([(payload, 1), ("end", 2)])
-    _store_md5_index(original)
-    session = database.get_read_session()
-    reader = session.execute(select(database.SignalIndex)).scalar_one()
-    replaced = False
+def test_failed_refresh_preserves_cache(app: Flask) -> None:
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    cache.reload_if_needed(store)
+    last_check = cache.last_check_ts
 
-    @event.listens_for(session.connection(), "after_cursor_execute")
-    def replace_after_first_chunk(conn, cursor, statement, *args):
-        nonlocal replaced
-        if not replaced and "loread" in statement:
-            _store_md5_index(TrivialSignalTypeIndex.build([("new", 3)]))
-            replaced = True
+    store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    with patch.object(database.SignalTypeIndex, "deserialize", side_effect=ValueError):
+        with pytest.raises(ValueError):
+            cache.reload_if_needed(store)
 
-    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
-    assert replaced
-    assert loaded.state == original.state
+    assert cache.last_check_ts == last_check
+    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache.reload_if_needed(store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
+
+
+def test_failed_index_replacement(app: Flask) -> None:
+    """Rolling back the row update must also undo the large object changes."""
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+
+    @event.listens_for(database.db.session(), "after_flush", once=True)
+    def interrupt(session, flush_context):
+        raise RuntimeError("interrupted build")
+
+    with pytest.raises(RuntimeError, match="interrupted build"):
+        store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    database.db.session.rollback()
+
+    assert store.get_last_index_build_checkpoint(VideoMD5Signal) == _OLD_CHECKPOINT
+    loaded = store.get_signal_type_index(VideoMD5Signal)
+    assert t.cast(TrivialSignalTypeIndex, loaded).state == _OLD_INDEX.state
 
 
 def test_index_lobj_exists_uses_read_session_by_default(app: Flask) -> None:
