@@ -11,7 +11,6 @@ import pytest
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
-from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
@@ -162,12 +161,17 @@ def test_rebuild_indices_parser_has_no_record_filters(tmp_path: Path) -> None:
     assert "--only-tags" not in out.getvalue()
 
 
-@pytest.mark.parametrize("args", [("-c", "First"), ("-t", "a")])
-def test_legacy_rebuild_rejects_record_filters(
+@pytest.mark.parametrize("args", [("-c", "First"), ("-t", "alpha")])
+def test_legacy_rebuild_ignores_record_filters(
     selected_data: CLISettings, args: tuple[str, ...]
 ) -> None:
-    with pytest.raises(CommandError, match="hold every bank"):
-        run(selected_data, "-r", *args)
+    run(selected_data, "-r", "-s", "url", *args)
+    index = selected_data.indices.get_signal_type_index(URLSignal)
+    assert index is not None
+    contents = selected_data.banks.bank_content_get(
+        m.metadata for m in index.query(SPECIAL_SIGNAL)
+    )
+    assert sorted(c.bank.name for c in contents) == sorted(["First", SECOND_COLLAB])
 
 
 def test_group_help_teaches_only_verbs(tmp_path: Path) -> None:

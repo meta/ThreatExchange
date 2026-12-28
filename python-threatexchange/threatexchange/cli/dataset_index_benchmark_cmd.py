@@ -72,9 +72,6 @@ class IndexBenchmarkCommand(Command):
         if build_count is None:
             index = settings.indices.get_signal_type_index(self.signal_type)
             if index is None:
-                # Until a full rebuild replaces it
-                index = settings.legacy_index.load(self.signal_type)
-            if index is None:
                 raise CommandError.user(f"No saved index for {name}")
             index_source = "Saved"
         else:

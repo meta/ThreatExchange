@@ -7,7 +7,6 @@ import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
 )
@@ -144,12 +143,10 @@ class DatasetSubcommandsImpl:
 
         If incremental, the indices only get the content added since they
         were built.
+
+        The indices hold every bank, so collaboration and tag filters don't
+        apply, as with clear().
         """
-        if self.only_collabs or self.only_tags:
-            raise CommandError.user(
-                "Indices can't be limited to some collaborations or tags: "
-                "they hold every bank, and matching skips disabled collaborations"
-            )
         signal_types = self.get_signal_types(settings)
         self.copy_legacy_fetched_state(settings, self.get_collabs(settings))
         if incremental:

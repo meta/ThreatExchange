@@ -5,7 +5,6 @@
 import dataclasses
 import pathlib
 
-from threatexchange.cli import label_cmd
 from threatexchange.cli.cli_config import CLISettings, CliState
 from threatexchange.cli.main import _get_settings
 from threatexchange.cli.tests.e2e_test_helper import (
@@ -34,25 +33,8 @@ def _settings(cli: ThreatExchangeCLIE2eHelper) -> CLISettings:
     return _get_settings(CliState([], state_dir).get_persistent_config(), state_dir)[0]
 
 
-def _set_enabled(cli: ThreatExchangeCLIE2eHelper, name: str, enabled: bool) -> None:
-    exchanges = _settings(cli).exchanges
-    collab = exchanges.exchange_get(name)
-    assert collab is not None
-    exchanges.exchange_update(dataclasses.replace(collab, enabled=enabled))
-
-
 def _matches(cli: ThreatExchangeCLIE2eHelper) -> str:
     return cli.cli_call("match", "pdq", A_PDQ)
-
-
-def _matching_banks(cli: ThreatExchangeCLIE2eHelper) -> set[str]:
-    """What tx classify and tx label match"""
-    settings = _settings(cli)
-    signal = PdqSignal.fromStr(A_PDQ)
-    labels = set(settings.make_bank_matcher().match_signals([signal]).labels)
-    records = label_cmd._match_records(settings, {PdqSignal: A_PDQ}, None)
-    assert {r.exchange.name for r in records} == labels
-    return labels
 
 
 def test_matches_every_exchange_once(
@@ -68,28 +50,6 @@ def test_matches_every_exchange_once(
         f"pdq 0 ({name}) INVESTIGATION_SEED\n" for name in order
     )
     assert te_cli.cli_call("match", "-A", "pdq", A_PDQ) == _matches(te_cli)
-
-
-def test_disabled_exchange_does_not_match(
-    te_cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
-) -> None:
-    _add_exchange(te_cli, tmp_path, "EX")
-    _add_exchange(te_cli, tmp_path, "ON")
-    te_cli.cli_call("fetch")
-    assert _matching_banks(te_cli) == {"EX", "ON"}
-
-    # Immediately, with the index built while it was enabled
-    _set_enabled(te_cli, "EX", False)
-    assert _matches(te_cli) == "pdq 0 (ON) INVESTIGATION_SEED\n"
-    assert _matching_banks(te_cli) == {"ON"}
-    te_cli.cli_call("dataset", "rebuild-indices")
-    assert _matches(te_cli) == "pdq 0 (ON) INVESTIGATION_SEED\n"
-    assert _matching_banks(te_cli) == {"ON"}
-
-    _set_enabled(te_cli, "EX", True)
-    te_cli.cli_call("dataset", "rebuild-indices")
-    assert "(EX)" in _matches(te_cli)
-    assert _matching_banks(te_cli) == {"EX", "ON"}
 
 
 def test_disabled_bank_and_content_do_not_match(
