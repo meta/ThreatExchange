@@ -235,9 +235,30 @@ def test_load_signal_index_during_rebuild(app: Flask) -> None:
     assert loaded.state == replacement.state
 
 
+def test_index_replaced_before_open(app: Flask) -> None:
+    """The oid lookup and the open must not be separate statements."""
+    _store_md5_index(TrivialSignalTypeIndex.build([("old", 1)]))
+    session = database.get_read_session()
+    reader = session.execute(select(database.SignalIndex)).scalar_one()
+    replacement = TrivialSignalTypeIndex.build([("new", 2)])
+    replaced = False
+
+    @event.listens_for(session.connection(), "before_cursor_execute")
+    def replace_before_open(conn, cursor, statement, *args):
+        nonlocal replaced
+        if not replaced and "lo_open" in statement:
+            replaced = True
+            _store_md5_index(replacement)
+
+    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
+    assert replaced
+    assert loaded.state == replacement.state
+
+
 def test_index_replaced_during_download(app: Flask) -> None:
     """The reader must finish the original index on the same connection."""
-    original = TrivialSignalTypeIndex.build([("x" * (2 * 1024 * 1024), 1), ("end", 2)])
+    payload = "x" * (2 * database._LOBJ_READ_CHUNK_BYTES)
+    original = TrivialSignalTypeIndex.build([(payload, 1), ("end", 2)])
     _store_md5_index(original)
     session = database.get_read_session()
     reader = session.execute(select(database.SignalIndex)).scalar_one()
