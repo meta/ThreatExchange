@@ -9,7 +9,6 @@ slower than just slinging sql on the tables, so you may see direct
 references which are meant to be reaped at some future time.
 """
 
-from contextlib import ExitStack
 import datetime
 import io
 import json
@@ -542,11 +541,11 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
 
     @classmethod
     def load_signal_index(
-        cls, signal_type: str, previous: SignalTypeIndexBuildCheckpoint | None = None
+        cls, signal_type: str
     ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
         """Load the index and its checkpoint from the same PostgreSQL snapshot."""
         load_start_time = time.time()
-        with ExitStack() as files:
+        with tempfile.NamedTemporaryFile("rb") as tmpfile:
             with Session(db.engines["read"]) as session:
                 conn = session.connection(
                     execution_options={"isolation_level": "REPEATABLE READ"}
@@ -555,14 +554,11 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
                 if record is None:
                     return None
                 checkpoint = record.as_checkpoint()
-                if checkpoint == previous:
-                    return None
 
                 # export() opens by oid. Keep the snapshot that selected it
                 # until the download finishes, even if a rebuild unlinks it.
                 oid = record.serialized_index_large_object_oid
                 assert oid is not None
-                tmpfile = files.enter_context(tempfile.NamedTemporaryFile("rb"))
                 conn.connection.lobject(oid, "n").export(tmpfile.name)
 
             tmpfile.seek(0, io.SEEK_END)

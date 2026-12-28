@@ -16,10 +16,16 @@ from threatexchange.signal_type.signal_base import TrivialSignalTypeIndex
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 
+from OpenMediaMatch.background_tasks.development import get_apscheduler
 from OpenMediaMatch.blueprints.matching import _SignalIndexInMemoryCache
 from OpenMediaMatch.persistence import get_storage
+from OpenMediaMatch.storage.interface import IFlaskUnifiedStore
 from OpenMediaMatch.storage.postgres import database
-from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
+from OpenMediaMatch.storage.postgres.impl import DefaultOMMStore
+from threatexchange.storage.interfaces import (
+    IUnifiedStore,
+    SignalTypeIndexBuildCheckpoint,
+)
 from OpenMediaMatch.tests.utils import app
 
 
@@ -251,15 +257,23 @@ def test_load_signal_index_during_rebuild(app: Flask) -> None:
 
 
 def test_index_replaced_before_open(app: Flask) -> None:
-    """Replacing the object after the lookup must not mix two builds."""
+    """Replacing the object after either lookup must not mix two builds."""
     store = get_storage()
-    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    store.store_signal_type_index(
+        VideoMD5Signal,
+        TrivialSignalTypeIndex.build([]),
+        SignalTypeIndexBuildCheckpoint(
+            last_item_timestamp=50, last_item_id=0, total_hash_count=0
+        ),
+    )
     cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
     get_current = database.SignalIndex.get_current
+    # The matcher looks up the checkpoint first, then the index to load
+    rebuilds = iter([(_OLD_INDEX, _OLD_CHECKPOINT), (_NEW_INDEX, _NEW_CHECKPOINT)])
 
     def replace_after_lookup(session, signal_type):
         record = get_current(session, signal_type)
-        store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+        store.store_signal_type_index(VideoMD5Signal, *next(rebuilds))
         return record
 
     with patch.object(database.SignalIndex, "get_current", replace_after_lookup):
@@ -308,6 +322,73 @@ def test_failed_index_replacement(app: Flask) -> None:
     assert store.get_last_index_build_checkpoint(VideoMD5Signal) == _OLD_CHECKPOINT
     loaded = store.get_signal_type_index(VideoMD5Signal)
     assert t.cast(TrivialSignalTypeIndex, loaded).state == _OLD_INDEX.state
+
+
+# Stubs for only the methods that threatexchange requires. If HMA requires
+# more than that, existing custom stores fail to start.
+_MinimalStore = type(
+    "_MinimalStore",
+    (IFlaskUnifiedStore,),
+    dict.fromkeys(IUnifiedStore.__abstractmethods__),
+)
+
+
+@pytest.fixture(params=[_MinimalStore, DefaultOMMStore])
+def custom_store(app, request):
+    """A store that keeps its own index and only has the original getters."""
+
+    class CustomStore(request.param):
+        index = checkpoint = None
+
+        def store_signal_type_index(self, signal_type, index, checkpoint):
+            self.index, self.checkpoint = index, checkpoint
+
+        def get_signal_type_index(self, signal_type):
+            return self.index
+
+        def get_last_index_build_checkpoint(self, signal_type):
+            return self.checkpoint
+
+    return CustomStore()
+
+
+def test_matcher_loads_from_custom_store(custom_store) -> None:
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    custom_store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache.reload_if_needed(custom_store)
+    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
+
+    # An index left in the default storage must not be used instead
+    get_storage().store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    custom_store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    cache.reload_if_needed(custom_store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
+
+
+def test_custom_store_rebuilt_during_load(
+    app: Flask,
+    custom_store,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without a snapshot, skip the load instead of mixing two builds."""
+    monkeypatch.setattr(get_apscheduler(), "app", app)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    custom_store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    get_index = custom_store.get_signal_type_index
+
+    def rebuild_before_load(signal_type):
+        custom_store.store_signal_type_index(signal_type, _NEW_INDEX, _NEW_CHECKPOINT)
+        return get_index(signal_type)
+
+    with patch.object(custom_store, "get_signal_type_index", rebuild_before_load):
+        cache.reload_if_needed(custom_store)
+    assert not cache.is_ready
+    assert cache.checkpoint == SignalTypeIndexBuildCheckpoint.get_empty()
+    assert "unable to get it" in caplog.text
+
+    cache.reload_if_needed(custom_store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
 
 def test_index_lobj_exists_uses_read_session_by_default(app: Flask) -> None:

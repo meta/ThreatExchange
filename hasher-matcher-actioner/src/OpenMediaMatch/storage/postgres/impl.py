@@ -193,10 +193,18 @@ class DefaultOMMStore(IFlaskUnifiedStore):
         result = database.SignalIndex.load_signal_index(signal_type.get_name())
         return result[0] if result is not None else None
 
-    def get_signal_type_index_if_changed(
-        self, signal_type: type[SignalType], previous: SignalTypeIndexBuildCheckpoint
+    def get_signal_type_index_with_checkpoint(
+        self, signal_type: type[SignalType]
     ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
-        return database.SignalIndex.load_signal_index(signal_type.get_name(), previous)
+        cls = type(self)
+        if (
+            cls.get_signal_type_index is not DefaultOMMStore.get_signal_type_index
+            or cls.get_last_index_build_checkpoint
+            is not DefaultOMMStore.get_last_index_build_checkpoint
+        ):
+            # A subclass may keep its index somewhere else, so use its getters
+            return super().get_signal_type_index_with_checkpoint(signal_type)
+        return database.SignalIndex.load_signal_index(signal_type.get_name())
 
     def store_signal_type_index(
         self,

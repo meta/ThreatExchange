@@ -53,11 +53,27 @@ class IFlaskUnifiedStore(
     All the store classes combined into one interface, extended with OMM-specific hooks.
     """
 
-    @abc.abstractmethod
-    def get_signal_type_index_if_changed(
-        self, signal_type: type[SignalType], previous: SignalTypeIndexBuildCheckpoint
+    def get_signal_type_index_with_checkpoint(
+        self, signal_type: type[SignalType]
     ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
-        """Return a matching index and checkpoint, or None if absent or unchanged."""
+        """
+        Get the built index and the checkpoint it was built from.
+
+        Returns None if there is no index.
+
+        By default this reads the checkpoint before and after the index, and
+        also returns None if it changed. That misses a replacement that ends up
+        with the same checkpoint, and can't help a store that saves the two
+        separately. Stores that can read both from one snapshot should override
+        this.
+        """
+        checkpoint = self.get_last_index_build_checkpoint(signal_type)
+        index = self.get_signal_type_index(signal_type)
+        if index is None or checkpoint is None:
+            return None
+        if self.get_last_index_build_checkpoint(signal_type) != checkpoint:
+            return None
+        return index, checkpoint
 
     # TODO: Merge into pytx, remove this version
     @abc.abstractmethod
