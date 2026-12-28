@@ -14,14 +14,21 @@ from threatexchange.cli.storage.file_exchange_and_bank_store import (
     FileExchangeAndBankStore,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.fetch_state import (
+    FetchCheckpointBase,
+    FetchedSignalMetadata,
+)
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.signal_type.url import URLSignal
 from threatexchange.storage.interfaces import (
     BankConfig,
     BankContentConfig,
     IBankStore,
+    PendingUpload,
     SignalTypeIndexBuildCheckpoint,
+    UploadedSignal,
 )
 
 
@@ -463,3 +470,117 @@ def test_bank_yield_content(tmp_path: Path) -> None:
         state.bank_add_content("A", {VideoMD5Signal: item.signal_val})
     state.bank_delete("B")
     assert [i for i, *_ in items()] == [a, a, c, 5, 6, 7, 8]
+
+
+def _upload_store(tmp_path: Path) -> FileExchangeAndBankStore:
+    """A store that knows signal types, with exchange X and its confirmed bank"""
+    state = FileExchangeAndBankStore(
+        [StaticSampleSignalExchangeAPI],
+        tmp_path,
+        signal_types=[RawTextSignal, VideoMD5Signal],
+    )
+    state.collab_dir.mkdir(exist_ok=True)
+    if state.exchange_get("X") is None:
+        api = StaticSampleSignalExchangeAPI.get_name()
+        state.exchange_update(CollaborationConfigBase("X", api=api), create=True)
+        state.bank_update(BankConfig("X-CONFIRMED", 1.0), create=True)
+    return state
+
+
+def test_uploads_pending_until_each_type_is_marked(tmp_path: Path) -> None:
+    state = _upload_store(tmp_path)
+    a = state.bank_add_content(
+        "X-CONFIRMED", {RawTextSignal: "a", VideoMD5Signal: "a5"}
+    )
+    b = state.bank_add_content("X-CONFIRMED", {RawTextSignal: "b"})
+    a_text = PendingUpload("X", a, RawTextSignal, "a")
+    a_md5 = PendingUpload("X", a, VideoMD5Signal, "a5")
+    b_text = PendingUpload("X", b, RawTextSignal, "b")
+    assert state.bank_get_uploads("X") == ([a_text, a_md5, b_text], {})
+
+    with_id = UploadedSignal(123, "remote")
+    state.bank_mark_uploaded(a_text, with_id)
+    # Other updates of the content keep it
+    (cfg,) = state.bank_content_get([a])
+    state.bank_content_update(replace(cfg, original_media_uri="uri"))
+    state = _upload_store(tmp_path)
+    marked = {("raw_text", "a"): with_id}
+    assert state.bank_get_uploads("X") == ([a_md5, b_text], marked)
+    # What's already uploaded isn't limited to the content ids
+    assert state.bank_get_uploads("X", [b]) == ([b_text], marked)
+    assert state.bank_get_uploads("X", []) == ([], marked)
+
+    without_id = UploadedSignal(456)
+    state.bank_mark_uploaded(a_md5, without_id)
+    marked["video_md5", "a5"] = without_id
+    assert state.bank_get_uploads("X") == ([b_text], marked)
+
+    # Marking missing content does nothing
+    state.bank_remove_content("X-CONFIRMED", b)
+    state.bank_mark_uploaded(b_text, with_id)
+    assert state.bank_get_uploads("X") == ([], marked)
+    assert state.bank_content_get([b]) == []
+
+
+def test_uploads_only_come_from_the_confirmed_bank(tmp_path: Path) -> None:
+    state = _upload_store(tmp_path)
+    api = StaticSampleSignalExchangeAPI.get_name()
+    state.exchange_update(CollaborationConfigBase("Y", api=api), create=True)
+    for bank in ("X-IGNORE", "Y-CONFIRMED", "OTHER"):
+        state.bank_update(BankConfig(bank, 1.0), create=True)
+        state.bank_add_content(bank, {RawTextSignal: bank})
+    collab = state.exchange_get("X")
+    assert collab is not None
+    state.exchange_commit_fetch(
+        collab,
+        None,
+        {("raw_text", "fetched"): FetchedSignalMetadata()},
+        FetchCheckpointBase(),
+    )
+    assert "fetched" in {i.signal_val for i in state.bank_yield_content()}
+    assert state.bank_get_uploads("X") == ([], {})
+    (pending,), _ = state.bank_get_uploads("Y")
+    assert pending.signal == "Y-CONFIRMED"
+
+
+def test_uploads_skip_unknown_signal_types(tmp_path: Path) -> None:
+    state = _upload_store(tmp_path)
+    content_id = state.bank_add_content(
+        "X-CONFIRMED", {URLSignal: "url", RawTextSignal: "a"}
+    )
+    assert state.bank_get_uploads("X") == (
+        [PendingUpload("X", content_id, RawTextSignal, "a")],
+        {},
+    )
+
+
+def test_uploads_skip_deleted_banks_and_exchanges(tmp_path: Path) -> None:
+    state = _upload_store(tmp_path)
+    uploaded = state.bank_add_content("X-CONFIRMED", {RawTextSignal: "a"})
+    state.bank_mark_uploaded(
+        PendingUpload("X", uploaded, RawTextSignal, "a"), UploadedSignal(1)
+    )
+    state.bank_add_content("X-CONFIRMED", {RawTextSignal: "b"})
+    _interrupted_delete(state, "X-CONFIRMED")
+    assert state.bank_get_uploads("X") == ([], {})
+
+    state.exchange_delete("X")
+    assert state.bank_get_uploads("X") == ([], {})
+    # A new exchange with the same name starts clean
+    assert _upload_store(tmp_path).bank_get_uploads("X") == ([], {})
+
+
+def test_bank_content_stored_before_uploads(tmp_path: Path) -> None:
+    state = _upload_store(tmp_path)
+    content_id = state.bank_add_content("X-CONFIRMED", {RawTextSignal: "a"})
+    with dbm.open(str(state.bank_content_db_path), "w") as db:
+        stored = json.loads(db[str(content_id)])
+        del stored["uploaded"]
+        db[str(content_id)] = json.dumps(stored)
+    item = PendingUpload("X", content_id, RawTextSignal, "a")
+    assert state.bank_get_uploads("X") == ([item], {})
+    state.bank_mark_uploaded(item, UploadedSignal(1, "id"))
+    assert state.bank_get_uploads("X") == (
+        [],
+        {("raw_text", "a"): UploadedSignal(1, "id")},
+    )

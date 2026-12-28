@@ -539,6 +539,26 @@ class BankContentIterationItem:
     bank_content_timestamp: int
 
 
+@dataclass
+class UploadedSignal:
+    """Our upload of one signal of a bank content item to an exchange."""
+
+    ts: int
+    # The exchange's id for the upload, if it has one (for example, a
+    # ThreatExchange descriptor id)
+    remote_id: t.Optional[str] = None
+
+
+@dataclass(frozen=True)
+class PendingUpload:
+    """A signal of a bank content item that isn't uploaded to an exchange yet."""
+
+    collab_name: str
+    bank_content_id: int
+    signal_type: t.Type[SignalType]
+    signal: str
+
+
 class IBankStore(metaclass=abc.ABCMeta):
     """
      Interface for maintaining collections of labeled content (aka banks).
@@ -658,6 +678,40 @@ class IBankStore(metaclass=abc.ABCMeta):
         or removed in between needn't be. Implementations may raise
         NotImplementedError if either is given.
         """
+
+    # Uploads
+    def bank_get_uploads(
+        self,
+        collab_name: str,
+        content_ids: t.Optional[t.Collection[int]] = None,
+    ) -> t.Tuple[t.List[PendingUpload], t.Dict[t.Tuple[str, str], UploadedSignal]]:
+        """
+        What is left to upload to an exchange, and what already was.
+
+        Returns:
+        1. The signals of content confirmed for the exchange that aren't
+           marked uploaded to it, limited to content_ids if given. This
+           doesn't check whether the exchange is set to share uploads.
+        2. Every signal marked uploaded to it, for any content, by
+           (signal type name, signal). content_ids doesn't limit these, so
+           they can be used to avoid uploading the same signal twice.
+
+        This may read all bank content.
+
+        Optional and experimental: it's being tried out in the CLI, so other
+        implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
+
+    def bank_mark_uploaded(self, item: PendingUpload, uploaded: UploadedSignal) -> None:
+        """
+        Store that a signal from bank_get_uploads() was uploaded.
+
+        Does nothing if the content no longer exists.
+
+        Optional and experimental, like bank_get_uploads().
+        """
+        raise NotImplementedError
 
 
 class IUnifiedStore(

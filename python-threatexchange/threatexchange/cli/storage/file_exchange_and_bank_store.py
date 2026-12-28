@@ -54,6 +54,11 @@ class _StoredBankContent:
     disable_until_ts: int = iface.BankContentConfig.ENABLED
     collab_metadata: t.Dict[str, t.List[str]] = field(default_factory=dict)
     original_media_uri: t.Optional[str] = None
+    # Exchange name -> signal type name -> our upload of that signal. Only
+    # successes are stored: a signal with no entry is still to be uploaded.
+    uploaded: t.Dict[str, t.Dict[str, iface.UploadedSignal]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
@@ -1104,6 +1109,66 @@ class FileExchangeAndBankStore(
                             bank_content_id=content_id,
                             bank_content_timestamp=stored.created_ts,
                         )
+
+    def bank_get_uploads(
+        self,
+        collab_name: str,
+        content_ids: t.Optional[t.Collection[int]] = None,
+    ) -> t.Tuple[
+        t.List[iface.PendingUpload],
+        t.Dict[t.Tuple[str, str], iface.UploadedSignal],
+    ]:
+        """
+        See IBankStore. Pending uploads come from the <NAME>-CONFIRMED bank.
+
+        Pending signals are in content id order. Those of signal types this
+        store doesn't know are left out. An unknown exchange has no uploads.
+        """
+        pending: t.List[iface.PendingUpload] = []
+        already: t.Dict[t.Tuple[str, str], iface.UploadedSignal] = {}
+        collab = self.exchange_get(collab_name)
+        if collab is None:
+            return pending, already
+        confirmed = bank_names.confirmed_bank_name(collab)
+        signal_types = {st.get_name(): st for st in self._signal_types}
+        only_ids = None if content_ids is None else set(content_ids)
+        with self._open_bank_db() as db:
+            banks = self._db_live_banks(db)
+        for key, raw in iter_dbm_items(self._open_bank_db):
+            if key.startswith(b"_"):
+                continue
+            stored = dataclass_json.dataclass_loads(raw.decode(), _StoredBankContent)
+            if stored.bank not in banks:
+                continue
+            content_id = int(key)
+            uploaded = stored.uploaded.get(collab_name, {})
+            for name, signal in stored.signals.items():
+                if name in uploaded:
+                    already[name, signal] = uploaded[name]
+                elif (
+                    stored.bank == confirmed
+                    and name in signal_types
+                    and (only_ids is None or content_id in only_ids)
+                ):
+                    pending.append(
+                        iface.PendingUpload(
+                            collab_name, content_id, signal_types[name], signal
+                        )
+                    )
+        # Stable, so an item's signals stay in their stored order
+        pending.sort(key=lambda p: p.bank_content_id)
+        return pending, already
+
+    def bank_mark_uploaded(
+        self, item: iface.PendingUpload, uploaded: iface.UploadedSignal
+    ) -> None:
+        with self._open_bank_db() as db:
+            stored = self._db_get_content(db, item.bank_content_id)
+            if stored is None:
+                return
+            by_type = stored.uploaded.setdefault(item.collab_name, {})
+            by_type[item.signal_type.get_name()] = uploaded
+            db[str(item.bank_content_id)] = dataclass_json.dataclass_dumps(stored)
 
     def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
         """Create or update a collaboration at its configured path."""

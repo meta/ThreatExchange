@@ -162,13 +162,21 @@ class LocalFileSignalExchangeAPI(
 
         yield _TypedDelta(updates, state.FetchCheckpointBase())
 
+    def can_upload(self, s_type: t.Type[SignalType]) -> bool:
+        """Only the configured signal type, if there is one"""
+        return self.collab.signal_type in (None, s_type.get_name())
+
     def submit_opinion(
         self,
         s_type: t.Type[SignalType],
         signal: str,
         opinion: state.SignalOpinion,
-    ) -> None:
-        """Upload a signal: add it to the uploads file, if it isn't there yet"""
+    ) -> t.Optional[str]:
+        """
+        Upload a signal: add it to the uploads file, if it isn't there yet
+
+        Rows have no ids, so this returns None.
+        """
         if (
             opinion.category != state.SignalOpinionCategory.POSITIVE_CLASS
             or opinion.tags
@@ -177,7 +185,7 @@ class LocalFileSignalExchangeAPI(
                 "Local files accept only untagged positive opinions"
             )
         signal_type = s_type.get_name()
-        if self.collab.signal_type not in (None, signal_type):
+        if not self.can_upload(s_type):
             raise ValueError("Signal type does not match the configured file type")
         _check_signal(signal)
         s_type.validate_signal_str(signal)
@@ -185,6 +193,7 @@ class LocalFileSignalExchangeAPI(
         _, uploads, _ = self.check_files(self.collab)
         if key not in uploads:
             _append_row(self.uploads_path(self.collab), f"{signal_type} {signal}")
+        return None
 
     def submit_matched(
         self, record: ExchangeRecordRef[_Key, SimpleFetchedSignalMetadata]

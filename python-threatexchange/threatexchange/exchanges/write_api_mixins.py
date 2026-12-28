@@ -141,6 +141,10 @@ class ExchangeWithUpload(abc.ABC):
     Mixin for exchanges that supports uploading new opinions to the exchange
     """
 
+    def can_upload(self, s_type: t.Type[SignalType]) -> bool:
+        """Whether this exchange takes signals of this type. Default: any."""
+        return True
+
     @abc.abstractmethod
     def submit_opinion(
         self,
@@ -150,9 +154,12 @@ class ExchangeWithUpload(abc.ABC):
         signal: str,
         # The opinion we are sharing
         opinion: fetch_state.SignalOpinion,
-    ) -> None:
+    ) -> t.Optional[str]:
         """
         Weigh in on a signal for this collaboration.
+
+        Returns the exchange's id for what was uploaded, or None if it
+        doesn't have one.
 
         Most implementations will want a full replacement specialization, but this
         allows a common interface for all uploads for the simplest usecases.

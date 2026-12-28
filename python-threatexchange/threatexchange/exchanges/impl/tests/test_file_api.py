@@ -77,7 +77,8 @@ def test_upload_goes_to_uploads_file(
     exchange = _exchange(path, configured_type)
     upload: ExchangeWithUpload = exchange
 
-    upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
+    # Rows have no ids
+    assert upload.submit_opinion(RawTextSignal, "new signal", _confirmed()) is None
     upload.submit_opinion(RawTextSignal, "other signal", _confirmed())
     # Exact repeats aren't written again
     upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
@@ -94,6 +95,13 @@ def test_upload_goes_to_uploads_file(
         (KIND, "new signal"): [(True, POSITIVE)],
         (KIND, "other signal"): [(True, POSITIVE)],
     }
+
+
+def test_can_upload_only_the_configured_type(tmp_path: Path) -> None:
+    path = tmp_path / "signals.txt"
+    assert _exchange(path, None).can_upload(RawTextSignal)
+    assert _exchange(path, KIND).can_upload(RawTextSignal)
+    assert not _exchange(path, "pdq").can_upload(RawTextSignal)
 
 
 @pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
