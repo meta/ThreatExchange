@@ -49,12 +49,12 @@ def normalize_string(s: str) -> str:
     s = "".join(
         c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c)
     )
-    # Strip repeats of 2+
-    # w0000000t => w00t
-    s = re.sub("(.)(\1)+", "\1\1", s)
     # Strip non alphanumerics (including spaces)
     #
     s = re.sub(r"[\W_]", "", s)
+    # Strip repeats of 2+, after the above, so that spacing does not matter
+    # w0000000t => w00t
+    s = re.sub(r"(.)\1+", r"\1\1", s)
     return s
 
 
