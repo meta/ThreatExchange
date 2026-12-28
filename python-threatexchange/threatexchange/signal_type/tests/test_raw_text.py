@@ -31,7 +31,7 @@ class TestRawTextSignal(SignalTypeAutoTest):
             ("a", "b", False, 1),  # Single-character mismatch
             ("abcdefghij", "a", False, 9),  # Longer string doesn't match shorter
             ("a", "abcdefghi", False, 8),  # Shorter string doesn't match longer
-            ("a a a a a a a a a", "aaaaaaaaa", True, 0),  # Normalization removes spaces
+            ("a b c d e f g h i", "abcdefghi", True, 0),  # Normalization removes spaces
             ("sooooooo cool", "so o cool", True, 0),  # Repeats are collapsed
             ("ab" * 9 + "a", "ab" * 9 + "c", False, 1),  # Fails threshold 95%
             ("ab" * 10, "ab" * 9 + "ac", True, 1),  # Meets threshold with 20 chars
