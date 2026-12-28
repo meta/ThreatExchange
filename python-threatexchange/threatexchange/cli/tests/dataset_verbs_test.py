@@ -1,6 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import csv
+import typing as t
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,7 @@ from threatexchange.interface_validation import (
     FunctionalityMapping,
     SignalExchangeAPIMapping,
 )
+from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.storage.interfaces import BankConfig
@@ -65,7 +67,8 @@ def metadata(*tags: str) -> FakeSignalMetadata:
 def selected_data(tmp_path: Path) -> CLISettings:
     original, _ = _get_settings(CLiConfig(), tmp_path)
     apis = exchange_types(*original.apis, FakeSimpleUpdatesAPI)
-    state = CliState(list(apis), tmp_path)
+    # With signal types, so fetched records get bank content
+    state = CliState(list(apis), tmp_path, signal_types=original.get_all_signal_types())
     settings = CLISettings(
         FunctionalityMapping(
             original._mapping.signal_and_content,
@@ -106,7 +109,6 @@ def selected_data(tmp_path: Path) -> CLISettings:
         ("stats", dataset_cmd.DatasetStatsCommand),
         ("print", dataset_cmd.DatasetPrintCommand),
         ("csv", dataset_cmd.DatasetCsvCommand),
-        ("rebuild-indices", dataset_cmd.DatasetRebuildIndicesCommand),
     ],
 )
 def test_leaf_parser_and_help(tmp_path: Path, verb: str, cls: type) -> None:
@@ -138,6 +140,38 @@ def test_leaf_parser_and_help(tmp_path: Path, verb: str, cls: type) -> None:
     assert "--only-content" in out.getvalue()
     assert "--only-collabs" in out.getvalue()
     assert "--only-tags" in out.getvalue()
+
+
+def test_rebuild_indices_parser_has_no_record_filters(tmp_path: Path) -> None:
+    settings, _ = _get_settings(CLiConfig(), tmp_path)
+    ap = get_argparse(settings)
+    ns = ap.parse_args(["dataset", "rebuild-indices", "-s", "url", "raw_text"])
+    assert ns.command_cls is dataset_cmd.DatasetRebuildIndicesCommand
+    assert ns.only_signals == [URLSignal, RawTextSignal]
+    for flag in ("-c", "-t"):
+        with patch("sys.stderr", new=StringIO()), pytest.raises(SystemExit) as exc:
+            ap.parse_args(["dataset", "rebuild-indices", flag, "First"])
+        assert exc.value.code == 2
+    with patch("sys.stdout", new=StringIO()) as out, pytest.raises(SystemExit) as exc:
+        ap.parse_args(["dataset", "rebuild-indices", "--help"])
+    assert exc.value.code == 0
+    assert "--only-signals" in out.getvalue()
+    assert "--only-content" in out.getvalue()
+    assert "--only-collabs" not in out.getvalue()
+    assert "--only-tags" not in out.getvalue()
+
+
+@pytest.mark.parametrize("args", [("-c", "First"), ("-t", "alpha")])
+def test_legacy_rebuild_ignores_record_filters(
+    selected_data: CLISettings, args: tuple[str, ...]
+) -> None:
+    run(selected_data, "-r", "-s", "url", *args)
+    index = selected_data.indices.get_signal_type_index(URLSignal)
+    assert index is not None
+    contents = selected_data.banks.bank_content_get(
+        m.metadata for m in index.query(SPECIAL_SIGNAL)
+    )
+    assert sorted(c.bank.name for c in contents) == sorted(["First", SECOND_COLLAB])
 
 
 def test_group_help_teaches_only_verbs(tmp_path: Path) -> None:
@@ -304,9 +338,16 @@ def test_output_broken_pipe(selected_data: CLISettings, verb: str) -> None:
 def test_rebuild_does_not_suppress_write_errors(
     selected_data: CLISettings, args: tuple[str, ...]
 ) -> None:
-    with patch.object(selected_data.legacy_index, "store", side_effect=BrokenPipeError):
+    legacy = selected_data.legacy_index.dir / "url.index"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"old index")
+    with patch.object(
+        selected_data.indices, "store_signal_type_index", side_effect=BrokenPipeError
+    ):
         with pytest.raises(BrokenPipeError):
             run(selected_data, *args, "-s", "url")
+    # Until the bank content index is built, match still has the legacy one
+    assert legacy.read_bytes() == b"old index"
 
 
 @pytest.mark.parametrize("args", [("rebuild-indices", "--clear"), ("-X",)])
@@ -327,8 +368,8 @@ def test_clear_only_retains_fetched_state(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
     ):
         assert run(selected_data, *args, "-s", "url") == ""
-    assert selected_data.legacy_index.load(URLSignal) is None
-    assert selected_data.legacy_index.load(RawTextSignal) is not None
+    assert selected_data.indices.get_signal_type_index(URLSignal) is None
+    assert selected_data.indices.get_signal_type_index(RawTextSignal) is not None
     assert before == {p: p.read_bytes() for p in before}
 
 
@@ -357,21 +398,27 @@ def test_clear_selected_content_and_empty_rebuild(selected_data: CLISettings) ->
         selected_data
     )
     run(selected_data, "rebuild-indices", "--clear", "-C", "text")
-    assert selected_data.legacy_index.load(RawTextSignal) is None
-    assert selected_data.legacy_index.load(URLSignal) is not None
-    # Rebuilding a type with no matching data removes its stale index.
-    run(selected_data, "rebuild-indices", "-s", "url", "-t", "absent")
-    assert selected_data.legacy_index.load(URLSignal) is None
+    assert selected_data.indices.get_signal_type_index(RawTextSignal) is None
+    assert selected_data.indices.get_signal_type_index(URLSignal) is not None
 
 
-def test_rebuild_persists_filtered_payloads(selected_data: CLISettings) -> None:
-    assert run(selected_data, "rebuild-indices", "-s", "url", "-c", "First") == ""
-    index = selected_data.legacy_index.load(URLSignal)
+def test_rebuild_replaces_legacy_indices(selected_data: CLISettings) -> None:
+    index_dir = selected_data.legacy_index.dir
+    index_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("url", "raw_text"):
+        (index_dir / f"{name}.index").write_bytes(b"old index")
+    # Only the selected types' legacy indices are deleted
+    run(selected_data, "rebuild-indices", "-s", "url")
+    assert [p.name for p in index_dir.glob("*.index")] == ["raw_text.index"]
+    index = selected_data.indices.get_signal_type_index(URLSignal)
     assert index is not None
-    matches = index.query(SPECIAL_SIGNAL)
-    assert len(matches) == 1
-    assert [name for name, _ in matches[0].metadata] == ["First"]
-    assert index.query("not in selected data") == []
+    # From the bank content of both collabs with the signal
+    contents = selected_data.banks.bank_content_get(
+        m.metadata for m in index.query(SPECIAL_SIGNAL)
+    )
+    assert sorted(c.bank.name for c in contents) == sorted(["First", SECOND_COLLAB])
+    run(selected_data, "rebuild-indices", "--incremental")
+    assert not list(index_dir.glob("*.index"))
 
 
 def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) -> None:
@@ -388,21 +435,36 @@ def test_canonical_sample_and_fetch_match(te_cli: ThreatExchangeCLIE2eHelper) ->
     )
 
 
+def _fetched_content(settings: CLISettings, text: str) -> t.Set[int]:
+    """The ids of the bank content of fetched records with this text"""
+    return {
+        i.bank_content_id
+        for i in settings.banks.bank_yield_content(RawTextSignal)
+        if i.signal_val == text
+    }
+
+
 def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
     banks = selected_data.banks
+    fetched = _fetched_content(selected_data, "first text")
+    assert len(fetched) == 1
     ids = []
     for name, text in (("A", "first text"), ("B", "first text"), ("B", "other words")):
         if name not in banks.get_banks():
             banks.bank_update(BankConfig(name, 1.0), create=True)
         ids.append(banks.bank_add_content(name, {RawTextSignal: text}))
 
-    # Collaboration and tag filters don't apply to bank content
-    run(selected_data, "rebuild-indices", "-c", "First", "-t", "absent")
+    run(selected_data, "rebuild-indices")
     assert selected_data.legacy_index.load(RawTextSignal) is None
     index = selected_data.indices.get_signal_type_index(RawTextSignal)
     assert index is not None
-    assert {m.metadata for m in index.query("first text")} == {ids[0], ids[1]}
-    assert selected_data.indices.get_signal_type_index(URLSignal) is None
+    assert {m.metadata for m in index.query("first text")} == {
+        ids[0],
+        ids[1],
+        *fetched,
+    }
+    # No bank content of this type, so no index
+    assert selected_data.indices.get_signal_type_index(VideoMD5Signal) is None
     checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
     assert checkpoint is not None
     assert checkpoint == selected_data.banks.get_current_index_build_target(
@@ -416,16 +478,19 @@ def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
         banks,
     )
     result = classifier.classify(TextContent.fromStr("first text"))
-    assert set(result.labels) == {"A", "B"}
+    assert set(result.labels) == {"A", "B", "First"}
 
     # Only the selected signal types are rebuilt
     banks.bank_delete("A")
     banks.bank_delete("B")
     run(selected_data, "rebuild-indices", "-s", "url")
-    assert selected_data.indices.get_signal_type_index(RawTextSignal) is not None
-    # A type with no bank content left loses its index
+    index = selected_data.indices.get_signal_type_index(RawTextSignal)
+    assert index is not None
+    assert len(index.query("first text")) == 3
     run(selected_data, "rebuild-indices", "-s", "raw_text")
-    assert selected_data.indices.get_signal_type_index(RawTextSignal) is None
+    index = selected_data.indices.get_signal_type_index(RawTextSignal)
+    assert index is not None
+    assert {m.metadata for m in index.query("first text")} == fetched
 
 
 def test_fetch_builds_and_clear_removes_bank_indices(tmp_path: Path) -> None:
@@ -445,6 +510,7 @@ def test_fetch_builds_and_clear_removes_bank_indices(tmp_path: Path) -> None:
 
 def test_rebuild_bank_indices_incremental(selected_data: CLISettings) -> None:
     banks = selected_data.banks
+    fetched = _fetched_content(selected_data, "first text")
     banks.bank_update(BankConfig("B", 1.0), create=True)
     first = banks.bank_add_content("B", {RawTextSignal: "first text"})
     # Builds a missing index
@@ -457,10 +523,15 @@ def test_rebuild_bank_indices_incremental(selected_data: CLISettings) -> None:
     run(selected_data, "rebuild-indices", "--incremental", "-s", "raw_text")
     index = selected_data.indices.get_signal_type_index(RawTextSignal)
     assert index is not None
-    assert {m.metadata for m in index.query("first text")} == {first, second}
-    assert selected_data.indices.get_signal_type_index(URLSignal) is None
-    # The indices of fetched data are still rebuilt
-    assert selected_data.legacy_index.load(RawTextSignal) is not None
+    assert {m.metadata for m in index.query("first text")} == {
+        first,
+        second,
+        *fetched,
+    }
+    # Only raw_text was updated
+    url_index = selected_data.indices.get_signal_type_index(URLSignal)
+    assert url_index is not None
+    assert url_index.query("a.com") == []
     checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
 
     run(selected_data, "rebuild-indices", "--incremental")

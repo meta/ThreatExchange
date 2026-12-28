@@ -211,13 +211,30 @@ class SignalTypeMatchClassifier(Classifier):
                     "pass at most one of each type"
                 )
             signal_strs[signal_type] = str(signal)
+        return self.match_queries(
+            signal_strs, seed=seed, apply_ignore_banks=apply_ignore_banks
+        )
+
+    def match_queries(
+        self,
+        queries: t.Mapping[t.Type[SignalType], str],
+        *,
+        seed: t.Optional[t.Union[int, str]] = None,
+        apply_ignore_banks: bool = True,
+    ) -> ClassificationResult[BankMatchInfo]:
+        """
+        As match_signals(), with what to query each type's index with.
+
+        That's str(signal), except for MatchesStr types, which are queried
+        with the text to match rather than a signal.
+        """
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
-        for signal_type in signal_strs:
+        for signal_type in queries:
             index = self.indices.get_signal_type_index(signal_type)
             if index is not None:
                 indices[signal_type] = index
         return self._match(
-            signal_strs, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
+            queries, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
         )
 
     def _match(

@@ -8,7 +8,9 @@ import typing as t
 import pytest
 
 from threatexchange.cli import dataset_index_benchmark_cmd as benchmark
-from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexStore
+from threatexchange.cli.storage.signal_type_index_store import (
+    FileSignalTypeIndexStore,
+)
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.signal_type.index import (
     IndexMatch,
@@ -18,8 +20,15 @@ from threatexchange.signal_type.index import (
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.trend_query import TrendQueryIndex, TrendQuerySignal
 from threatexchange.signal_type.url import URLSignal
+from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
 
 ARGS = ("dataset", "index-benchmark")
+
+
+def _store(folder: Path, signal_type: t.Any, index: SignalTypeIndex) -> None:
+    FileSignalTypeIndexStore(folder).store_signal_type_index(
+        signal_type, index, SignalTypeIndexBuildCheckpoint.get_empty()
+    )
 
 
 def test_benchmark_uses_selected_saved_index(
@@ -30,11 +39,10 @@ def test_benchmark_uses_selected_saved_index(
 ) -> None:
     folder = tmp_path / "index"
     folder.mkdir()
-    store = CliIndexStore(folder)
     url = "https://example.invalid/synthetic"
     monkeypatch.setattr(URLSignal, "get_random_signal", classmethod(lambda cls: url))
-    store.store(URLSignal, URLSignal.get_index_cls().build([(url, 1)]))
-    store.store(VideoMD5Signal, VideoMD5Signal.get_index_cls().build([]))
+    _store(folder, URLSignal, URLSignal.get_index_cls().build([(url, 1)]))
+    _store(folder, VideoMD5Signal, VideoMD5Signal.get_index_cls().build([]))
     before = {path.name: path.read_bytes() for path in folder.iterdir()}
 
     out = te_cli.cli_call(*ARGS, "url", "-q", "3")
@@ -73,7 +81,7 @@ def test_benchmark_cycles_examples(
     )
     folder = tmp_path / "index"
     folder.mkdir()
-    CliIndexStore(folder).store(TrendQuerySignal, TrendQueryIndex.build([(first, 1)]))
+    _store(folder, TrendQuerySignal, TrendQueryIndex.build([(first, 1)]))
 
     out = te_cli.cli_call(*ARGS, "trend_query", "--num-queries", "3")
     assert "queries: repeated examples" in out
@@ -99,10 +107,9 @@ def test_benchmark_builds_and_queries_temporary_index(
     folder = tmp_path / "index"
     folder.mkdir()
     url = "https://example.invalid/synthetic"
-    store = CliIndexStore(folder)
     index_cls = URLSignal.get_index_cls()
-    store.store(URLSignal, index_cls.build([]))
-    saved = folder / "url.index"
+    _store(folder, URLSignal, index_cls.build([]))
+    saved = folder / "url.index2"
     before = saved.read_bytes()
     build = index_cls.build
     build_inputs = []
@@ -114,7 +121,7 @@ def test_benchmark_builds_and_queries_temporary_index(
     def fail_load(*_args: object) -> t.NoReturn:
         pytest.fail("temporary benchmark tried to load a saved index")
 
-    monkeypatch.setattr(CliIndexStore, "load", fail_load)
+    monkeypatch.setattr(FileSignalTypeIndexStore, "get_signal_type_index", fail_load)
     monkeypatch.setattr(index_cls, "build", track_build)
     monkeypatch.setattr(
         URLSignal, "get_random_signal", classmethod(lambda cls, rng=None: url)

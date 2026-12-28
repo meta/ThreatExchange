@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import typing as t
 
 from threatexchange import common
-from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.content_input import (
@@ -270,9 +269,7 @@ def _match_records(
     Banks' matching settings apply, but ignore banks don't, so content that
     was labeled to be ignored can be labeled again.
     """
-    result = SignalTypeMatchClassifier(
-        settings.signal_types, settings.content_types, settings.indices, settings.banks
-    ).match_signals(
+    result = settings.make_bank_matcher().match_signals(
         [s_type.fromStr(value) for s_type, value in signals.items()],
         apply_ignore_banks=False,
     )

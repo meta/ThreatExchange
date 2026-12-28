@@ -18,9 +18,17 @@ from threatexchange.signal_type.signal_base import SignalType
 
 
 def _init_selectors(
-    settings: CLISettings, ap: ArgumentParser, *, legacy: bool = False
+    settings: CLISettings,
+    ap: ArgumentParser,
+    *,
+    legacy: bool = False,
+    record_filters: bool = True,
 ) -> None:
-    """Selectors belong to the leaf, never both parent and leaf defaults."""
+    """
+    Selectors belong to the leaf, never both parent and leaf defaults.
+
+    Without record_filters, only signal and content types can be selected.
+    """
     # New verbs reject legacy flags, including prefixes of canonical options.
     # Existing flag-only calls retain argparse's abbreviation behavior.
     ap.allow_abbrev = legacy
@@ -49,6 +57,8 @@ def _init_selectors(
         metavar="CONTENT_TYPE",
         help="only use signals for these content types",
     )
+    if not record_filters:
+        return
     ap.add_argument(
         "--only-collabs",
         "-c",
@@ -259,7 +269,9 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
 
     @classmethod
     def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
-        _init_selectors(settings, ap)
+        # The indices hold every bank, so there are no collaboration or tag
+        # filters
+        _init_selectors(settings, ap, record_filters=False)
         mode = ap.add_mutually_exclusive_group()
         mode.add_argument(
             "--clear",

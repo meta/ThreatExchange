@@ -331,8 +331,8 @@ def test_labeled_content_matches_without_rebuild(
         "EX",
         "EX-IGNORE",
     }
-    # tx match doesn't apply ignore banks yet
-    assert cli.cli_call("tx", "match", "pdq", A_PDQ) == match_before
+    # tx match applies ignore banks too
+    assert cli.cli_call("tx", "match", "pdq", A_PDQ) == ""
 
     # Once per bank, and found through the index after it's reloaded
     cli.assert_cli_output(

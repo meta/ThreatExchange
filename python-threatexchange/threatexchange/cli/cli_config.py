@@ -153,7 +153,8 @@ class CLISettings:
         self._config: t.Optional[CLiConfig] = None
         # Deprecated: payloads are fetched records. Being replaced by indices.
         self.legacy_index = CliIndexStore(cli_state.index_dir)
-        # Payloads are bank content ids. Only label reads these so far.
+        # Payloads are bank content ids. tx match reads the legacy index of a
+        # type instead, until a full rebuild deletes it.
         self.indices = FileSignalTypeIndexStore(cli_state.index_dir)
         # Deprecated: being replaced by exchanges
         self.legacy_fetched_state = FetchStoreAccessor(
@@ -232,10 +233,14 @@ class CLISettings:
         against stores, so it gets the CLI's.
         """
         if classifier_type is SignalTypeMatchClassifier:
-            return SignalTypeMatchClassifier(
-                self.signal_types, self.content_types, self.indices, self.banks
-            )
+            return self.make_bank_matcher()
         return classifier_type.get_with_default_settings()
+
+    def make_bank_matcher(self) -> SignalTypeMatchClassifier:
+        """Match against the bank content indices, as every command does."""
+        return SignalTypeMatchClassifier(
+            self.signal_types, self.content_types, self.indices, self.banks
+        )
 
     # Demo mode: see demo_mode.py
 
