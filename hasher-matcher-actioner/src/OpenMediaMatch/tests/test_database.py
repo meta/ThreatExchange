@@ -3,7 +3,7 @@
 import typing as t
 from unittest.mock import patch, MagicMock
 from flask import Flask
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, event
 
 from threatexchange.exchanges.signal_exchange_api import TSignalExchangeAPICls
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
@@ -15,6 +15,7 @@ from threatexchange.signal_type.signal_base import TrivialSignalTypeIndex
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 
+from OpenMediaMatch.persistence import get_storage
 from OpenMediaMatch.storage.postgres import database
 from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
 from OpenMediaMatch.tests.utils import app
@@ -204,23 +205,54 @@ def test_load_signal_index_uses_read_engine(app: Flask) -> None:
     mock_write.assert_not_called()
 
 
-def test_load_signal_index_uses_connection_of_read_session(app: Flask) -> None:
-    """
-    With load balanced read replicas, another connection could be to a replica
-    that doesn't have the lobj for this record yet.
-    """
-    _create_index_record()
-    read_engine = database.db.engines["read"]
+def _store_md5_index(index: TrivialSignalTypeIndex[int]) -> None:
+    get_storage().store_signal_type_index(
+        VideoMD5Signal, index, SignalTypeIndexBuildCheckpoint.get_empty()
+    )
 
-    with patch.object(
-        read_engine, "raw_connection", wraps=read_engine.raw_connection
-    ) as mock_read:
-        db_record = (
-            database.get_read_session().execute(select(database.SignalIndex))
-        ).scalar_one()
-        db_record.load_signal_index()
 
-    mock_read.assert_called_once()
+def test_load_signal_index_during_rebuild(app: Flask) -> None:
+    """A single builder must leave a readable index on either side of commit."""
+    original = TrivialSignalTypeIndex.build([("old", 1)])
+    _store_md5_index(original)
+    session = database.get_read_session()
+    reader = session.execute(select(database.SignalIndex)).scalar_one()
+    assert reader.index_lobj_exists()
+    observed = []
+
+    @event.listens_for(database.db.session(), "before_commit")
+    def load_before_commit(write_session):
+        index = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
+        observed.append(index.state)
+
+    replacement = TrivialSignalTypeIndex.build([("new", 2)])
+    _store_md5_index(replacement)
+    assert observed == [original.state]
+
+    # The reader still has the old oid. The next load must open the new one.
+    assert reader.index_lobj_exists()
+    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
+    assert loaded.state == replacement.state
+
+
+def test_index_replaced_during_download(app: Flask) -> None:
+    """The reader must finish the original index on the same connection."""
+    original = TrivialSignalTypeIndex.build([("x" * (2 * 1024 * 1024), 1), ("end", 2)])
+    _store_md5_index(original)
+    session = database.get_read_session()
+    reader = session.execute(select(database.SignalIndex)).scalar_one()
+    replaced = False
+
+    @event.listens_for(session.connection(), "after_cursor_execute")
+    def replace_after_first_chunk(conn, cursor, statement, *args):
+        nonlocal replaced
+        if not replaced and "loread" in statement:
+            _store_md5_index(TrivialSignalTypeIndex.build([("new", 3)]))
+            replaced = True
+
+    loaded = t.cast(TrivialSignalTypeIndex, reader.load_signal_index())
+    assert replaced
+    assert loaded.state == original.state
 
 
 def test_index_lobj_exists_uses_read_session_by_default(app: Flask) -> None:

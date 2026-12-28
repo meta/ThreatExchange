@@ -224,7 +224,6 @@ class DefaultOMMStore(IFlaskUnifiedStore):
             )
             sesh.add(db_record)
         db_record.commit_signal_index(index, checkpoint)
-        sesh.commit()
 
     def get_last_index_build_checkpoint(
         self, signal_type: t.Type[SignalType]

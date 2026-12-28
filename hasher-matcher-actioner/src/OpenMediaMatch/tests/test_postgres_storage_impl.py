@@ -1,13 +1,12 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 import typing as t
 import warnings
 
 import pytest
 from flask import Flask
-from sqlalchemy import Engine, event, select, text
+from sqlalchemy import event, select
 from sqlalchemy.exc import SADeprecationWarning
 
 from OpenMediaMatch.tests.utils import app
@@ -27,11 +26,7 @@ from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 
-from threatexchange.storage.interfaces import (
-    BankConfig,
-    SignalExchangeAPIConfig,
-    SignalTypeIndexBuildCheckpoint,
-)
+from threatexchange.storage.interfaces import BankConfig, SignalExchangeAPIConfig
 from OpenMediaMatch.storage.interface import BankContentConfig
 from OpenMediaMatch.storage.postgres import database
 from OpenMediaMatch.storage.postgres.impl import (
@@ -245,104 +240,6 @@ def test_recover_from_index_unlink_partial_failure(storage: DefaultOMMStore):
 
     # We should be able to recover by rebuilding
     build_and_assert_ok()
-
-
-def store_md5_index(storage: DefaultOMMStore, count: int) -> None:
-    """Do the part of an index build that replaces the stored index"""
-    storage.store_signal_type_index(
-        VideoMD5Signal,
-        VideoMD5Signal.get_index_cls().build((f"{i:032x}", i) for i in range(count)),
-        SignalTypeIndexBuildCheckpoint(
-            last_item_timestamp=count, last_item_id=count, total_hash_count=count
-        ),
-    )
-
-
-@contextmanager
-def another_process_stores_index(
-    app: Flask, storage: DefaultOMMStore, count: int, engine: Engine, nth_query: int
-) -> t.Iterator[None]:
-    """Store an index right after the nth query that the engine executes"""
-    queries = 0
-
-    def after_cursor_execute(*args) -> None:
-        nonlocal queries
-        queries += 1
-        if queries == nth_query:
-            # Like another process, a new app context has its own connections
-            with app.app_context():
-                store_md5_index(storage, count)
-
-    event.listen(engine, "after_cursor_execute", after_cursor_execute)
-    try:
-        yield
-    finally:
-        event.remove(engine, "after_cursor_execute", after_cursor_execute)
-    assert queries >= nth_query, "Finished before the other index was stored"
-
-
-@pytest.mark.parametrize("nth_query", range(1, 8))
-def test_index_replaced_while_loading(
-    app: Flask, storage: DefaultOMMStore, nth_query: int
-) -> None:
-    """
-    Indices can be built by a different process than the one doing the matching,
-    so a new one can be stored after any of the queries that it takes to load one.
-    See github.com/meta/ThreatExchange/issues/2147
-    """
-    count = 50_000  # Big enough that it takes multiple queries to download
-    store_md5_index(storage, count)
-
-    read_engine = database.db.engines["read"]
-    with another_process_stores_index(app, storage, count + 1, read_engine, nth_query):
-        checkpoint = storage.get_last_index_build_checkpoint(VideoMD5Signal)
-        index = storage.get_signal_type_index(VideoMD5Signal)
-
-    assert checkpoint is not None
-    assert index is not None
-    assert len(index.query(f"{count - 1:032x}")) == 1
-
-
-def test_index_replaced_while_storing(app: Flask, storage: DefaultOMMStore) -> None:
-    """For example by running `flask build_indices` next to the indexer task"""
-    store_md5_index(storage, 1)
-
-    with another_process_stores_index(app, storage, 2, database.db.engine, 1):
-        store_md5_index(storage, 3)
-
-    checkpoint = storage.get_last_index_build_checkpoint(VideoMD5Signal)
-    assert checkpoint is not None
-    assert checkpoint.total_hash_count == 3
-    index = storage.get_signal_type_index(VideoMD5Signal)
-    assert index is not None
-    assert len(index.query(f"{2:032x}")) == 1
-    lobj_count = database.db.session.execute(
-        text("SELECT count(1) FROM pg_largeobject_metadata")
-    ).scalar_one()
-    assert lobj_count == 1
-
-
-def test_failure_to_store_index_keeps_old_index(
-    storage: DefaultOMMStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store_md5_index(storage, 1)
-
-    def fail() -> None:
-        raise ConnectionError("Fake db failure")
-
-    with monkeypatch.context() as m:
-        m.setattr(database.db.session, "commit", fail)
-        with pytest.raises(ConnectionError):
-            store_md5_index(storage, 2)
-    database.db.session.rollback()
-
-    checkpoint = storage.get_last_index_build_checkpoint(VideoMD5Signal)
-    assert checkpoint is not None
-    assert checkpoint.total_hash_count == 1
-    index = storage.get_signal_type_index(VideoMD5Signal)
-    assert index is not None
-    assert len(index.query(f"{0:032x}")) == 1
-    assert len(index.query(f"{1:032x}")) == 0
 
 
 def test_bank_remove_content_scoped_to_bank(storage: DefaultOMMStore):

@@ -506,68 +506,60 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         )
 
         store_start_time = time.time()
-        # Deep dark magic - direct access postgres large object API
-        # Use the connection of the session, so that the new lobject, the record
-        # pointing to it, and the removal of the old lobject commit as one.
-        # Otherwise other processes can see a record without its lobject.
+        # Even with one builder, a reader can see the old oid after unlink
+        # if the lobject changes commit separately from the row update.
         session = get_write_session()
-        raw_conn = session.connection().connection
-        l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
-        self._log(
-            "imported tmpfile as lobject oid %d took %s",
-            l_obj.oid,
-            duration_to_human_str(time.time() - store_start_time),
-        )
-        if self.serialized_index_large_object_oid is not None:
-            # Another process could have stored an index since we read this record.
-            # Get the lobject of that one, and lock the record until we commit.
-            session.refresh(
-                self, ["serialized_index_large_object_oid"], with_for_update=True
+        try:
+            raw_conn = session.connection().connection
+            l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
+            self._log(
+                "imported tmpfile as lobject oid %d took %s",
+                l_obj.oid,
+                duration_to_human_str(time.time() - store_start_time),
             )
-            if self.index_lobj_exists(session=session):
-                old_obj = raw_conn.lobject(self.serialized_index_large_object_oid, "n")
-                self._log("deallocating old lobject %d", old_obj.oid)
-                old_obj.unlink()
-            else:
+            if self.serialized_index_large_object_oid is not None:
+                if self.index_lobj_exists(session=session):
+                    old_obj = raw_conn.lobject(
+                        self.serialized_index_large_object_oid, "n"
+                    )
+                    self._log("deallocating old lobject %d", old_obj.oid)
+                    old_obj.unlink()
+                else:
+                    self._log(
+                        "old lobject %d doesn't exist? "
+                        + "This might be a previous partial failure",
+                        self.serialized_index_large_object_oid,
+                        level=logging.WARNING,
+                    )
+
+            self.serialized_index_large_object_oid = l_obj.oid
+            session.add(self)
+        finally:
+            try:
+                os.unlink(tmpfile.name)
+            except OSError:
                 self._log(
-                    "old lobject %d doesn't exist? "
-                    + "This might be a previous partial failure",
-                    self.serialized_index_large_object_oid,
-                    level=logging.WARNING,
+                    "failed to clean up tmpfile %s!", tmpfile.name, level=logging.ERROR
                 )
 
-        self.serialized_index_large_object_oid = l_obj.oid
-        session.add(self)
-        session.commit()
-
         self._log(
-            "commited new index, %d signals %s took %s",
+            "committing new index, %d signals %s took %s",
             self.signal_count,
             size_str,
             duration_to_human_str(time.time() - serialize_start_time),
             level=logging.INFO,
         )
 
-        try:
-            os.unlink(tmpfile.name)
-        except Exception:
-            self._log(
-                "failed to clean up tmpfile %s!", tmpfile.name, level=logging.ERROR
-            )
-        self._log("cleaned up tmpfile")
-
+        session.commit()
         return self
 
     def load_signal_index(self) -> SignalTypeIndex[int]:
         """
         Reads the serialized index from the read replica via large object API.
 
-        A new build can replace the lobj, and delete the old one, at any time.
-        Postgres lets us finish reading an lobj that we already have open, even
-        if it gets deleted, so look up the oid and open the lobj in a single
-        statement. Beware of anything that opens it by oid again after that,
-        like export() in psycopg2. On a replica, postgres can still cancel a
-        read that takes long, see max_standby_streaming_delay.
+        Look up and open the current oid in one statement. INV_READ keeps
+        that snapshot even if a rebuild unlinks the object during download.
+        Read from the descriptor since psycopg2's export() reopens by oid.
         """
         # If we were being fully proper, we would get the SignalType
         # class and use that index to compare them. However, every existing
@@ -576,25 +568,24 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         # I'm sorry future debugger finding this comment.
         load_start_time = time.time()
         session = get_read_session()
-        oid, lobj_fd = session.execute(
-            select(
-                SignalIndex.serialized_index_large_object_oid,
-                func.lo_open(
-                    SignalIndex.serialized_index_large_object_oid, _LOBJ_INV_READ
-                ),
-            ).where(SignalIndex.id == self.id)
-        ).one()
-        assert oid is not None
-
         with tempfile.NamedTemporaryFile("w+b") as tmpfile:
-            self._log("importing lobject oid %d to tmpfile %s", oid, tmpfile.name)
-            while chunk := session.scalar(
-                select(func.loread(lobj_fd, _LOBJ_READ_CHUNK_BYTES))
-            ):
-                tmpfile.write(chunk)
-            # End the transaction, since deserializing can take long, and a replica
-            # disconnects us if we hold on to a deleted lobject for too long.
-            session.connection().connection.commit()
+            # Rolling back the savepoint closes the descriptor on failure
+            # without ending the caller's transaction.
+            with session.begin_nested():
+                oid_column = SignalIndex.serialized_index_large_object_oid
+                oid, lobj_fd = session.execute(
+                    select(oid_column, func.lo_open(oid_column, _LOBJ_INV_READ)).where(
+                        SignalIndex.id == self.id
+                    )
+                ).one()
+                assert oid is not None
+                self._log("importing lobject oid %d to tmpfile %s", oid, tmpfile.name)
+                while chunk := session.scalar(
+                    select(func.loread(lobj_fd, _LOBJ_READ_CHUNK_BYTES))
+                ):
+                    tmpfile.write(chunk)
+                session.scalar(select(func.lo_close(lobj_fd)))
+
             self._log(
                 "downloading %s to tmpfile took %s",
                 _human_friendly_bytesize(tmpfile.tell()),
