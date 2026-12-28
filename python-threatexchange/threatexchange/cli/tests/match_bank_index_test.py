@@ -63,13 +63,13 @@ def test_disabled_bank_and_content_do_not_match(
     banks.bank_update(BankConfig("EX", 1.0))
     assert _matches(te_cli) == "pdq 0 (EX) INVESTIGATION_SEED\n"
 
-    (content,) = [
-        c
-        for c in banks.bank_content_get(
-            i.bank_content_id for i in banks.bank_yield_content(PdqSignal)
-        )
-        if banks.bank_content_get_signals([c.id])[c.id]["pdq"] == A_PDQ
+    # A list: the db can't be opened again while bank_yield_content has it open
+    (content_id,) = [
+        i.bank_content_id
+        for i in banks.bank_yield_content(PdqSignal)
+        if i.signal_val == A_PDQ
     ]
+    (content,) = banks.bank_content_get([content_id])
     banks.bank_content_update(
         dataclasses.replace(content, disable_until_ts=content.DISABLED)
     )
