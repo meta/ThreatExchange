@@ -462,6 +462,10 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         The signal types are those that content matched the record on, which
         some APIs need. Raises KeyError if there is no such record.
 
+        ON_PLATFORM records that our content matched the record. It never
+        replaces an opinion already stored, whether shared or not: a match
+        is shared once, and feedback says more than a match does.
+
         Optional and experimental: it's being tried out in the CLI, so other
         implementations may not support it yet, and it may change.
         """

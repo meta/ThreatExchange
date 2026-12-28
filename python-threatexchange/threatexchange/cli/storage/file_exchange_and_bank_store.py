@@ -101,16 +101,14 @@ class RecordLocalState:
     It's deleted with the record.
     """
 
-    # Set by `tx label` (see exchange_set_opinion). Sending it to the API is
-    # a later stage.
+    # Our opinion of the record, to share with the exchange (see
+    # exchange_set_opinion): ON_PLATFORM for a match, or a label from
+    # `tx label`. Sending it to the API is a later stage.
     opinion: t.Optional[str] = None  # a SignalOpinionCategory name
     opinion_ts: t.Optional[int] = None
-    # Names of the signal types that labeled content matched the record on
+    # Names of the signal types that content matched the record on
     opinion_signal_types: t.List[str] = field(default_factory=list)
     opinion_synced: bool = True
-    # A match not yet reported to the API (a later stage)
-    pending_seen_ts: t.Optional[int] = None
-    last_sync_error: t.Optional[str] = None
     # See _ExchangeStatus.fetch_generation
     fetch_generation: int = 0
 
@@ -125,7 +123,12 @@ class RecordLocalState:
 
         If the earlier opinion was the same, its signal types are kept too,
         as they may not have been sent yet.
+
+        ON_PLATFORM (a match) never replaces an opinion, not even an earlier
+        ON_PLATFORM, so a match is shared once. Any other opinion replaces it.
         """
+        if opinion == SignalOpinionCategory.ON_PLATFORM and self.opinion is not None:
+            return
         names = {s.get_name() for s in signal_types}
         if self.opinion == opinion.name:
             names.update(self.opinion_signal_types)
@@ -133,7 +136,6 @@ class RecordLocalState:
         self.opinion_ts = now
         self.opinion_signal_types = sorted(names)
         self.opinion_synced = False
-        self.last_sync_error = None
 
 
 @dataclass
