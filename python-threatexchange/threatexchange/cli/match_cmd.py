@@ -370,7 +370,13 @@ class MatchCommand(command_base.Command):
                     )
 
         if not matcher.had_any_index:
-            self.stderr("No data to match against")
+            if matcher.disabled:
+                self.stderr(
+                    "Nothing to match against. Disabled signal types: "
+                    + ", ".join(sorted(matcher.disabled))
+                )
+            else:
+                self.stderr("No data to match against")
 
         # After everything is printed, so a slow or failing API doesn't hold
         # up or interleave with the output
@@ -424,6 +430,9 @@ class _Matcher:
     gives the same results as earlier versions, before the records they
     fetched are copied into banks.
 
+    Either way, disabled signal types aren't matched, and those with a
+    fractional enabled ratio only match the signals that win its coin flip.
+
     By default, matches in exchange banks are of the fetched records. With
     by_content, there's a match for each bank content instead, with its id.
     Legacy indices don't have those.
@@ -453,6 +462,9 @@ class _Matcher:
         # collab name -> record key string -> record
         self.matched_records: t.Dict[str, t.Dict[str, _MatchedRecord]] = {}
         self.bank_matcher = settings.make_bank_matcher()
+        self._type_configs = settings.signal_types.get_signal_type_configs()
+        # Names of signal types that would apply, but are disabled
+        self.disabled: t.Set[str] = set()
         self._legacy: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
         self._has_index: t.Dict[t.Type[SignalType], bool] = {}
         self.had_any_index = False
@@ -463,8 +475,14 @@ class _Matcher:
         return self._legacy[s_type]
 
     def has_index(self, s_type: t.Type[SignalType]) -> bool:
-        """Whether signals of this type can be matched."""
+        """Whether signals of this type can be matched, so it's also enabled."""
         if self.only_signal not in (None, s_type):
+            return False
+        name = s_type.get_name()
+        if not self._type_configs[name].enabled:
+            if name not in self.disabled:
+                logging.info("%s is disabled, skipping", name)
+            self.disabled.add(name)
             return False
         if s_type not in self._has_index:
             has = (
@@ -486,7 +504,8 @@ class _Matcher:
             legacy = self._legacy_index(s_type)
             if legacy is None:
                 bank_signals[s_type] = signal
-            else:
+            # The bank matcher does this check for the others
+            elif self._type_configs[s_type.get_name()].enabled_for_signal(signal):
                 matches.extend(
                     _Match(s_type, collab_name, m.similarity_info, str(metadata))
                     for m in legacy.query(signal)
