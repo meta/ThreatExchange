@@ -302,9 +302,9 @@ def _content_in_bank(
     """
     candidates: t.Set[int] = set()
     for s_type, val in signals.items():
-        index = settings.indices.get_signal_type_index(s_type)
-        if index is not None:
-            candidates.update(m.metadata for m in index.query(val))
+        current = settings.indices.get_current_signal_type_index(s_type)
+        if current is not None:
+            candidates.update(m.metadata for m in current.index.query(val))
     in_bank = [
         c.id
         for c in settings.banks.bank_content_get(candidates)
@@ -340,7 +340,7 @@ def _fetch_hint(
         settings.exchanges.exchange_get_fetch_status(n).last_fetch_complete_ts
         for n in names
     )
-    indexed = any(settings.indices.get_signal_type_index(s) for s in signals)
+    indexed = any(settings.indices.get_current_signal_type_index(s) for s in signals)
     return "" if names and fetched and indexed else ". Do you need to fetch?"
 
 

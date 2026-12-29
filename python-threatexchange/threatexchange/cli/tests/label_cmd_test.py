@@ -354,12 +354,12 @@ def test_labeled_content_matches_without_rebuild(
     )
 
     # The index is as a rebuild leaves it
-    checkpoint = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
+    current = _settings(cli).indices.get_current_signal_type_index(PdqSignal)
     cli.cli_call("tx", "dataset", "rebuild-indices")
-    rebuilt = _settings(cli).indices.get_last_index_build_checkpoint(PdqSignal)
-    assert checkpoint is not None
-    assert checkpoint.last_item_id == 5
-    assert rebuilt == checkpoint
+    rebuilt = _settings(cli).indices.get_current_signal_type_index(PdqSignal)
+    assert current is not None and rebuilt is not None
+    assert current.checkpoint.last_item_id == 5
+    assert rebuilt.checkpoint == current.checkpoint
 
 
 def test_label_creates_missing_index(cli: ThreatExchangeCLIE2eHelper) -> None:
@@ -370,6 +370,6 @@ def test_label_creates_missing_index(cli: ThreatExchangeCLIE2eHelper) -> None:
         ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 1"],
     )
     cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
-    index = _settings(cli).indices.get_signal_type_index(VideoMD5Signal)
-    assert index is not None
-    assert [m.metadata for m in index.query(md5)] == [1]
+    current = _settings(cli).indices.get_current_signal_type_index(VideoMD5Signal)
+    assert current is not None
+    assert [m.metadata for m in current.index.query(md5)] == [1]

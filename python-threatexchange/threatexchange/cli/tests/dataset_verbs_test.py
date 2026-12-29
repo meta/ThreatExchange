@@ -166,10 +166,10 @@ def test_legacy_rebuild_ignores_record_filters(
     selected_data: CLISettings, args: tuple[str, ...]
 ) -> None:
     run(selected_data, "-r", "-s", "url", *args)
-    index = selected_data.indices.get_signal_type_index(URLSignal)
-    assert index is not None
+    current = selected_data.indices.get_current_signal_type_index(URLSignal)
+    assert current is not None
     contents = selected_data.banks.bank_content_get(
-        m.metadata for m in index.query(SPECIAL_SIGNAL)
+        m.metadata for m in current.index.query(SPECIAL_SIGNAL)
     )
     assert sorted(c.bank.name for c in contents) == sorted(["First", SECOND_COLLAB])
 
@@ -368,8 +368,10 @@ def test_clear_only_retains_fetched_state(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
     ):
         assert run(selected_data, *args, "-s", "url") == ""
-    assert selected_data.indices.get_signal_type_index(URLSignal) is None
-    assert selected_data.indices.get_signal_type_index(RawTextSignal) is not None
+    assert selected_data.indices.get_current_signal_type_index(URLSignal) is None
+    assert (
+        selected_data.indices.get_current_signal_type_index(RawTextSignal) is not None
+    )
     assert before == {p: p.read_bytes() for p in before}
 
 
@@ -398,8 +400,8 @@ def test_clear_selected_content_and_empty_rebuild(selected_data: CLISettings) ->
         selected_data
     )
     run(selected_data, "rebuild-indices", "--clear", "-C", "text")
-    assert selected_data.indices.get_signal_type_index(RawTextSignal) is None
-    assert selected_data.indices.get_signal_type_index(URLSignal) is not None
+    assert selected_data.indices.get_current_signal_type_index(RawTextSignal) is None
+    assert selected_data.indices.get_current_signal_type_index(URLSignal) is not None
 
 
 def test_rebuild_replaces_legacy_indices(selected_data: CLISettings) -> None:
@@ -410,11 +412,11 @@ def test_rebuild_replaces_legacy_indices(selected_data: CLISettings) -> None:
     # Only the selected types' legacy indices are deleted
     run(selected_data, "rebuild-indices", "-s", "url")
     assert [p.name for p in index_dir.glob("*.index")] == ["raw_text.index"]
-    index = selected_data.indices.get_signal_type_index(URLSignal)
-    assert index is not None
+    current = selected_data.indices.get_current_signal_type_index(URLSignal)
+    assert current is not None
     # From the bank content of both collabs with the signal
     contents = selected_data.banks.bank_content_get(
-        m.metadata for m in index.query(SPECIAL_SIGNAL)
+        m.metadata for m in current.index.query(SPECIAL_SIGNAL)
     )
     assert sorted(c.bank.name for c in contents) == sorted(["First", SECOND_COLLAB])
     run(selected_data, "rebuild-indices", "--incremental")
@@ -456,18 +458,16 @@ def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
 
     run(selected_data, "rebuild-indices")
     assert selected_data.legacy_index.load(RawTextSignal) is None
-    index = selected_data.indices.get_signal_type_index(RawTextSignal)
-    assert index is not None
-    assert {m.metadata for m in index.query("first text")} == {
+    current = selected_data.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
+    assert {m.metadata for m in current.index.query("first text")} == {
         ids[0],
         ids[1],
         *fetched,
     }
     # No bank content of this type, so no index
-    assert selected_data.indices.get_signal_type_index(VideoMD5Signal) is None
-    checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
-    assert checkpoint is not None
-    assert checkpoint == selected_data.banks.get_current_index_build_target(
+    assert selected_data.indices.get_current_signal_type_index(VideoMD5Signal) is None
+    assert current.checkpoint == selected_data.banks.get_current_index_build_target(
         RawTextSignal
     )
 
@@ -484,26 +484,28 @@ def test_rebuild_bank_indices(selected_data: CLISettings) -> None:
     banks.bank_delete("A")
     banks.bank_delete("B")
     run(selected_data, "rebuild-indices", "-s", "url")
-    index = selected_data.indices.get_signal_type_index(RawTextSignal)
-    assert index is not None
-    assert len(index.query("first text")) == 3
+    current = selected_data.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
+    assert len(current.index.query("first text")) == 3
     run(selected_data, "rebuild-indices", "-s", "raw_text")
-    index = selected_data.indices.get_signal_type_index(RawTextSignal)
-    assert index is not None
-    assert {m.metadata for m in index.query("first text")} == fetched
+    current = selected_data.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
+    assert {m.metadata for m in current.index.query("first text")} == fetched
 
 
 def test_fetch_builds_and_clear_removes_bank_indices(tmp_path: Path) -> None:
     settings, _ = _get_settings(CLiConfig(), tmp_path)
     FetchCommand().execute(settings)
-    index = settings.indices.get_signal_type_index(RawTextSignal)
-    assert index is not None
+    current = settings.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
     item = next(settings.banks.bank_yield_content(RawTextSignal))
-    assert item.bank_content_id in {m.metadata for m in index.query(item.signal_val)}
+    assert item.bank_content_id in {
+        m.metadata for m in current.index.query(item.signal_val)
+    }
 
     run(settings, "rebuild-indices", "--clear", "-s", "raw_text")
-    assert settings.indices.get_signal_type_index(RawTextSignal) is None
-    assert settings.indices.get_signal_type_index(URLSignal) is not None
+    assert settings.indices.get_current_signal_type_index(RawTextSignal) is None
+    assert settings.indices.get_current_signal_type_index(URLSignal) is not None
     run(settings, "rebuild-indices", "--clear")
     assert not list(settings.indices.dir.iterdir())
 
@@ -521,30 +523,29 @@ def test_rebuild_bank_indices_incremental(selected_data: CLISettings) -> None:
     url = banks.bank_add_content("B", {URLSignal: "a.com"})
 
     run(selected_data, "rebuild-indices", "--incremental", "-s", "raw_text")
-    index = selected_data.indices.get_signal_type_index(RawTextSignal)
-    assert index is not None
-    assert {m.metadata for m in index.query("first text")} == {
+    current = selected_data.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
+    assert {m.metadata for m in current.index.query("first text")} == {
         first,
         second,
         *fetched,
     }
     # Only raw_text was updated
-    url_index = selected_data.indices.get_signal_type_index(URLSignal)
-    assert url_index is not None
-    assert url_index.query("a.com") == []
-    checkpoint = selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
+    url_current = selected_data.indices.get_current_signal_type_index(URLSignal)
+    assert url_current is not None
+    assert url_current.index.query("a.com") == []
+    checkpoint = current.checkpoint
 
     run(selected_data, "rebuild-indices", "--incremental")
-    url_index = selected_data.indices.get_signal_type_index(URLSignal)
-    assert url_index is not None
-    assert [m.metadata for m in url_index.query("a.com")] == [url]
+    url_current = selected_data.indices.get_current_signal_type_index(URLSignal)
+    assert url_current is not None
+    assert [m.metadata for m in url_current.index.query("a.com")] == [url]
 
     # The same checkpoint as a full rebuild
     run(selected_data, "rebuild-indices", "-s", "raw_text")
-    assert (
-        selected_data.indices.get_last_index_build_checkpoint(RawTextSignal)
-        == checkpoint
-    )
+    current = selected_data.indices.get_current_signal_type_index(RawTextSignal)
+    assert current is not None
+    assert current.checkpoint == checkpoint
 
     with pytest.raises(SystemExit):
         run(selected_data, "rebuild-indices", "--clear", "--incremental")

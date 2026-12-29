@@ -46,6 +46,7 @@ from threatexchange.storage.interfaces import (
     IContentTypeConfigStore,
     ISignalTypeConfigStore,
     ISignalTypeIndexStore,
+    SignalIndexAndCheckpoint,
     SignalTypeConfig,
     SignalTypeIndexBuildCheckpoint,
 )
@@ -151,10 +152,15 @@ class FakeIndexStore(ISignalTypeIndexStore):
     ) -> None:
         self.indices = indices
 
-    def get_signal_type_index(
+    def get_current_signal_type_index(
         self, signal_type: t.Type[SignalType]
-    ) -> t.Optional[SignalTypeIndex[int]]:
-        return self.indices.get(signal_type)
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
+        index = self.indices.get(signal_type)
+        if index is None:
+            return None
+        return SignalIndexAndCheckpoint(
+            index, SignalTypeIndexBuildCheckpoint.get_empty()
+        )
 
     def store_signal_type_index(
         self,
@@ -162,11 +168,6 @@ class FakeIndexStore(ISignalTypeIndexStore):
         index: SignalTypeIndex,
         checkpoint: SignalTypeIndexBuildCheckpoint,
     ) -> None:
-        raise NotImplementedError
-
-    def get_last_index_build_checkpoint(
-        self, signal_type: t.Type[SignalType]
-    ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
         raise NotImplementedError
 
 

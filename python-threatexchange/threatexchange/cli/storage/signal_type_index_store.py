@@ -13,6 +13,7 @@ from threatexchange.signal_type.index import SignalTypeIndex
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage.interfaces import (
     ISignalTypeIndexStore,
+    SignalIndexAndCheckpoint,
     SignalTypeIndexBuildCheckpoint,
 )
 
@@ -57,11 +58,13 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
         """Whether no signal type has a stored index."""
         return not any(self.dir.glob(f"*{self.FILE_EXTENSION}"))
 
-    def get_signal_type_index(
+    def get_current_signal_type_index(
         self, signal_type: type[SignalType]
-    ) -> t.Optional[SignalTypeIndex[int]]:
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
         stored = self._load(signal_type)
-        return None if stored is None else stored.index
+        if stored is None:
+            return None
+        return SignalIndexAndCheckpoint(stored.index, stored.checkpoint)
 
     def store_signal_type_index(
         self,
@@ -74,12 +77,6 @@ class FileSignalTypeIndexStore(ISignalTypeIndexStore):
             pickle.dump(
                 _StoredIndex(checkpoint, index), fout, protocol=pickle.HIGHEST_PROTOCOL
             )
-
-    def get_last_index_build_checkpoint(
-        self, signal_type: type[SignalType]
-    ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
-        stored = self._load(signal_type)
-        return None if stored is None else stored.checkpoint
 
     def clear(self, only_types: t.Optional[Iterable[type[SignalType]]] = None) -> None:
         """Delete the indices of these signal types, or all of them if None."""

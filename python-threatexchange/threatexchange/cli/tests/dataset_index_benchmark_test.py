@@ -121,7 +121,9 @@ def test_benchmark_builds_and_queries_temporary_index(
     def fail_load(*_args: object) -> t.NoReturn:
         pytest.fail("temporary benchmark tried to load a saved index")
 
-    monkeypatch.setattr(FileSignalTypeIndexStore, "get_signal_type_index", fail_load)
+    monkeypatch.setattr(
+        FileSignalTypeIndexStore, "get_current_signal_type_index", fail_load
+    )
     monkeypatch.setattr(index_cls, "build", track_build)
     monkeypatch.setattr(
         URLSignal, "get_random_signal", classmethod(lambda cls, rng=None: url)

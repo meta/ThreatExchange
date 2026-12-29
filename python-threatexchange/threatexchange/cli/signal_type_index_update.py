@@ -21,24 +21,24 @@ def add_new_bank_content_to_index(
     full rebuild does that.
     """
     target = bank_store.get_current_index_build_target(signal_type)
-    checkpoint = index_store.get_last_index_build_checkpoint(signal_type)
-    if checkpoint == target:
+    current = index_store.get_current_signal_type_index(signal_type)
+    if current is not None and current.checkpoint == target:
         return 0
-    index = index_store.get_signal_type_index(signal_type)
-    if checkpoint is None:
-        index = None
     new = [
         (i.signal_val, i.bank_content_id)
         for i in bank_store.bank_yield_content(
-            signal_type, after=None if index is None else checkpoint, until=target
+            signal_type,
+            after=None if current is None else current.checkpoint,
+            until=target,
         )
     ]
     if not new:
         # Not stored, since writing a large index for nothing is slow
         return 0
-    if index is None:
+    if current is None:
         index = signal_type.get_index_cls().build(new)
     else:
+        index = current.index
         index.add_all(new)
     index_store.store_signal_type_index(signal_type, index, target)
     return len(new)
