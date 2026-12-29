@@ -29,6 +29,50 @@ def test_required_argument(cli: ThreatExchangeCLIE2eHelper) -> None:
     cli.assert_cli_output(("list",), expected_output=f"ncmec {name}")
 
 
+def test_required_arguments_are_optional_when_editing(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    filename = str(tmp_path / "signals.txt")
+    needs_filename = "required with --create: --filename"
+    cli.assert_cli_usage_error(("edit", "local_file", "-C", "EX"), needs_filename)
+    cli.assert_cli_output(("list",), "")
+    # Forgetting --create, or a typo in the name, isn't about the arguments
+    cli.assert_cli_usage_error(
+        ("edit", "local_file", "EX", "--share-matched"), "no such config"
+    )
+
+    cli.cli_call("edit", "local_file", "-C", "EX", f"--filename={filename}")
+    before = json.loads(cli.cli_call("print", "EX"))
+    cli.cli_call("edit", "local_file", "EX", "--share-matched")
+    after = json.loads(cli.cli_call("print", "EX"))
+    assert after == {**before, "share_matched": True}
+    assert after["filename"] == filename
+
+
+def test_missing_required_arguments_are_all_listed(
+    cli: ThreatExchangeCLIE2eHelper,
+) -> None:
+    cli.cli_call(
+        "tx", "config", "extensions", "add", "threatexchange.cli.tests.fake_extension"
+    )
+    cli.assert_cli_usage_error(
+        ("edit", "fake", "-C", "FAKE", "--an-int=0"),
+        "--create: --a-str, --a-list, --a-set, --an-enum$",
+    )
+
+
+def test_json_still_needs_required_arguments(
+    cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
+) -> None:
+    file_arg = f"--filename={tmp_path / 'signals.txt'}"
+    cli.cli_call("edit", "local_file", "-C", "EX", file_arg)
+    printed = cli.cli_call("print", "EX")
+    cli.assert_cli_usage_error(
+        ("edit", "local_file", "--json", printed), "required with --json: --filename"
+    )
+    cli.cli_call("edit", "local_file", file_arg, "--json", printed)
+
+
 def test_editing_collab(cli: ThreatExchangeCLIE2eHelper) -> None:
     name = "COLLAB_NAME"
     expected = """
