@@ -31,6 +31,8 @@ _DONE = (UploadState.UPLOADED, UploadState.UNSUPPORTED)
 
 # Exchange name, signal (None if we couldn't make the exchange's client), error
 TOnError = t.Callable[[str, t.Optional[SignalUpload], Exception], None]
+# Exchange name, the signal that was sent, with its new state
+TOnSent = t.Callable[[str, SignalUpload], None]
 
 # Content id -> signal type name -> signal
 _ContentSignals = t.Dict[int, t.Dict[str, str]]
@@ -101,6 +103,7 @@ def upload_pending(
     exchanges: t.Optional[t.Collection[str]] = None,
     content_ids: t.Optional[t.Collection[int]] = None,
     on_error: t.Optional[TOnError] = None,
+    on_sent: t.Optional[TOnSent] = None,
 ) -> UploadReport:
     """
     Upload confirmed bank content that wasn't uploaded yet.
@@ -110,6 +113,8 @@ def upload_pending(
     would upload counted, as held. content_ids limits it to some content.
 
     Errors from exchanges are given to on_error and counted, not raised.
+    Each signal the exchange took (or said it doesn't support) is given to
+    on_sent.
     Errors from the stores are raised: uploading more without storing it
     would lose track of what the exchange has.
     """
@@ -124,7 +129,7 @@ def upload_pending(
     )
     for name in sorted(set(exchanges)):
         report.counts[name] = _upload_to_exchange(
-            settings, collabs[name], confirmed[name], on_error
+            settings, collabs[name], confirmed[name], on_error, on_sent
         )
     return report
 
@@ -175,6 +180,7 @@ def _upload_to_exchange(
     collab: CollaborationConfigBase,
     content: _ContentSignals,
     on_error: t.Optional[TOnError],
+    on_sent: t.Optional[TOnSent] = None,
 ) -> UploadCounts:
     counts = UploadCounts()
     if not content:
@@ -224,6 +230,8 @@ def _upload_to_exchange(
                 on_error(collab.name, signal, e)
         else:
             settings.exchanges.exchange_set_upload_state([item])
+            if on_sent is not None:
+                on_sent(collab.name, signal)
         results[_key(signal)] = signal
         _count(counts, signal)
     return counts

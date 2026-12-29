@@ -170,7 +170,7 @@ $ threatexchange dataset csv -C text -t example
 
 `dataset rebuild-indices` manually rebuilds selected indexes from fetched data, which usually happens automatically after fetch.
 
-`dataset share-sync` uploads the content you've confirmed and banked (`threatexchange label confirmed --bank`) to the exchanges configured with `--share-uploads`, and retries uploads that failed.
+`dataset share-sync` uploads the content you've confirmed and banked (`threatexchange label confirmed --bank`) to the exchanges configured with `--share-uploads`, and retries uploads that failed. It also retries the matches that `threatexchange match` couldn't share with exchanges configured with `--share-matched`.
 
 Time queries against a saved index with `tx dataset index-benchmark pdq -q 1000`.
 Add `-b 1000` to build an in-memory synthetic index from random signals and `--seed 0` to repeat the workload.

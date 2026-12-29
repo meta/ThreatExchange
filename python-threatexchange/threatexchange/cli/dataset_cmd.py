@@ -5,11 +5,16 @@ from datetime import datetime
 import csv
 import logging
 import sys
+import traceback
 import typing as t
 
 from threatexchange import common
 from threatexchange.cli import command_base
 from threatexchange.cli.bank_upload import upload_pending
+from threatexchange.cli.match_share import share_pending_matches
+from threatexchange.cli.storage.file_exchange_and_bank_store import (
+    record_key_to_str,
+)
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.dataset_index_benchmark_cmd import IndexBenchmarkCommand
@@ -17,7 +22,11 @@ from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.storage.interfaces import SignalUpload
+from threatexchange.storage.interfaces import (
+    SignalUpload,
+    UnsyncedOpinion,
+    UploadState,
+)
 
 
 def _init_selectors(
@@ -379,17 +388,23 @@ class DatasetShareSyncCommand(command_base.Command):
     """
     Share everything not yet shared with exchanges.
 
-    For now, that's uploads: the signals of content in each <NAME>-CONFIRMED
-    bank (see `label confirmed --bank`) are uploaded to the exchange <NAME>,
-    if it's configured with --share-uploads. This includes content banked
-    before --share-uploads was turned on. The same signal is never uploaded
-    to an exchange twice. Sharing matches and feedback will be added later.
+    Uploads: the signals of content in each <NAME>-CONFIRMED bank (see
+    `label confirmed --bank`) are uploaded to the exchange <NAME>, if it's
+    configured with --share-uploads. This includes content banked before
+    --share-uploads was turned on. The same signal is never uploaded to an
+    exchange twice. Signals that an exchange doesn't support aren't failures,
+    and aren't tried again.
 
-    Prints totals for each exchange. Signals that fail to upload are reported
-    on stderr, and tried again the next time this runs. Exits 1 if any failed.
-    Signals that an exchange doesn't support aren't failures, and aren't tried
-    again.
+    Matches: matches that `match` couldn't share with an exchange configured
+    with --share-matched are sent again.
+
+    Sharing feedback from `label` will be added later.
+
+    Prints totals for each exchange and kind. Failures are reported on stderr,
+    and tried again the next time this runs. Exits 1 if any failed.
     """
+
+    _KINDS = ("uploads", "matches")
 
     @classmethod
     def get_name(cls) -> str:
@@ -413,37 +428,114 @@ class DatasetShareSyncCommand(command_base.Command):
             metavar="NAME",
             help="only share with these exchanges (collaborations)",
         )
+        ap.add_argument(
+            "--only",
+            nargs="+",
+            action="extend",
+            choices=cls._KINDS,
+            help="only share these kinds of things",
+        )
+        ap.add_argument(
+            "--all",
+            "-A",
+            action="store_true",
+            help="also print each thing that was shared, on stderr",
+        )
+        ap.add_argument(
+            "--debug",
+            action="store_true",
+            help="like --all, and print the traceback of each failure",
+        )
 
-    def __init__(self, exchange: t.Optional[t.Sequence[str]] = None) -> None:
+    def __init__(
+        self,
+        exchange: t.Optional[t.Sequence[str]] = None,
+        only: t.Optional[t.Sequence[str]] = None,
+        all: bool = False,
+        debug: bool = False,
+    ) -> None:
         super().__init__()
         self.exchange = exchange
+        self.kinds = set(only or self._KINDS)
+        self.debug = debug
+        self.all = all or debug
 
     def execute(self, settings: CLISettings) -> None:
-        report = upload_pending(
-            settings, exchanges=self.exchange, on_error=self._print_error
-        )
-        lines = report.summary_lines()
+        lines: t.List[str] = []
+        totals: t.List[str] = []
+        failures: t.List[str] = []
+        if "uploads" in self.kinds:
+            uploads = upload_pending(
+                settings,
+                exchanges=self.exchange,
+                on_error=self._upload_error,
+                on_sent=self._uploaded,
+            )
+            lines.extend(uploads.summary_lines())
+            if uploads.summary_lines():
+                totals.append(f"Total uploads: {uploads.total()}")
+            if uploads.any_failed():
+                failures.append(f"upload {uploads.total().failed} signal(s)")
+        if "matches" in self.kinds:
+            matches = share_pending_matches(
+                settings,
+                exchanges=self.exchange,
+                on_error=self._match_error,
+                on_shared=self._match_shared,
+            )
+            lines.extend(matches.summary_lines())
+            if matches.summary_lines():
+                totals.append(f"Total matches: {matches.total()}")
+            if matches.any_failed():
+                failures.append(f"share {matches.total().failed} match(es)")
         if not lines:
             print("Nothing to share")
             return
-        for line in lines:
+        for line in lines + totals:
             print(line)
-        total = report.total()
-        print(f"Total: {total}")
-        if report.any_failed():
+        if failures:
             raise CommandError(
-                f"Couldn't upload {total.failed} signal(s). "
+                f"Couldn't {' or '.join(failures)}. "
                 "Retry with: tx dataset share-sync"
             )
 
-    def _print_error(
+    def _print_error(self, exchange: str, what: str, error: Exception) -> None:
+        self.stderr(f"{exchange}: failed to {what}: {type(error).__name__}: {error}")
+        if self.debug:
+            self.stderr(
+                "".join(
+                    traceback.format_exception(type(error), error, error.__traceback__)
+                ),
+                end="",
+            )
+        logging.info("Sharing with %s failed", exchange, exc_info=error)
+
+    def _upload_error(
         self, exchange: str, signal: t.Optional[SignalUpload], error: Exception
     ) -> None:
         what = "connect"
         if signal is not None:
             what = f"upload {signal.signal_type} {signal.signal_str}"
-        self.stderr(f"{exchange}: failed to {what}: {type(error).__name__}: {error}")
-        logging.info("Upload to %s failed", exchange, exc_info=error)
+        self._print_error(exchange, what, error)
+
+    def _uploaded(self, exchange: str, signal: SignalUpload) -> None:
+        if self.all:
+            state = "uploaded"
+            if signal.state == UploadState.UNSUPPORTED:
+                state = "unsupported"
+            self.stderr(f"{exchange}: {state} {signal.signal_type} {signal.signal_str}")
+
+    def _match_error(
+        self, exchange: str, match: t.Optional[UnsyncedOpinion], error: Exception
+    ) -> None:
+        what = "connect"
+        if match is not None:
+            what = f"share match {record_key_to_str(match.key)}"
+        self._print_error(exchange, what, error)
+
+    def _match_shared(self, exchange: str, match: UnsyncedOpinion) -> None:
+        if self.all:
+            self.stderr(f"{exchange}: shared match {record_key_to_str(match.key)}")
 
 
 class _LegacyDatasetCommand(_DatasetOutputCommand):

@@ -209,8 +209,8 @@ def test_failed_share_is_kept_and_retried(
     assert out == "pdq 0 (EX) INVESTIGATION_SEED\n"
     assert err == [
         "EX matches: 0 shared, 1 failed (RuntimeError: no network)",
-        "Couldn't share 1 match(es). They're saved, and retried the next time "
-        "content matches them.",
+        "Couldn't share 1 match(es). They're saved. "
+        "Retry with: tx dataset share-sync",
     ]
     assert _opinion(te_cli, "EX", ("pdq", A_PDQ)) == ("ON_PLATFORM", False)
 

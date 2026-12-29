@@ -56,6 +56,7 @@ from threatexchange.storage import interfaces as iface
 from threatexchange.storage.interfaces import (
     ExchangeUploads,
     SignalUpload,
+    UnsyncedOpinion,
     UploadState,
 )
 
@@ -596,6 +597,35 @@ def test_mark_opinion_synced(tmp_path: pathlib.Path) -> None:
     store.exchange_mark_opinion_synced("EX", 2, positive)
     with pytest.raises(KeyError):
         store.exchange_get_data("EX", 2)
+
+
+def test_yield_unsynced_opinions(tmp_path: pathlib.Path) -> None:
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    store.exchange_commit_fetch(
+        collab, None, {i: FakeIdRecord(pdq=PDQ_A) for i in range(1, 8)}, CP1
+    )
+    matched = SignalOpinionCategory.ON_PLATFORM
+    positive = SignalOpinionCategory.POSITIVE_CLASS
+    assert list(store.exchange_yield_unsynced_opinions("EX")) == []
+
+    for i in range(1, 6):
+        store.exchange_set_opinion("EX", i, matched, [PdqSignal])
+    store.exchange_set_opinion("EX", 6, positive, [VideoMD5Signal])
+    store.exchange_mark_opinion_synced("EX", 5, matched)
+    # A signal type the store doesn't know is left out
+    _set_record_local(store, "EX", 4, opinion_signal_types=["pdq", "nope"])
+
+    # Marking each synced while iterating, in small batches, yields each once
+    seen = []
+    for item in store.exchange_yield_unsynced_opinions("EX", batch_size=2):
+        seen.append(item)
+        store.exchange_mark_opinion_synced("EX", item.key, item.opinion)
+    assert sorted(seen, key=lambda i: i.key) == [
+        UnsyncedOpinion(i, FakeIdRecord(pdq=PDQ_A), matched, [PdqSignal])
+        for i in range(1, 5)
+    ] + [UnsyncedOpinion(6, FakeIdRecord(pdq=PDQ_A), positive, [VideoMD5Signal])]
+    assert list(store.exchange_yield_unsynced_opinions("EX")) == []
 
 
 def test_old_record_local_state_loads() -> None:
