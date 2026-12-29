@@ -537,8 +537,13 @@ class _RecordGroup:
 class _MatchedRecord:
     """A record that content matched, to share with its exchange"""
 
+    # What the exchange's API identifies the record by, as fetch_iter() returned
+    # it. Its type depends on the API (local files use (signal type, signal))
     key: t.Any
+    # The stored record, as last fetched: the API's own metadata class, such as
+    # NCMECSignalMetadata
     value: t.Any
+    # The signal types that the content matched the record on
     signal_types: t.Set[t.Type[SignalType]] = field(default_factory=set)
 
 
