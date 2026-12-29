@@ -15,6 +15,7 @@ import tempfile
 
 
 from threatexchange import common
+from threatexchange.classifier.signal_type_match import BankMatch
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
@@ -33,10 +34,7 @@ from threatexchange.cli.storage.file_exchange_and_bank_store import (
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.fetch_state import (
-    FetchedSignalMetadata,
-    SignalOpinionCategory,
-)
+from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.exchanges.write_api_mixins import (
     ExchangeRecordRef,
     ExchangeWithMatchedOnPlatform,
@@ -48,34 +46,58 @@ from threatexchange.signal_type.signal_base import (
 )
 from threatexchange.signal_type.index import (
     SignalTypeIndex,
-    IndexMatchUntyped,
     SignalSimilarityInfo,
-    T,
 )
-from threatexchange.storage.interfaces import SignalQueryHistoryRecord
+from threatexchange.storage.interfaces import (
+    BankConfig,
+    BankContentConfig,
+    SignalQueryHistoryRecord,
+)
 
 THasIndex = t.Callable[[t.Type[SignalType]], bool]
 
 
 @dataclass
-class _IndexMatchWithRotation(t.Generic[T]):
-    match: IndexMatchUntyped[SignalSimilarityInfo, T]
-    rotation_type: t.Optional[RotationType] = field(default=None)
+class _Match:
+    """One match in one bank, which can be printed as a line of output"""
 
-    def __str__(self):
+    signal_type: t.Type[SignalType]
+    bank_name: str
+    similarity_info: SignalSimilarityInfo
+    # Only set for the default format: the opinion category and any labels
+    opinion: str = ""
+    # Only set for the --bank-content format
+    bank_content_id: t.Optional[int] = None
+    rotation_type: t.Optional[RotationType] = None
+
+    @property
+    def _distance_str(self) -> str:
         # Supposed to be without whitespace, but let's make sure
-        distance_str = "".join(self.match.similarity_info.pretty_str().split())
-        if self.rotation_type is None:
-            return distance_str
-        return f"{self.rotation_type.name} {distance_str}"
+        return "".join(self.similarity_info.pretty_str().split())
+
+    def default_str(self) -> str:
+        rotation = "" if self.rotation_type is None else f"{self.rotation_type.name} "
+        return (
+            f"{self.signal_type.get_name()} {rotation}{self._distance_str}"
+            f" ({self.bank_name}) {self.opinion}"
+        )
+
+    def bank_content_str(self) -> str:
+        # In brackets, so there are always 4 columns
+        rotation = "" if self.rotation_type is None else f"[{self.rotation_type.name}]"
+        return (
+            f"{self.bank_name} {self.bank_content_id}"
+            f" {self.signal_type.get_name()}{rotation} {self._distance_str}"
+        )
 
 
 class MatchCommand(command_base.Command):
     """
-    Match content to fetched signals
+    Match content to fetched signals and local banks
 
     Runs the given content through applicable SignalTypes, and compare it
-    with previously fetched signals stored in the index files. Only
+    with previously fetched signals, and with the content of local banks
+    (see `threatexchange label --bank`), stored in the index files. Only
     SignalTypes supported by the CLI and your extensions can be matched,
     even if you can fetch them. Any matches will be printed to screen.
 
@@ -122,7 +144,11 @@ class MatchCommand(command_base.Command):
     # Output
     The output of this command is in the following format:
 
-    <signal type> - (<Collab Name>) <opinion category> <label1>,<label2>,...
+    <signal type> <distance> (<bank name>) <opinion category> <label1>,<label2>,...
+
+    The distance is - for signal types without one. The signals fetched from
+    a collaboration are in the bank with its name. Only the first match in
+    each bank is printed for each signal type, unless --all is given.
 
     The category is key to understanding what you might want to do with a match.
     Here's an explanation of the categories. Opinion categories:
@@ -144,15 +170,30 @@ class MatchCommand(command_base.Command):
       The only opinion is that this signal has matched content on a platform.
       It says nothing about whether that content fits the collaboration.
 
+    Content that isn't from a collaboration has no opinions, so its category
+    comes from its bank: NEGATIVE_CLASS for ignore banks, and POSITIVE_CLASS
+    for others, such as <COLLAB>-CONFIRMED.
+
+    Matches that an ignore bank suppresses aren't printed, and neither are
+    those in the ignore bank itself. --show-false-positives prints both.
+
+    With --bank-content, the format is these 4 columns instead:
+
+    <bank name> <bank content id> <signal type> <distance>
+
+    See the content with `threatexchange bank content <bank content id>`.
+    With --rotations, the rotation is added to the signal type, as in
+    pdq[ROTATE90].
+
     # Sharing matches
     An exchange set to share matches (`threatexchange config collab ...
     --share-matched`) is told about each of its records that content
     matched, once all the inputs have been matched. That's every record
     found, not only the ones printed, but not those suppressed by an ignore
-    bank. A record is shared once, and not at all if it was labeled (see
-    `threatexchange label`). Signal types still matched against an index
-    built by an earlier version share nothing until the next fetch rebuilds
-    it.
+    bank, even with --show-false-positives. A record is shared once, and not
+    at all if it was labeled (see `threatexchange label`). Signal types still
+    matched against an index built by an earlier version share nothing until
+    the next fetch rebuilds it.
 
     A summary goes to stderr. A match that couldn't be shared is saved, and
     is retried the next time content matches the record. Stdout and the
@@ -200,7 +241,10 @@ class MatchCommand(command_base.Command):
         ap.add_argument(
             "--show-false-positives",
             action="store_true",
-            help="show matches even if you've marked them false_positive",
+            help=(
+                "also show the matches that ignore banks suppress,"
+                " and those in the ignore banks"
+            ),
         )
 
         ap.add_argument(
@@ -212,7 +256,15 @@ class MatchCommand(command_base.Command):
             "--all",
             "-A",
             action="store_true",
-            help="show all matches, not just one per collaboration",
+            help="show all matches, not just one per bank and signal type",
+        )
+        ap.add_argument(
+            "--bank-content",
+            action="store_true",
+            help=(
+                "print matches as"
+                " '<bank name> <bank content id> <signal type> <distance>'"
+            ),
         )
         ap.add_argument(
             "--rotations",
@@ -230,6 +282,7 @@ class MatchCommand(command_base.Command):
         hide_disputed: bool,
         all: bool,
         rotations: bool = False,
+        bank_content: bool = False,
     ) -> None:
         self.inputs = restore_dashdash(inputs)
         self.only_signal = only_signal
@@ -238,6 +291,7 @@ class MatchCommand(command_base.Command):
         self.hide_disputed = hide_disputed
         self.all = all
         self.rotations = rotations
+        self.bank_content = bank_content
 
     def execute(self, settings: CLISettings) -> None:
         inputs = self._resolve_inputs(settings)
@@ -247,9 +301,21 @@ class MatchCommand(command_base.Command):
                 raise CommandError("No indices available. Do you need to fetch?")
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
+        if self.bank_content and settings.legacy_index.list():
+            # Their matches are records, without the bank content they're from
+            raise CommandError.user(
+                "--bank-content can't be used with match indices built by an "
+                "earlier version. Run `threatexchange fetch` to rebuild them."
+            )
 
         sharing = _collabs_sharing_matches(settings)
-        matcher = _Matcher(settings, self.only_signal, share_with=sharing)
+        matcher = _Matcher(
+            settings,
+            self.only_signal,
+            share_with=sharing,
+            show_suppressed=self.show_false_positives,
+            by_content=self.bank_content,
+        )
 
         with settings.history as history:
             for inp in inputs:
@@ -291,24 +357,17 @@ class MatchCommand(command_base.Command):
                     type_order = list(
                         dict.fromkeys(s for q in queries for s in q.signals)
                     )
-                    results.sort(key=lambda r: type_order.index(r[0]))
+                    results.sort(key=lambda r: type_order.index(r.signal_type))
 
                 seen = set()  # TODO - maybe take the highest certainty?
-                for s_type, r in results:
-                    metadatas: t.List[t.Tuple[str, FetchedSignalMetadata]] = (
-                        r.match.metadata
+                for r in results:
+                    key = (r.signal_type, r.bank_name)
+                    if not self.all and key in seen:
+                        continue
+                    seen.add(key)
+                    print(
+                        r.bank_content_str() if self.bank_content else r.default_str()
                     )
-                    distance_str = str(r)
-
-                    for collab, fetched_data in metadatas:
-                        key = (s_type, collab)
-                        if not self.all and key in seen:
-                            continue
-                        seen.add(key)
-
-                        print(
-                            s_type.get_name(), distance_str, f"({collab})", fetched_data
-                        )
 
         if not matcher.had_any_index:
             self.stderr("No data to match against")
@@ -365,12 +424,17 @@ class _Matcher:
     gives the same results as earlier versions, before the records they
     fetched are copied into banks.
 
-    Either way, each match has the fetched records it found, as
-    (collab name, metadata).
+    By default, matches in exchange banks are of the fetched records. With
+    by_content, there's a match for each bank content instead, with its id.
+    Legacy indices don't have those.
+
+    Matches that ignore banks suppress are left out, unless show_suppressed.
+    Then the matches in the ignore banks are included too.
 
     The records found in banks for the collabs in share_with are kept in
-    matched_records, whether or not they're printed. Legacy index matches
-    have no record keys, so they're never kept.
+    matched_records, whether or not they're printed, unless an ignore bank
+    suppresses them. Legacy index matches have no record keys, so they're
+    never kept.
     """
 
     def __init__(
@@ -378,10 +442,14 @@ class _Matcher:
         settings: CLISettings,
         only_signal: t.Optional[t.Type[SignalType]],
         share_with: t.Collection[str] = (),
+        show_suppressed: bool = False,
+        by_content: bool = False,
     ) -> None:
         self.settings = settings
         self.only_signal = only_signal
         self.share_with = share_with
+        self.show_suppressed = show_suppressed
+        self.by_content = by_content
         # collab name -> record key string -> record
         self.matched_records: t.Dict[str, t.Dict[str, _MatchedRecord]] = {}
         self.bank_matcher = settings.make_bank_matcher()
@@ -410,62 +478,121 @@ class _Matcher:
             self.had_any_index |= has
         return self._has_index[s_type]
 
-    def match(
-        self, query: _Query
-    ) -> t.List[t.Tuple[t.Type[SignalType], _IndexMatchWithRotation]]:
+    def match(self, query: _Query) -> t.List[_Match]:
         """The matches of one query, by signal type in the query's order."""
-        matches: t.List[t.Tuple[t.Type[SignalType], IndexMatchUntyped]] = []
+        matches: t.List[_Match] = []
         bank_signals: t.Dict[t.Type[SignalType], str] = {}
         for s_type, signal in query.signals.items():
             legacy = self._legacy_index(s_type)
             if legacy is None:
                 bank_signals[s_type] = signal
             else:
-                matches.extend((s_type, m) for m in legacy.query(signal))
+                matches.extend(
+                    _Match(s_type, collab_name, m.similarity_info, str(metadata))
+                    for m in legacy.query(signal)
+                    for collab_name, metadata in m.metadata
+                )
         if bank_signals:
             matches.extend(self._match_banks(bank_signals))
         order = list(query.signals)
-        matches.sort(key=lambda m: order.index(m[0]))
-        return [
-            (s_type, _IndexMatchWithRotation(match, query.rotation_type))
-            for s_type, match in matches
-        ]
+        matches.sort(key=lambda m: order.index(m.signal_type))
+        for m in matches:
+            m.rotation_type = query.rotation_type
+        return matches
 
-    def _match_banks(
-        self, signals: t.Dict[t.Type[SignalType], str]
-    ) -> t.List[t.Tuple[t.Type[SignalType], IndexMatchUntyped]]:
+    def _match_banks(self, signals: t.Dict[t.Type[SignalType], str]) -> t.List[_Match]:
         """
-        Match against the bank content indices, then look up the records.
+        Match against the bank content indices.
 
-        Matches are grouped and ordered as the legacy index had them, so the
-        first match of a collab, which is the one printed without --all, is
-        the same. That is one per signal value, ordered by the first record
-        with it, by collab and then record key. Its metadata is what each
-        collab's API converts its records with that value to. Bank content
-        without records (such as the banks that `tx label` adds to) isn't
-        printed.
+        Matches in exchange banks come first, in the order of the exchanges,
+        then those in other banks, by bank name and content id.
         """
         # Text for MatchesStr types, which fromStr() isn't for
         result = self.bank_matcher.match_queries(signals)
         bank_matches = [m for info in result.labels.values() for m in info.matches]
+        shareable = {m.bank_content_id for m in bank_matches}
+        if self.show_suppressed:
+            result = self.bank_matcher.match_queries(signals, apply_ignore_banks=False)
+            bank_matches = [m for info in result.labels.values() for m in info.matches]
         if not bank_matches:
             return []
-        ids = {m.bank_content_id for m in bank_matches}
-        contents = {c.id: c for c in self.settings.banks.bank_content_get(ids)}
-        content_signals = self.settings.banks.bank_content_get_signals(ids)
+        contents = {
+            c.id: c
+            for c in self.settings.banks.bank_content_get(
+                {m.bank_content_id for m in bank_matches}
+            )
+        }
+        hits = [
+            (m, contents[m.bank_content_id])
+            for m in bank_matches
+            if m.bank_content_id in contents
+        ]
+        # Only the content of exchange banks has collab_metadata
+        from_records = self._match_records(
+            [(m, c) for m, c in hits if c.collab_metadata], shareable
+        )
+        if self.by_content:
+            collab_order = {
+                name: i
+                for i, name in enumerate(self.settings.exchanges.exchanges_get())
+            }
+            hits.sort(
+                key=lambda h: (
+                    collab_order.get(h[1].bank.name, len(collab_order)),
+                    h[1].bank.name,
+                    # By record key, as _match_records orders them, so both
+                    # formats print the same match without --all
+                    min(h[1].collab_metadata.get(h[1].bank.name, ()), default=""),
+                    h[1].id,
+                )
+            )
+            return [
+                _Match(
+                    m.signal_type, c.bank.name, m.similarity_info, bank_content_id=c.id
+                )
+                for m, c in hits
+            ]
+        others = sorted(
+            ((m, c) for m, c in hits if not c.collab_metadata),
+            key=lambda h: (h[1].bank.name, h[1].id),
+        )
+        return from_records + [
+            _Match(m.signal_type, c.bank.name, m.similarity_info, _bank_opinion(c.bank))
+            for m, c in others
+        ]
+
+    def _match_records(
+        self,
+        hits: t.Sequence[t.Tuple[BankMatch, BankContentConfig]],
+        shareable: t.Container[int],
+    ) -> t.List[_Match]:
+        """
+        Look up the records of matches in exchange banks.
+
+        Matches are grouped and ordered as the legacy index had them, so the
+        first match of a collab, which is the one printed without --all, is
+        the same. That is one per signal value, ordered by the first record
+        with it, by collab and then record key. Its opinion is from what each
+        collab's API converts its records with that value to.
+
+        With by_content, only keeps the records to share, and returns nothing.
+        """
+        content_signals = self.settings.banks.bank_content_get_signals(
+            {c.id for _, c in hits}
+        )
         collabs = self.settings.exchanges.exchanges_get()
         collab_order = {name: i for i, name in enumerate(collabs)}
 
         groups: t.Dict[t.Tuple[t.Type[SignalType], str], _RecordGroup] = {}
-        for m in bank_matches:
-            content = contents.get(m.bank_content_id)
-            value = content_signals.get(m.bank_content_id, {}).get(
-                m.signal_type.get_name()
-            )
-            if content is None or value is None:
+        for m, content in hits:
+            value = content_signals.get(content.id, {}).get(m.signal_type.get_name())
+            if value is None:
                 continue
             for collab_name, keys in content.collab_metadata.items():
                 if collab_name not in collabs:
+                    continue
+                share = collab_name in self.share_with and content.id in shareable
+                if self.by_content and not share:
                     continue
                 for key_str in keys:
                     key = record_key_from_str(key_str)
@@ -481,10 +608,12 @@ class _Matcher:
                             content.id,
                         )
                         continue
-                    if collab_name in self.share_with:
+                    if share:
                         self.matched_records.setdefault(collab_name, {}).setdefault(
                             key_str, _MatchedRecord(key, record)
                         ).signal_types.add(m.signal_type)
+                    if self.by_content:
+                        continue
                     group = groups.setdefault(
                         (m.signal_type, value), _RecordGroup(m.similarity_info)
                     )
@@ -493,9 +622,10 @@ class _Matcher:
                     )
 
         apis = self.settings.exchanges.exchange_apis_get_installed()
-        ret: t.List[t.Tuple[_RecordGroup, t.Type[SignalType], IndexMatchUntyped]] = []
-        for (s_type, value), group in groups.items():
-            metadata: t.List[t.Tuple[str, FetchedSignalMetadata]] = []
+        ret: t.List[_Match] = []
+        for (s_type, value), group in sorted(
+            groups.items(), key=lambda item: item[1].first
+        ):
             for (_, collab_name), records in sorted(group.by_collab.items()):
                 collab = collabs[collab_name]
                 if collab.api not in apis:
@@ -506,13 +636,24 @@ class _Matcher:
                     .get(s_type, {})
                 )
                 if value in converted:
-                    metadata.append((collab_name, converted[value]))
-            if metadata:
-                ret.append(
-                    (group, s_type, IndexMatchUntyped(group.similarity_info, metadata))
-                )
-        ret.sort(key=lambda r: r[0].first)
-        return [(s_type, match) for _, s_type, match in ret]
+                    ret.append(
+                        _Match(
+                            s_type,
+                            collab_name,
+                            group.similarity_info,
+                            str(converted[value]),
+                        )
+                    )
+        return ret
+
+
+def _bank_opinion(bank: BankConfig) -> str:
+    """The opinion category of content that isn't from an exchange"""
+    return (
+        SignalOpinionCategory.NEGATIVE_CLASS
+        if bank.suppresses
+        else SignalOpinionCategory.POSITIVE_CLASS
+    ).name
 
 
 @dataclass

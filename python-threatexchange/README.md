@@ -141,6 +141,10 @@ $ threatexchange dataset rebuild-indices
 $ threatexchange match text -- 'bball now?'
 raw_text - (SAMPLE_SIGNALS) INVESTIGATION_SEED
 trend_query - (SAMPLE_SIGNALS) INVESTIGATION_SEED
+# Or print which bank content matched: <bank> <bank content id> <signal type> <distance>
+$ threatexchange match --bank-content text -- 'bball now?'
+SAMPLE_SIGNALS 23 raw_text 100%
+SAMPLE_SIGNALS 26 trend_query -
 # You can also debug matching by looking at what hashes are generated:
 $ threatexchange hash video example.mp4
 video_md5 f09791b743c21f26a189c33b798b8e46
