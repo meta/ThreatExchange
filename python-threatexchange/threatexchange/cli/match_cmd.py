@@ -363,7 +363,8 @@ class _Matcher:
         if s_type not in self._has_index:
             has = (
                 self._legacy_index(s_type) is not None
-                or self.settings.indices.get_signal_type_index(s_type) is not None
+                or self.settings.indices.get_current_signal_type_index(s_type)
+                is not None
             )
             if not has:
                 logging.info("No index for %s, skipping", s_type.get_name())

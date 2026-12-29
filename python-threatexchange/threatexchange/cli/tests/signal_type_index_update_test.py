@@ -32,15 +32,19 @@ class _Stores:
 
     def query(self, signal: str, signal_type: t.Type[SignalType] = PdqSignal) -> list:
         """Query the stored index, as a new process would"""
-        idx = FileSignalTypeIndexStore(self.dir).get_signal_type_index(signal_type)
-        assert idx is not None
-        return sorted(m.metadata for m in idx.query(signal))
+        store = FileSignalTypeIndexStore(self.dir)
+        current = store.get_current_signal_type_index(signal_type)
+        assert current is not None
+        return sorted(m.metadata for m in current.index.query(signal))
 
     def is_current(self, signal_type: t.Type[SignalType] = PdqSignal) -> bool:
-        checkpoint = FileSignalTypeIndexStore(self.dir).get_last_index_build_checkpoint(
+        store = FileSignalTypeIndexStore(self.dir)
+        current = store.get_current_signal_type_index(signal_type)
+        if current is None:
+            return False
+        return current.checkpoint == self.banks.get_current_index_build_target(
             signal_type
         )
-        return checkpoint == self.banks.get_current_index_build_target(signal_type)
 
 
 @pytest.fixture
@@ -50,7 +54,7 @@ def stores(tmp_path: Path) -> _Stores:
 
 def test_builds_missing_index(stores: _Stores) -> None:
     assert stores.update() == 0
-    assert stores.indices.get_signal_type_index(PdqSignal) is None
+    assert stores.indices.get_current_signal_type_index(PdqSignal) is None
 
     a = stores.banks.bank_add_content("B", {PdqSignal: PDQ_A, VideoMD5Signal: MD5})
     b = stores.banks.bank_add_content("B", {VideoMD5Signal: MD5})
