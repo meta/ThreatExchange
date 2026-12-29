@@ -246,8 +246,7 @@ class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
         """
         Return the built index for this SignalType with its checkpoint.
 
-        Returns None if there is no index. For OMM, the indexed values are the
-        ids of BankedContent.
+        Returns None if there is no index. 
 
         Implement this: it will be required (abstract) in 2.x.x. The index and
         checkpoint must be from the same build, even if the index is replaced
