@@ -85,6 +85,8 @@ class SignalTypeConfig:
         coin flip seeded by the signal, so the same signal always gets the
         same answer.
         """
+        if self.enabled_ratio >= 1.0:
+            return True  # The usual case, so skip the cost of seeding
         # The prefix makes this draw independent of the one for the ratios of
         # banks, which SignalTypeMatchClassifier seeds with names and signals
         seed = f"enabled_ratio {self.signal_type.get_name()} {signal_str}"

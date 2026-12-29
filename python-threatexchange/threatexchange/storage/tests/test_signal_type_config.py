@@ -1,6 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import typing as t
+from unittest.mock import patch
 
 import pytest
 
@@ -46,6 +47,12 @@ def test_enabled_for_signal() -> None:
     assert set(used(0.2)) < set(used(0.5))
     # Each signal type has its own draw
     assert used(0.5) != used(0.5, VideoSHA256Signal)
+
+
+def test_fully_enabled_skips_the_draw() -> None:
+    with patch("threatexchange.storage.interfaces.Random") as rand:
+        assert SignalTypeConfig(1.0, VideoMD5Signal).enabled_for_signal("a")
+    rand.assert_not_called()
 
 
 def test_enabled_signal_types() -> None:
