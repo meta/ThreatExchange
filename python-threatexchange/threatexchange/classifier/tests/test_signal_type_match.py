@@ -172,8 +172,14 @@ class FakeIndexStore(ISignalTypeIndexStore):
 
 
 class FakeSignalTypeStore(ISignalTypeConfigStore):
-    def __init__(self, signal_types: t.Iterable[t.Type[SignalType]]) -> None:
-        self.configs = {s.get_name(): SignalTypeConfig(1.0, s) for s in signal_types}
+    def __init__(
+        self,
+        signal_types: t.Iterable[t.Type[SignalType]],
+        ratios: t.Mapping[t.Type[SignalType], float] = {},
+    ) -> None:
+        self.configs = {
+            s.get_name(): SignalTypeConfig(ratios.get(s, 1.0), s) for s in signal_types
+        }
 
     def get_signal_type_configs(self) -> t.Mapping[str, SignalTypeConfig]:
         return self.configs
@@ -220,9 +226,10 @@ def matcher(
     signal_types: t.Iterable[t.Type[SignalType]] = ALL_SIGNAL_TYPES,
     content_types: t.Iterable[t.Type[ContentType]] = ALL_CONTENT_TYPES,
     disabled_content: t.Container[t.Type[ContentType]] = (),
+    ratios: t.Mapping[t.Type[SignalType], float] = {},
 ) -> SignalTypeMatchClassifier:
     return SignalTypeMatchClassifier(
-        FakeSignalTypeStore(signal_types),
+        FakeSignalTypeStore(signal_types, ratios),
         FakeContentTypeStore(content_types, disabled_content),
         FakeIndexStore(store.build_indices()),
         store,
@@ -308,7 +315,7 @@ def test_similarity_info_is_kept(store: FakeBankStore) -> None:
     content_id = store.add("A", {VideoMD5Signal: MD5})
     index = DistanceIndex([(5, content_id), (5, content_id)])
     result = SignalTypeMatchClassifier(
-        FakeSignalTypeStore([]),
+        FakeSignalTypeStore(ALL_SIGNAL_TYPES),
         FakeContentTypeStore([]),
         FakeIndexStore({VideoMD5Signal: index}),
         store,
@@ -335,7 +342,7 @@ def test_result_str(store: FakeBankStore) -> None:
         VideoMD5Signal: DistanceIndex([(12, far), (2, near)]),
     }
     result = SignalTypeMatchClassifier(
-        FakeSignalTypeStore([]),
+        FakeSignalTypeStore(ALL_SIGNAL_TYPES),
         FakeContentTypeStore([]),
         FakeIndexStore(indices),
         store,
@@ -719,3 +726,75 @@ def test_classify_applies_ignore_banks(
     b = store.add("B", {VideoMD5Signal: md5})
     m = matcher(store)
     assert ids(m.classify(VideoContent.fromPath(video))) == {"B": [b]}
+
+
+def test_disabled_signal_type(
+    store: FakeBankStore, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"not really a video")
+    md5 = VideoMD5Signal.hash_from_file(video)
+    sha256 = VideoSHA256Signal.hash_from_file(video)
+    store.add("A", {VideoMD5Signal: md5})
+    b = store.add("B", {VideoSHA256Signal: sha256})
+
+    def unexpected_hash(file: pathlib.Path) -> str:
+        pytest.fail("Hashed with a disabled signal type")
+
+    monkeypatch.setattr(VideoMD5Signal, "hash_from_file", unexpected_hash)
+    m = matcher(store, ratios={VideoMD5Signal: 0.0})
+    signals = [VideoMD5Signal.fromStr(md5), VideoSHA256Signal.fromStr(sha256)]
+    assert ids(m.classify(VideoContent.fromPath(video))) == {"B": [b]}
+    assert ids(m.match_signals(signals)) == {"B": [b]}
+    # The explicit seed is only for the bank coin flip
+    assert ids(m.match_signals(signals, seed=0)) == {"B": [b]}
+
+    m = matcher(store, ratios={VideoMD5Signal: 0.0, VideoSHA256Signal: 0.0})
+    assert VideoContent not in m.get_supported_content_types()
+    assert m.match_signals(signals).labels == {}
+
+
+def test_signal_type_not_in_config_store(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    m = matcher(store, signal_types=[PdqSignal])
+    assert m.match_signals([VideoMD5Signal.fromStr(MD5)]).labels == {}
+
+
+def test_signal_type_ratio(store: FakeBankStore, tmp_path: pathlib.Path) -> None:
+    store.add_bank("HALF", 0.5)
+    md5_config = SignalTypeConfig(0.5, VideoMD5Signal)
+    contents = []
+    for i in range(40):
+        path = tmp_path / f"{i}.mp4"
+        path.write_text(str(i))
+        md5 = VideoMD5Signal.hash_from_file(path)
+        sha256 = VideoSHA256Signal.hash_from_file(path)
+        store.add("A", {VideoMD5Signal: md5})
+        store.add("B", {VideoSHA256Signal: sha256})
+        store.add("HALF", {VideoSHA256Signal: sha256})
+        contents.append((VideoContent.fromPath(path), md5, sha256))
+    m = matcher(store, ratios={VideoMD5Signal: 0.5})
+
+    used = set()
+    for content, md5, sha256 in contents:
+        signals = [VideoMD5Signal.fromStr(md5), VideoSHA256Signal.fromStr(sha256)]
+        result = m.classify(content)
+        assert ids(result) == ids(m.classify(content)) == ids(m.match_signals(signals))
+        assert ("A" in result.labels) == md5_config.enabled_for_signal(md5)
+        assert "B" in result.labels
+        used.add("A" in result.labels)
+        if "A" not in result.labels:
+            # A signal that isn't used doesn't change the bank coin flip
+            assert ids(result) == ids(m.match_signals(signals[1:]))
+    assert used == {True, False}
+
+
+def test_signal_type_and_bank_draws_are_independent(store: FakeBankStore) -> None:
+    store.add_bank("HALF", 0.5)
+    md5s = [f"{i:032x}" for i in range(400)]
+    for md5 in md5s:
+        store.add("HALF", {VideoMD5Signal: md5})
+    m = matcher(store, ratios={VideoMD5Signal: 0.5})
+    matched = sum(m.match_signals([VideoMD5Signal.fromStr(s)]).has_match for s in md5s)
+    # A quarter of them. It would be half if both flips had the same draw.
+    assert 60 < matched < 140

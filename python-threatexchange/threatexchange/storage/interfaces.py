@@ -70,8 +70,26 @@ class SignalTypeConfig:
 
     @property
     def enabled(self) -> bool:
-        # TODO do a coin flip here, but also refactor this to do seeding
-        return self.enabled_ratio >= 0.0
+        """
+        Whether this type is used at all, which is at any ratio above 0.0.
+
+        See enabled_for_signal() for whether it's used for a given signal.
+        """
+        return self.enabled_ratio > 0.0
+
+    def enabled_for_signal(self, signal_str: str) -> bool:
+        """
+        Whether to match this signal, given what its index is queried with.
+
+        A ratio of 0.0 is always off and 1.0 is always on. In between, it's a
+        coin flip seeded by the signal, so the same signal always gets the
+        same answer.
+        """
+        # The prefix makes this draw independent of the one for the ratios of
+        # banks, which SignalTypeMatchClassifier seeds with names and signals
+        seed = f"enabled_ratio {self.signal_type.get_name()} {signal_str}"
+        # random() is in [0, 1)
+        return Random(seed).random() < self.enabled_ratio
 
 
 class ISignalTypeConfigStore(metaclass=abc.ABCMeta):

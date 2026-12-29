@@ -7,11 +7,14 @@ This is the hash -> index -> bank loop as a Classifier, where the labels are
 the names of the banks that matched. The indices map signals to bank content
 ids (see ISignalTypeIndexStore). A lookup:
 1. Hashes the content with each enabled signal type that supports it.
-2. Queries each signal type's index with the signal for that type.
-3. Drops content that is disabled (BankContentConfig.enabled).
-4. Drops content whose bank loses the coin flip on matching_enabled_ratio.
+2. Drops the signals of types that are disabled, or that lose the coin flip on
+   the type's enabled_ratio (SignalTypeConfig.enabled_for_signal). There is one
+   draw per signal.
+3. Queries each signal type's index with the signal for that type.
+4. Drops content that is disabled (BankContentConfig.enabled).
+5. Drops content whose bank loses the coin flip on matching_enabled_ratio.
    There is one draw per query, shared by every bank, as in HMA's lookup().
-5. Drops matches in ignore banks, and in the banks that they suppress
+6. Drops matches in ignore banks, and in the banks that they suppress
    (BankConfig.suppresses).
 """
 
@@ -152,13 +155,14 @@ class SignalTypeMatchClassifier(Classifier):
         """
         Hash the content and match it against the banks.
 
-        The bank coin flip is seeded as in match_signals(), so the same content
+        The coin flips are seeded as in match_signals(), so the same content
         gets the same result every time.
         """
         content_type = type(content)
         if content_type not in self.get_supported_content_types():
             raise ValueError(f"Unsupported content type: {content_type.get_name()}")
 
+        configs = self.signal_types.get_signal_type_configs()
         signals: t.Dict[t.Type[SignalType], str] = {}
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
         for signal_type in self._get_signal_types(content_type):
@@ -167,7 +171,7 @@ class SignalTypeMatchClassifier(Classifier):
             if current is None:
                 continue
             signal = _get_signal(signal_type, content)
-            if signal:
+            if signal and configs[signal_type.get_name()].enabled_for_signal(signal):
                 signals[signal_type] = signal
                 indices[signal_type] = current.index
 
@@ -187,11 +191,11 @@ class SignalTypeMatchClassifier(Classifier):
         its index is queried with str(signal). Pass at most one signal of each
         type: a repeat raises ValueError.
 
-        Signals of types without an index are skipped. The signal types don't
-        need to be enabled: that only controls what classify() hashes.
+        Signals are skipped if their type has no index, isn't enabled, or
+        loses the coin flip on its enabled_ratio, which the signal seeds.
 
-        The seed decides the bank coin flip. By default it's made from the
-        signals that have an index, so the same signals get the same result
+        The seed decides only the bank coin flip. By default it's made from the
+        signals that aren't skipped, so the same signals get the same result
         every time, and the same one as classify() for content with them.
 
         Ignore banks are filtered like any other bank (disabled content and
@@ -228,8 +232,12 @@ class SignalTypeMatchClassifier(Classifier):
         That's str(signal), except for MatchesStr types, which are queried
         with the text to match rather than a signal.
         """
+        configs = self.signal_types.get_signal_type_configs()
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
-        for signal_type in queries:
+        for signal_type, query in queries.items():
+            config = configs.get(signal_type.get_name())
+            if config is None or not config.enabled_for_signal(query):
+                continue
             current = self.indices.get_current_signal_type_index(signal_type)
             if current is not None:
                 indices[signal_type] = current.index
