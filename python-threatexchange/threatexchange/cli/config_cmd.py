@@ -216,6 +216,18 @@ class _UpdateCollabCommand(command_base.Command):
         return True
 
     @classmethod
+    def _is_required_to_create(cls, field: Field) -> bool:
+        return (
+            cls._is_argument_field(field)
+            and field.default is MISSING
+            and field.default_factory is MISSING
+        )
+
+    @staticmethod
+    def _flag_name(field: Field) -> str:
+        return f"--{field.name.replace('_', '-')}"
+
+    @classmethod
     def _add_argument(cls, ap: argparse._ArgumentGroup, field: Field) -> None:
         assert cls._is_argument_field(field)
         assert not isinstance(
@@ -252,12 +264,15 @@ class _UpdateCollabCommand(command_base.Command):
         if field.metadata:
             metavar = field.metadata.get("metavar", metavar)
             help = field.metadata.get("help", help)
+        # Not argparse's required=True, which would also demand it for edits.
+        # __init__ checks for it instead.
+        if cls._is_required_to_create(field):
+            help = f"{help} (required with --create or --json)"
 
         ap.add_argument(
-            f"--{field.name.replace('_', '-')}",
+            cls._flag_name(field),
             type=argparse_type,
             metavar=metavar,
-            required=field.default is MISSING and field.default_factory is MISSING,
             help=help,
         )
 
@@ -269,6 +284,21 @@ class _UpdateCollabCommand(command_base.Command):
         enable: t.Optional[int],
         is_json: bool,
     ) -> None:
+        # TODO - check the JSON's own fields instead of needing the flags with it.
+        #        Its values also need converting to the field types (e.g. enums).
+        if create or is_json:
+            missing = [
+                self._flag_name(field)
+                for field in fields(self._API_CLS.get_config_cls())
+                if self._is_required_to_create(field)
+                and getattr(full_argparse_namespace, field.name) is None
+            ]
+            if missing:
+                raise CommandError.user(
+                    f"the following arguments are required with "
+                    f"{'--create' if create else '--json'}: {', '.join(missing)}"
+                )
+
         self.namespace = full_argparse_namespace
         self.create = create
         self.edit_kwargs = {}
