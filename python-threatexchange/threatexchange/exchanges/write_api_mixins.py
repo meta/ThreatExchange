@@ -29,7 +29,7 @@ Example
     ],
     ExchangeWithMatchedOnPlatform[str, MyUpdateRecordValue],
     ExchangeWithReviewFeedback[str, MyUpdateRecordValue],
-    ExchangeWithUpload,
+    ExchangeWithUpload[str],
     ):
       pass
 
@@ -43,6 +43,7 @@ Example
 
 import abc
 from dataclasses import dataclass
+from enum import Enum
 import typing as t
 
 from threatexchange.exchanges import fetch_state
@@ -136,7 +137,25 @@ class ExchangeWithReviewFeedback(
         """
 
 
-class ExchangeWithUpload(abc.ABC):
+class UploadOutcome(Enum):
+    """What submit_opinion() did. All of these are final: don't retry them."""
+
+    UPLOADED = "uploaded"
+    # Not uploaded: this collaboration's configuration doesn't allow it
+    UNSUPPORTED_BY_CONFIG = "unsupported_by_config"
+    # Not uploaded: the API, or our implementation of it, can't take it
+    UNSUPPORTED_BY_API = "unsupported_by_api"
+
+
+@dataclass(frozen=True)
+class UploadResult(t.Generic[fetch_state.TUpdateRecordKey]):
+    outcome: UploadOutcome
+    # If uploaded, and the exchange can tell: the key of the record that
+    # fetch_iter() will return for the upload
+    key: t.Optional[fetch_state.TUpdateRecordKey] = None
+
+
+class ExchangeWithUpload(t.Generic[fetch_state.TUpdateRecordKey], abc.ABC):
     """
     Mixin for exchanges that supports uploading new opinions to the exchange
     """
@@ -150,9 +169,13 @@ class ExchangeWithUpload(abc.ABC):
         signal: str,
         # The opinion we are sharing
         opinion: fetch_state.SignalOpinion,
-    ) -> None:
+    ) -> UploadResult[fetch_state.TUpdateRecordKey]:
         """
         Weigh in on a signal for this collaboration.
+
+        If the exchange doesn't take this signal type or opinion, return an
+        unsupported outcome rather than raise. Raising means the upload
+        failed, and might work if it's retried.
 
         Most implementations will want a full replacement specialization, but this
         allows a common interface for all uploads for the simplest usecases.

@@ -30,6 +30,7 @@ follow the same interface.
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from os import getpid
 from random import Random
 import uuid
@@ -363,6 +364,46 @@ class FetchStatus:
         )
 
 
+class UploadState(Enum):
+    # Not tried yet
+    PENDING = "pending"
+    # Tried, but we don't know that it worked: it failed or was interrupted.
+    # The exchange may still have it, for example if we only missed the
+    # response, and then we don't know its exchange_id.
+    UPLOAD_ATTEMPTED = "upload_attempted"
+    UPLOADED = "uploaded"
+    # The exchange doesn't take it, so it isn't tried again
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass
+class SignalUpload:
+    """The state of one signal to upload to an exchange."""
+
+    signal_type: str  # SignalType.get_name()
+    signal_str: str
+    state: UploadState = UploadState.PENDING
+    # The key of the exchange's record for the upload, if it gave one: a
+    # TUpdateRecordKey of its API
+    exchange_id: t.Union[None, str, int, t.Tuple[str, str]] = None
+
+
+@dataclass
+class ExchangeUploads:
+    """
+    The signals that one item of some system has for one exchange.
+
+    The first three fields are the unique key. The exchange store doesn't
+    know what the systems are, or whether the item still exists. An item can
+    have several signals, and several of the same type.
+    """
+
+    exchange_name: str
+    system: str  # What the signals come from, for example banked content
+    system_id: str  # The item's id in that system
+    signals: t.List[SignalUpload] = field(default_factory=list)
+
+
 class ISignalExchangeStore(metaclass=abc.ABCMeta):
     """Interface for accessing SignalExchange configuration"""
 
@@ -536,6 +577,31 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         Does nothing if the stored opinion is no longer this one, for example
         because a label replaced a match while it was being sent, or if the
         record is gone.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_yield_upload_state(
+        self, exchange_name: str, batch_size: int = 100
+    ) -> t.Iterator[ExchangeUploads]:
+        """
+        Yield everything stored about uploads to an exchange, in batches.
+
+        This includes every system's uploads, finished or not, so it can be
+        too much to hold in memory. They're in no particular order. Finish
+        iterating before calling exchange_set_upload_state.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_set_upload_state(self, uploads: t.Iterable[ExchangeUploads]) -> None:
+        """
+        Store the state of uploads, replacing any with the same key.
+
+        This only stores it: nothing is sent to the API. Raises KeyError if
+        there is no such exchange. Uploads are deleted with their exchange.
 
         Optional and experimental, like exchange_set_opinion.
         """

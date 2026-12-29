@@ -1,13 +1,15 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 from datetime import datetime
 import csv
+import logging
 import sys
 import typing as t
 
 from threatexchange import common
 from threatexchange.cli import command_base
+from threatexchange.cli.bank_upload import upload_pending
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.dataset_index_benchmark_cmd import IndexBenchmarkCommand
@@ -15,6 +17,7 @@ from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.storage.interfaces import SignalUpload
 
 
 def _init_selectors(
@@ -372,6 +375,77 @@ class DatasetHistoryCommand(command_base.Command):
             self.stderr("No history. Try calling match on some inputs")
 
 
+class DatasetShareSyncCommand(command_base.Command):
+    """
+    Share everything not yet shared with exchanges.
+
+    For now, that's uploads: the signals of content in each <NAME>-CONFIRMED
+    bank (see `label confirmed --bank`) are uploaded to the exchange <NAME>,
+    if it's configured with --share-uploads. This includes content banked
+    before --share-uploads was turned on. The same signal is never uploaded
+    to an exchange twice. Sharing matches and feedback will be added later.
+
+    Prints totals for each exchange. Signals that fail to upload are reported
+    on stderr, and tried again the next time this runs. Exits 1 if any failed.
+    Signals that an exchange doesn't support aren't failures, and aren't tried
+    again.
+    """
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "share-sync"
+
+    @classmethod
+    def init_argparse(cls, settings: CLISettings, ap: ArgumentParser) -> None:
+        ap.allow_abbrev = False  # As for the other verbs
+
+        def exchange_name(name: str) -> str:
+            if settings.exchanges.exchange_get(name) is None:
+                raise ArgumentTypeError(f"No such exchange {name!r}")
+            return name
+
+        ap.add_argument(
+            "--exchange",
+            "-e",
+            nargs="+",
+            action="extend",
+            type=exchange_name,
+            metavar="NAME",
+            help="only share with these exchanges (collaborations)",
+        )
+
+    def __init__(self, exchange: t.Optional[t.Sequence[str]] = None) -> None:
+        super().__init__()
+        self.exchange = exchange
+
+    def execute(self, settings: CLISettings) -> None:
+        report = upload_pending(
+            settings, exchanges=self.exchange, on_error=self._print_error
+        )
+        lines = report.summary_lines()
+        if not lines:
+            print("Nothing to share")
+            return
+        for line in lines:
+            print(line)
+        total = report.total()
+        print(f"Total: {total}")
+        if report.any_failed():
+            raise CommandError(
+                f"Couldn't upload {total.failed} signal(s). "
+                "Retry with: tx dataset share-sync"
+            )
+
+    def _print_error(
+        self, exchange: str, signal: t.Optional[SignalUpload], error: Exception
+    ) -> None:
+        what = "connect"
+        if signal is not None:
+            what = f"upload {signal.signal_type} {signal.signal_str}"
+        self.stderr(f"{exchange}: failed to {what}: {type(error).__name__}: {error}")
+        logging.info("Upload to %s failed", exchange, exc_info=error)
+
+
 class _LegacyDatasetCommand(_DatasetOutputCommand):
     """Compatibility for the previous flags and bare dataset default."""
 
@@ -454,6 +528,7 @@ class DatasetCommand(_LegacyDatasetCommand, command_base.CommandWithSubcommands)
         DatasetStatsCommand,
         DatasetPrintCommand,
         DatasetHistoryCommand,
+        DatasetShareSyncCommand,
         IndexBenchmarkCommand,
     ]
 

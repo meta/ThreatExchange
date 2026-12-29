@@ -35,6 +35,8 @@ from threatexchange.exchanges.write_api_mixins import (
     ExchangeWithReviewFeedback,
     ExchangeWithUpload,
     TReviewResult,
+    UploadOutcome,
+    UploadResult,
 )
 from threatexchange.signal_type.signal_base import SignalType
 
@@ -81,7 +83,7 @@ class LocalFileSignalExchangeAPI(
         state.FetchCheckpointBase,
         SimpleFetchedSignalMetadata,
     ],
-    ExchangeWithUpload,
+    ExchangeWithUpload[_Key],
     ExchangeWithMatchedOnPlatform[_Key, SimpleFetchedSignalMetadata],
     ExchangeWithReviewFeedback[_Key, SimpleFetchedSignalMetadata],
 ):
@@ -167,24 +169,24 @@ class LocalFileSignalExchangeAPI(
         s_type: t.Type[SignalType],
         signal: str,
         opinion: state.SignalOpinion,
-    ) -> None:
+    ) -> UploadResult[_Key]:
         """Upload a signal: add it to the uploads file, if it isn't there yet"""
         if (
             opinion.category != state.SignalOpinionCategory.POSITIVE_CLASS
             or opinion.tags
         ):
-            raise NotImplementedError(
-                "Local files accept only untagged positive opinions"
-            )
+            # A row can't hold any other opinion
+            return UploadResult(UploadOutcome.UNSUPPORTED_BY_API)
         signal_type = s_type.get_name()
         if self.collab.signal_type not in (None, signal_type):
-            raise ValueError("Signal type does not match the configured file type")
+            return UploadResult(UploadOutcome.UNSUPPORTED_BY_CONFIG)
         _check_signal(signal)
         s_type.validate_signal_str(signal)
         key = (signal_type, signal)
         _, uploads, _ = self.check_files(self.collab)
         if key not in uploads:
             _append_row(self.uploads_path(self.collab), f"{signal_type} {signal}")
+        return UploadResult(UploadOutcome.UPLOADED, key)
 
     def submit_matched(
         self, record: ExchangeRecordRef[_Key, SimpleFetchedSignalMetadata]
