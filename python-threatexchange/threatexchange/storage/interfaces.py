@@ -30,6 +30,7 @@ follow the same interface.
 import abc
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from os import getpid
 from random import Random
 import uuid
@@ -314,6 +315,45 @@ class FetchStatus:
         )
 
 
+class UploadState(Enum):
+    # Not tried yet
+    PENDING = "pending"
+    # Tried, and it failed. The exchange may still have it, for example if we
+    # only missed the response, and then we don't know its exchange_id.
+    FAILED_UPLOAD = "failed_upload"
+    UPLOADED = "uploaded"
+    # The exchange doesn't take it, so it isn't tried again
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass
+class SignalUpload:
+    """The state of one signal to upload to an exchange."""
+
+    signal_type: str  # SignalType.get_name()
+    signal_str: str
+    state: UploadState = UploadState.PENDING
+    # The key of the exchange's record for the upload, if it gave one: a
+    # TUpdateRecordKey of its API
+    exchange_id: t.Union[None, str, int, t.Tuple[str, str]] = None
+
+
+@dataclass
+class ExchangeUploads:
+    """
+    The signals that one item of some system has for one exchange.
+
+    The first three fields are the unique key. The exchange store doesn't
+    know what the systems are, or whether the item still exists. An item can
+    have several signals, and several of the same type.
+    """
+
+    exchange_name: str
+    system: str  # What the signals come from, for example banked content
+    system_id: str  # The item's id in that system
+    signals: t.List[SignalUpload] = field(default_factory=list)
+
+
 class ISignalExchangeStore(metaclass=abc.ABCMeta):
     """Interface for accessing SignalExchange configuration"""
 
@@ -471,6 +511,25 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         """
         raise NotImplementedError
 
+    def exchange_get_uploads(self, exchange_name: str) -> t.Sequence[ExchangeUploads]:
+        """
+        Everything stored about uploads to an exchange, from every system.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_set_uploads(self, uploads: t.Iterable[ExchangeUploads]) -> None:
+        """
+        Store the state of uploads, replacing any with the same key.
+
+        This only stores it: nothing is sent to the API. Raises KeyError if
+        there is no such exchange. Uploads are deleted with their exchange.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
 
 @dataclass
 class BankConfig:
@@ -537,26 +596,6 @@ class BankContentIterationItem:
     signal_val: str
     bank_content_id: int
     bank_content_timestamp: int
-
-
-@dataclass
-class UploadedSignal:
-    """Our upload of one signal of a bank content item to an exchange."""
-
-    ts: int
-    # The exchange's id for the upload, if it has one (for example, a
-    # ThreatExchange descriptor id)
-    remote_id: t.Optional[str] = None
-
-
-@dataclass(frozen=True)
-class PendingUpload:
-    """A signal of a bank content item that isn't uploaded to an exchange yet."""
-
-    collab_name: str
-    bank_content_id: int
-    signal_type: t.Type[SignalType]
-    signal: str
 
 
 class IBankStore(metaclass=abc.ABCMeta):
@@ -678,40 +717,6 @@ class IBankStore(metaclass=abc.ABCMeta):
         or removed in between needn't be. Implementations may raise
         NotImplementedError if either is given.
         """
-
-    # Uploads
-    def bank_get_uploads(
-        self,
-        collab_name: str,
-        content_ids: t.Optional[t.Collection[int]] = None,
-    ) -> t.Tuple[t.List[PendingUpload], t.Dict[t.Tuple[str, str], UploadedSignal]]:
-        """
-        What is left to upload to an exchange, and what already was.
-
-        Returns:
-        1. The signals of content confirmed for the exchange that aren't
-           marked uploaded to it, limited to content_ids if given. This
-           doesn't check whether the exchange is set to share uploads.
-        2. Every signal marked uploaded to it, for any content, by
-           (signal type name, signal). content_ids doesn't limit these, so
-           they can be used to avoid uploading the same signal twice.
-
-        This may read all bank content.
-
-        Optional and experimental: it's being tried out in the CLI, so other
-        implementations may not support it yet, and it may change.
-        """
-        raise NotImplementedError
-
-    def bank_mark_uploaded(self, item: PendingUpload, uploaded: UploadedSignal) -> None:
-        """
-        Store that a signal from bank_get_uploads() was uploaded.
-
-        Does nothing if the content no longer exists.
-
-        Optional and experimental, like bank_get_uploads().
-        """
-        raise NotImplementedError
 
 
 class IUnifiedStore(

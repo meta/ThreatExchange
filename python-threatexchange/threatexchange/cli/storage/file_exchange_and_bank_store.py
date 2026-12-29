@@ -54,11 +54,6 @@ class _StoredBankContent:
     disable_until_ts: int = iface.BankContentConfig.ENABLED
     collab_metadata: t.Dict[str, t.List[str]] = field(default_factory=dict)
     original_media_uri: t.Optional[str] = None
-    # Exchange name -> signal type name -> our upload of that signal. Only
-    # successes are stored: a signal with no entry is still to be uploaded.
-    uploaded: t.Dict[str, t.Dict[str, iface.UploadedSignal]] = field(
-        default_factory=dict
-    )
 
 
 @dataclass
@@ -208,6 +203,28 @@ def record_key_from_str(key_str: str) -> t.Any:
     return _to_tuples(json.loads(key_str))
 
 
+def _dump_uploads(uploads: iface.ExchangeUploads) -> bytes:
+    # Ids are stored as strings, because JSON has no tuples
+    signals = [
+        replace(
+            s,
+            exchange_id=(
+                None if s.exchange_id is None else record_key_to_str(s.exchange_id)
+            ),
+        )
+        for s in uploads.signals
+    ]
+    return dataclass_json.dataclass_dumps(replace(uploads, signals=signals)).encode()
+
+
+def _load_uploads(raw: bytes) -> iface.ExchangeUploads:
+    ret = dataclass_json.dataclass_loads(raw.decode(), iface.ExchangeUploads)
+    for s in ret.signals:
+        if s.exchange_id is not None:
+            s.exchange_id = record_key_from_str(t.cast(str, s.exchange_id))
+    return ret
+
+
 def _write_text_atomic(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -232,6 +249,8 @@ class FileExchangeAndBankStore(
     * Fetch status and checkpoint: exchange_status/<NAME>.json
     * Fetched records: a dbm per exchange, exchange_data/<NAME>, keyed by
       record_key_to_str(record key)
+    * Uploads to exchanges: a dbm per exchange, exchange_uploads/<NAME>,
+      keyed by the JSON list [system, system id]
     * Bank content, for every bank: one dbm, bank_content
 
     Each exchange owns a bank with its name, holding one bank content item
@@ -274,12 +293,20 @@ class FileExchangeAndBankStore(
     def exchange_data_dir(self) -> pathlib.Path:
         return self._dir / "exchange_data"
 
+    @property
+    def exchange_uploads_dir(self) -> pathlib.Path:
+        return self._dir / "exchange_uploads"
+
     def _status_path(self, name: str) -> pathlib.Path:
         return self.exchange_status_dir / f"{name}.json"
 
     def _exchange_data_path(self, name: str) -> pathlib.Path:
         """Base path of the dbm holding an exchange's records (dbm may add a suffix)"""
         return self.exchange_data_dir / name
+
+    def _exchange_uploads_path(self, name: str) -> pathlib.Path:
+        """Base path of the dbm holding an exchange's uploads (dbm may add a suffix)"""
+        return self.exchange_uploads_dir / name
 
     def path_for_collab_config(
         self, config: collab_config.CollaborationConfigBase
@@ -340,6 +367,7 @@ class FileExchangeAndBankStore(
         # Leftovers of an exchange whose config was deleted some other way
         self._status_path(cfg.name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(cfg.name))
+        delete_dbm(self._exchange_uploads_path(cfg.name))
         self.update_collab(cfg)
         # If this fails, the next fetch commit creates the bank
         with self._open_bank_db() as db:
@@ -353,7 +381,10 @@ class FileExchangeAndBankStore(
         deleted in the reverse order it's made: the fetch status (with the
         checkpoint) first, so if this is interrupted, the next fetch starts
         over rather than resuming on top of missing records. Then the
-        records, the banks, and the config last.
+        records, the uploads, the banks, and the config last.
+
+        Nothing is taken back from the exchange: signals uploaded to it stay
+        there, but what we know about them is deleted.
 
         The banks are the exchange's own and its label banks (see
         bank_names.py), so a new exchange with the same name starts clean.
@@ -363,6 +394,7 @@ class FileExchangeAndBankStore(
             return
         self._status_path(name).unlink(missing_ok=True)
         delete_dbm(self._exchange_data_path(name))
+        delete_dbm(self._exchange_uploads_path(name))
         self._delete_bank(name)
         self._delete_bank(bank_names.confirmed_bank_name(cfg))
         self._delete_bank(bank_names.ignore_bank_name(cfg))
@@ -783,6 +815,36 @@ class FileExchangeAndBankStore(
             record.local.set_opinion(opinion, signal_types, int(time.time()))
             db[db_key] = _dump_record(record)
 
+    def _open_exchange_uploads(self, name: str) -> t.Any:
+        self.exchange_uploads_dir.mkdir(parents=True, exist_ok=True)
+        return dbm.open(str(self._exchange_uploads_path(name)), "c")
+
+    def exchange_get_uploads(
+        self, exchange_name: str
+    ) -> t.Sequence[iface.ExchangeUploads]:
+        """See ISignalExchangeStore. In no particular order."""
+        if not dbm.whichdb(str(self._exchange_uploads_path(exchange_name))):
+            return []
+        return [
+            _load_uploads(raw)
+            for _, raw in iter_dbm_items(
+                lambda: self._open_exchange_uploads(exchange_name)
+            )
+        ]
+
+    def exchange_set_uploads(self, uploads: t.Iterable[iface.ExchangeUploads]) -> None:
+        by_exchange: t.Dict[str, t.List[iface.ExchangeUploads]] = {}
+        for item in uploads:
+            by_exchange.setdefault(item.exchange_name, []).append(item)
+        for name in by_exchange:
+            if self.exchange_get(name) is None:
+                raise KeyError(f"No such collaboration: {name!r}")
+        for name, items in by_exchange.items():
+            with self._open_exchange_uploads(name) as db, dbm_transaction(db):
+                for item in items:
+                    key = json.dumps([item.system, item.system_id])
+                    db[key] = _dump_uploads(item)
+
     # IBankStore
     #
     # All banks and their content live in one dbm, keyed by content id,
@@ -1109,66 +1171,6 @@ class FileExchangeAndBankStore(
                             bank_content_id=content_id,
                             bank_content_timestamp=stored.created_ts,
                         )
-
-    def bank_get_uploads(
-        self,
-        collab_name: str,
-        content_ids: t.Optional[t.Collection[int]] = None,
-    ) -> t.Tuple[
-        t.List[iface.PendingUpload],
-        t.Dict[t.Tuple[str, str], iface.UploadedSignal],
-    ]:
-        """
-        See IBankStore. Pending uploads come from the <NAME>-CONFIRMED bank.
-
-        Pending signals are in content id order. Those of signal types this
-        store doesn't know are left out. An unknown exchange has no uploads.
-        """
-        pending: t.List[iface.PendingUpload] = []
-        already: t.Dict[t.Tuple[str, str], iface.UploadedSignal] = {}
-        collab = self.exchange_get(collab_name)
-        if collab is None:
-            return pending, already
-        confirmed = bank_names.confirmed_bank_name(collab)
-        signal_types = {st.get_name(): st for st in self._signal_types}
-        only_ids = None if content_ids is None else set(content_ids)
-        with self._open_bank_db() as db:
-            banks = self._db_live_banks(db)
-        for key, raw in iter_dbm_items(self._open_bank_db):
-            if key.startswith(b"_"):
-                continue
-            stored = dataclass_json.dataclass_loads(raw.decode(), _StoredBankContent)
-            if stored.bank not in banks:
-                continue
-            content_id = int(key)
-            uploaded = stored.uploaded.get(collab_name, {})
-            for name, signal in stored.signals.items():
-                if name in uploaded:
-                    already[name, signal] = uploaded[name]
-                elif (
-                    stored.bank == confirmed
-                    and name in signal_types
-                    and (only_ids is None or content_id in only_ids)
-                ):
-                    pending.append(
-                        iface.PendingUpload(
-                            collab_name, content_id, signal_types[name], signal
-                        )
-                    )
-        # Stable, so an item's signals stay in their stored order
-        pending.sort(key=lambda p: p.bank_content_id)
-        return pending, already
-
-    def bank_mark_uploaded(
-        self, item: iface.PendingUpload, uploaded: iface.UploadedSignal
-    ) -> None:
-        with self._open_bank_db() as db:
-            stored = self._db_get_content(db, item.bank_content_id)
-            if stored is None:
-                return
-            by_type = stored.uploaded.setdefault(item.collab_name, {})
-            by_type[item.signal_type.get_name()] = uploaded
-            db[str(item.bank_content_id)] = dataclass_json.dataclass_dumps(stored)
 
     def update_collab(self, collab: collab_config.CollaborationConfigBase) -> None:
         """Create or update a collaboration at its configured path."""

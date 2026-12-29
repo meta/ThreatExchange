@@ -3,22 +3,36 @@
 """
 Upload confirmed bank content to exchanges.
 
-There's no queue: content in <NAME>-CONFIRMED is what to upload to the
-exchange <NAME>, and the bank store keeps which signals already were. A
-failure isn't stored, so what failed is simply still pending.
+Content in the bank <NAME>-CONFIRMED is what to upload to the exchange <NAME>.
+The exchange store keeps the state of each upload, and knows nothing about
+banks. This connects the two: it adds bank content that the exchange store
+doesn't have yet, then uploads what isn't done.
 """
 
 from dataclasses import dataclass, field, fields
-import time
 import typing as t
 
+from threatexchange.cli import bank_names
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinion, SignalOpinionCategory
-from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload
-from threatexchange.storage.interfaces import PendingUpload, UploadedSignal
+from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload, UploadOutcome
+from threatexchange.storage.interfaces import (
+    ExchangeUploads,
+    SignalUpload,
+    UploadState,
+)
 
-TOnAttempt = t.Callable[[PendingUpload, t.Optional[BaseException]], None]
+# ExchangeUploads.system for bank content. The system_id is the content id.
+BANK_CONTENT_SYSTEM = "bank_content"
+
+_DONE = (UploadState.UPLOADED, UploadState.UNSUPPORTED)
+
+# Exchange name, signal (None if we couldn't make the exchange's client), error
+TOnError = t.Callable[[str, t.Optional[SignalUpload], Exception], None]
+
+# Bank name -> content id -> signal type name -> signal
+_BankSignals = t.Dict[str, t.Dict[int, t.Dict[str, str]]]
 
 
 @dataclass
@@ -26,10 +40,10 @@ class UploadCounts:
     """How many signals of bank content items had each result"""
 
     uploaded: int = 0
-    # The same exact signal was uploaded before, for other content
+    # The same exact signal was uploaded before, for something else
     already_uploaded: int = 0
     failed: int = 0
-    # The exchange doesn't take signals of this type
+    # The exchange doesn't take it
     unsupported: int = 0
     # Upload sharing is off. Only for exchanges that were asked for by name.
     held: int = 0
@@ -53,9 +67,6 @@ class UploadCounts:
 @dataclass
 class UploadReport:
     counts: t.Dict[str, UploadCounts] = field(default_factory=dict)  # by exchange
-    # One per failed try. Every item that needed what was tried counts as
-    # failed, so there can be fewer errors than failures.
-    errors: t.List[t.Tuple[PendingUpload, BaseException]] = field(default_factory=list)
 
     def total(self) -> UploadCounts:
         ret = UploadCounts()
@@ -85,102 +96,171 @@ def upload_pending(
     settings: CLISettings,
     *,
     exchanges: t.Optional[t.Collection[str]] = None,
-    content_ids: t.Optional[t.Mapping[str, t.Collection[int]]] = None,
-    on_attempt: t.Optional[TOnAttempt] = None,
+    content_ids: t.Optional[t.Collection[int]] = None,
+    on_error: t.Optional[TOnError] = None,
 ) -> UploadReport:
     """
     Upload confirmed bank content that wasn't uploaded yet.
 
     By default, that's for every exchange that shares uploads. If exchanges
-    are given by name, those that don't share uploads only have their pending
-    uploads counted, as held.
+    are given by name, those that don't share uploads only have what they
+    would upload counted, as held. content_ids limits it to some content.
 
-    content_ids limits what's uploaded to some content, by exchange name. An
-    exchange missing from it uploads nothing.
-
-    on_attempt is called after each try to upload, with the error if it
-    failed. Failing to create an exchange's client counts as one try.
-
-    Upload errors are in the report, not raised. Errors from the bank store
-    are raised: uploading more without storing it would upload it again later.
+    Errors from exchanges are given to on_error and counted, not raised.
+    Errors from the stores are raised: uploading more without storing it
+    would lose track of what the exchange has.
     """
     report = UploadReport()
     collabs = settings.exchanges.exchanges_get()
     if exchanges is None:
-        names = [n for n, c in collabs.items() if shares_uploads(settings, c)]
-    else:
-        names = list(dict.fromkeys(exchanges))
-    for name in sorted(names):
-        ids = None if content_ids is None else content_ids.get(name, ())
-        _upload_to_exchange(settings, collabs[name], ids, on_attempt, report)
+        exchanges = [n for n, c in collabs.items() if shares_uploads(settings, c)]
+    if not exchanges:
+        return report  # Without reading the banks
+    bank_signals = _get_bank_signals(settings, content_ids)
+    for name in sorted(set(exchanges)):
+        report.counts[name] = _upload_to_exchange(
+            settings, collabs[name], bank_signals, on_error
+        )
     return report
+
+
+def _get_bank_signals(
+    settings: CLISettings, content_ids: t.Optional[t.Collection[int]]
+) -> _BankSignals:
+    """The signals of bank content, leaving out types that aren't installed"""
+    by_id: t.Dict[int, t.Dict[str, str]] = {}
+    if content_ids is not None:
+        by_id = settings.banks.bank_content_get_signals(content_ids)
+    else:
+        for item in settings.banks.bank_yield_content():
+            signals = by_id.setdefault(item.bank_content_id, {})
+            signals[item.signal_type_name] = item.signal_val
+    installed = {s.get_name() for s in settings.get_all_signal_types()}
+    ret: _BankSignals = {}
+    for content in settings.banks.bank_content_get(sorted(by_id)):
+        ret.setdefault(content.bank.name, {})[content.id] = {
+            name: val for name, val in by_id[content.id].items() if name in installed
+        }
+    return ret
 
 
 def _upload_to_exchange(
     settings: CLISettings,
     collab: CollaborationConfigBase,
-    content_ids: t.Optional[t.Collection[int]],
-    on_attempt: t.Optional[TOnAttempt],
-    report: UploadReport,
-) -> None:
-    counts = report.counts[collab.name] = UploadCounts()
-    if content_ids is not None and not content_ids:
-        return
-    pending, uploaded = settings.banks.bank_get_uploads(collab.name, content_ids)
+    bank_signals: _BankSignals,
+    on_error: t.Optional[TOnError],
+) -> UploadCounts:
+    counts = UploadCounts()
+    content = bank_signals.get(bank_names.confirmed_bank_name(collab), {})
+    if not content:
+        return counts
+    stored = settings.exchanges.exchange_get_uploads(collab.name)
+    items, added = _add_bank_content(collab.name, content, stored)
+    todo = [(i, s) for i in items for s in i.signals if s.state not in _DONE]
     if not shares_uploads(settings, collab):
-        counts.held = len(pending)
-        return
+        counts.held = len(todo)
+        return counts
+    # Before uploading anything, so an interruption loses track of nothing
+    settings.exchanges.exchange_set_uploads(added)
 
-    def attempted(item: PendingUpload, error: t.Optional[Exception]) -> None:
-        if error is not None:
-            report.errors.append((item, error))
-        if on_attempt is not None:
-            on_attempt(item, error)
-
-    client: t.Optional[ExchangeWithUpload] = None
-    client_failed = False
-    failed: t.Set[t.Tuple[str, str]] = set()  # Tried in this run
-    for item in pending:
-        key = (item.signal_type.get_name(), item.signal)
-        previous = uploaded.get(key)
+    # The result for each exact signal, so none is uploaded twice: from any
+    # system if it's done, and including failures of this run
+    results = {
+        (s.signal_type, s.signal_str): s
+        for i in stored
+        for s in i.signals
+        if s.state in _DONE
+    }
+    client: t.Optional[ExchangeWithUpload[t.Any]] = None
+    for n, (item, signal) in enumerate(todo):
+        key = (signal.signal_type, signal.signal_str)
+        previous = results.get(key)
         if previous is not None:
-            settings.banks.bank_mark_uploaded(item, previous)
-            counts.already_uploaded += 1
-            continue
-        if client_failed or key in failed:
-            counts.failed += 1
+            signal.state = previous.state
+            signal.exchange_id = previous.exchange_id
+            settings.exchanges.exchange_set_uploads([item])
+            if signal.state == UploadState.UPLOADED:
+                counts.already_uploaded += 1
+            else:
+                _count(counts, signal)
             continue
         if client is None:
             try:
                 client = _get_client(settings, collab)
             except Exception as e:
-                client_failed = True
-                counts.failed += 1
-                attempted(item, e)
-                continue
+                # Nothing was sent, so what's left keeps its state
+                counts.failed += len(todo) - n
+                if on_error is not None:
+                    on_error(collab.name, None, e)
+                break
+        # What's stored if this is interrupted: we can't know if it was sent
+        signal.state = UploadState.FAILED_UPLOAD
         try:
-            if not client.can_upload(item.signal_type):
-                counts.unsupported += 1
-                continue
-            remote_id = client.submit_opinion(
-                item.signal_type,
-                item.signal,
-                SignalOpinion(True, SignalOpinionCategory.POSITIVE_CLASS, set()),
-            )
+            _submit(settings, client, signal)
         except Exception as e:
-            failed.add(key)
-            counts.failed += 1
-            attempted(item, e)
-            continue
-        uploaded[key] = UploadedSignal(int(time.time()), remote_id)
-        settings.banks.bank_mark_uploaded(item, uploaded[key])
+            if on_error is not None:
+                on_error(collab.name, signal, e)
+        finally:
+            settings.exchanges.exchange_set_uploads([item])
+        results[key] = signal
+        _count(counts, signal)
+    return counts
+
+
+def _add_bank_content(
+    exchange_name: str,
+    content: t.Dict[int, t.Dict[str, str]],
+    stored: t.Sequence[ExchangeUploads],
+) -> t.Tuple[t.List[ExchangeUploads], t.List[ExchangeUploads]]:
+    """
+    The uploads of bank content, and which of them aren't fully stored yet.
+
+    Signals not stored yet are added as pending.
+    """
+    by_id = {i.system_id: i for i in stored if i.system == BANK_CONTENT_SYSTEM}
+    items = []
+    changed = []
+    for content_id, signals in content.items():
+        item = by_id.get(str(content_id)) or ExchangeUploads(
+            exchange_name, BANK_CONTENT_SYSTEM, str(content_id)
+        )
+        known = {(s.signal_type, s.signal_str) for s in item.signals}
+        new = [SignalUpload(*key) for key in signals.items() if key not in known]
+        item.signals.extend(new)
+        items.append(item)
+        if new:
+            changed.append(item)
+    return items, changed
+
+
+def _submit(
+    settings: CLISettings, client: ExchangeWithUpload[t.Any], signal: SignalUpload
+) -> None:
+    """Upload a signal, and set its new state"""
+    result = client.submit_opinion(
+        settings.get_signal_type(signal.signal_type),
+        signal.signal_str,
+        SignalOpinion(True, SignalOpinionCategory.POSITIVE_CLASS, set()),
+    )
+    if result.outcome == UploadOutcome.UPLOADED:
+        signal.state = UploadState.UPLOADED
+        signal.exchange_id = result.key
+    else:
+        signal.state = UploadState.UNSUPPORTED
+
+
+def _count(counts: UploadCounts, signal: SignalUpload) -> None:
+    if signal.state == UploadState.UPLOADED:
         counts.uploaded += 1
-        attempted(item, None)
+    elif signal.state == UploadState.UNSUPPORTED:
+        counts.unsupported += 1
+    else:
+        counts.failed += 1
 
 
 def _get_client(
     settings: CLISettings, collab: CollaborationConfigBase
-) -> ExchangeWithUpload:
+) -> ExchangeWithUpload[t.Any]:
     client = settings.exchanges.exchange_get_client(collab)
     # Its class was checked by shares_uploads()
     assert isinstance(client, ExchangeWithUpload)

@@ -17,7 +17,7 @@ from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.storage.interfaces import PendingUpload
+from threatexchange.storage.interfaces import SignalUpload
 
 
 def _init_selectors(
@@ -387,6 +387,8 @@ class DatasetShareSyncCommand(command_base.Command):
 
     Prints totals for each exchange. Signals that fail to upload are reported
     on stderr, and tried again the next time this runs. Exits 1 if any failed.
+    Signals that an exchange doesn't support aren't failures, and aren't tried
+    again.
     """
 
     @classmethod
@@ -418,7 +420,7 @@ class DatasetShareSyncCommand(command_base.Command):
 
     def execute(self, settings: CLISettings) -> None:
         report = upload_pending(
-            settings, exchanges=self.exchange, on_attempt=self._print_failure
+            settings, exchanges=self.exchange, on_error=self._print_error
         )
         lines = report.summary_lines()
         if not lines:
@@ -434,17 +436,14 @@ class DatasetShareSyncCommand(command_base.Command):
                 "Retry with: tx dataset share-sync"
             )
 
-    def _print_failure(
-        self, item: PendingUpload, error: t.Optional[BaseException]
+    def _print_error(
+        self, exchange: str, signal: t.Optional[SignalUpload], error: Exception
     ) -> None:
-        if error is None:
-            return
-        self.stderr(
-            f"{item.collab_name}: failed to upload "
-            f"{item.signal_type.get_name()} {item.signal}: "
-            f"{type(error).__name__}: {error}"
-        )
-        logging.info("Upload to %s failed", item.collab_name, exc_info=error)
+        what = "connect"
+        if signal is not None:
+            what = f"upload {signal.signal_type} {signal.signal_str}"
+        self.stderr(f"{exchange}: failed to {what}: {type(error).__name__}: {error}")
+        logging.info("Upload to %s failed", exchange, exc_info=error)
 
 
 class _LegacyDatasetCommand(_DatasetOutputCommand):

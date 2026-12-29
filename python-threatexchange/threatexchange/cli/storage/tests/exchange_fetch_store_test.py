@@ -48,10 +48,16 @@ from threatexchange.exchanges.tests.fake_exchange import (
     FakeCheckpoint,
     FakeIdKeyedAPI,
     FakeIdRecord,
+    FakeSimpleUpdatesAPI,
 )
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.storage import interfaces as iface
+from threatexchange.storage.interfaces import (
+    ExchangeUploads,
+    SignalUpload,
+    UploadState,
+)
 
 PDQ_A = "a" * 64
 PDQ_B = "b" * 64
@@ -766,3 +772,52 @@ def test_commit_creates_missing_bank(tmp_path: pathlib.Path) -> None:
     _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
     assert store._stored_bank_names() == ["EX"]
     assert len(_bank_content(store, "EX")) == 1
+
+
+def test_uploads(tmp_path: pathlib.Path) -> None:
+    api = FakeSimpleUpdatesAPI
+    store = FileExchangeAndBankStore([api], tmp_path)
+    store.collab_dir.mkdir()
+    for name in ("A", "B"):
+        store.exchange_update(api.make_collab(name), create=True)
+    assert store.exchange_get_uploads("A") == []
+
+    def upload(name: str, system: str, *signals: SignalUpload) -> ExchangeUploads:
+        return ExchangeUploads(name, system, "1", list(signals))
+
+    # Several signals of one type, and every kind of record key as an id
+    first = upload(
+        "A",
+        "bank_content",
+        SignalUpload("url", "a"),
+        SignalUpload("url", "b", UploadState.FAILED_UPLOAD),
+        SignalUpload("url", "c", UploadState.UNSUPPORTED),
+        SignalUpload("url", "d", UploadState.UPLOADED),
+        SignalUpload("url", "e", UploadState.UPLOADED, "7"),
+        SignalUpload("url", "f", UploadState.UPLOADED, 7),
+        SignalUpload("url", "g", UploadState.UPLOADED, ("url", "g")),
+    )
+    # Only one part of the key differs from the first
+    other_system = upload("A", "other", SignalUpload("url", "a"))
+    other_exchange = upload("B", "bank_content", SignalUpload("url", "a"))
+    store.exchange_set_uploads([first, other_system, other_exchange])
+
+    reopened = FileExchangeAndBankStore([api], tmp_path)
+    by_system = {u.system: u for u in reopened.exchange_get_uploads("A")}
+    assert by_system == {"bank_content": first, "other": other_system}
+    assert reopened.exchange_get_uploads("B") == [other_exchange]
+
+    # Setting it again replaces it
+    changed = upload("B", "bank_content", SignalUpload("url", "z"))
+    store.exchange_set_uploads([changed])
+    assert store.exchange_get_uploads("B") == [changed]
+
+    with pytest.raises(KeyError):
+        store.exchange_set_uploads([upload("NOPE", "other")])
+
+    # Deleted with the exchange, so a new one with the name starts clean
+    store.exchange_delete("A")
+    assert store.exchange_get_uploads("A") == []
+    store.exchange_update(api.make_collab("A"), create=True)
+    assert store.exchange_get_uploads("A") == []
+    assert store.exchange_get_uploads("B") == [changed]

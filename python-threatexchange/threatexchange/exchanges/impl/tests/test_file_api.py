@@ -20,6 +20,8 @@ from threatexchange.exchanges.write_api_mixins import (
     ExchangeWithMatchedOnPlatform,
     ExchangeWithReviewFeedback,
     ExchangeWithUpload,
+    UploadOutcome,
+    UploadResult,
 )
 from threatexchange.signal_type.raw_text import RawTextSignal
 
@@ -75,13 +77,14 @@ def test_upload_goes_to_uploads_file(
     initial = b"existing signal" if configured_type else b"raw_text existing signal"
     path.write_bytes(initial)
     exchange = _exchange(path, configured_type)
-    upload: ExchangeWithUpload = exchange
+    upload: ExchangeWithUpload[t.Tuple[str, str]] = exchange
 
-    # Rows have no ids
-    assert upload.submit_opinion(RawTextSignal, "new signal", _confirmed()) is None
+    # Returns the key that the upload is fetched with
+    result = upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
+    assert result == UploadResult(UploadOutcome.UPLOADED, (KIND, "new signal"))
     upload.submit_opinion(RawTextSignal, "other signal", _confirmed())
     # Exact repeats aren't written again
-    upload.submit_opinion(RawTextSignal, "new signal", _confirmed())
+    assert upload.submit_opinion(RawTextSignal, "new signal", _confirmed()) == result
     # An upload of a signal in the original file is still ours
     upload.submit_opinion(RawTextSignal, "existing signal", _confirmed())
 
@@ -97,11 +100,12 @@ def test_upload_goes_to_uploads_file(
     }
 
 
-def test_can_upload_only_the_configured_type(tmp_path: Path) -> None:
-    path = tmp_path / "signals.txt"
-    assert _exchange(path, None).can_upload(RawTextSignal)
-    assert _exchange(path, KIND).can_upload(RawTextSignal)
-    assert not _exchange(path, "pdq").can_upload(RawTextSignal)
+def test_upload_of_other_than_configured_type(tmp_path: Path) -> None:
+    exchange = _exchange(tmp_path / "signals.txt", "pdq")
+    assert exchange.submit_opinion(
+        RawTextSignal, "text signal", _confirmed()
+    ) == UploadResult(UploadOutcome.UNSUPPORTED_BY_CONFIG)
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
@@ -235,8 +239,9 @@ def test_unsupported_opinion_leaves_file_unchanged(
     )
     exchange = LocalFileSignalExchangeAPI.for_collab(collab)
 
-    with pytest.raises(NotImplementedError, match="untagged positive opinions"):
-        exchange.submit_opinion(RawTextSignal, "new signal", opinion)
+    assert exchange.submit_opinion(
+        RawTextSignal, "new signal", opinion
+    ) == UploadResult(UploadOutcome.UNSUPPORTED_BY_API)
 
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == initial
@@ -250,7 +255,6 @@ def test_unsupported_opinion_leaves_file_unchanged(
         (None, "first line\nsecond line"),
         (None, "first line\rsecond line"),
         (RawTextSignal.get_name(), " leading space"),
-        ("pdq", "text signal"),
     ],
 )
 def test_unrepresentable_row_leaves_file_unchanged(

@@ -9,7 +9,11 @@ from unittest.mock import patch
 
 import pytest
 
-from threatexchange.cli.bank_upload import UploadCounts, upload_pending
+from threatexchange.cli.bank_upload import (
+    BANK_CONTENT_SYSTEM,
+    UploadCounts,
+    upload_pending,
+)
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.main import _get_settings, execute_command, get_argparse
@@ -24,10 +28,16 @@ from threatexchange.exchanges.impl.file_api import (
     LocalFileSignalExchangeAPI,
 )
 from threatexchange.exchanges.tests.fake_exchange import (
+    FakeCheckpoint,
+    FakeSignalMetadata,
     FakeSimpleUpdatesAPI,
     exchange_types,
 )
-from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload
+from threatexchange.exchanges.write_api_mixins import (
+    ExchangeWithUpload,
+    UploadOutcome,
+    UploadResult,
+)
 from threatexchange.interface_validation import (
     FunctionalityMapping,
     SignalExchangeAPIMapping,
@@ -36,12 +46,17 @@ from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.url import URLSignal
-from threatexchange.storage.interfaces import BankConfig, PendingUpload
+from threatexchange.storage.interfaces import (
+    BankConfig,
+    ExchangeUploads,
+    SignalUpload,
+    UploadState,
+)
 
 Signals = t.Dict[t.Type[SignalType], str]
 
 
-class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload):
+class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload[t.Tuple[str, str]]):
     """Records calls on the class, since each client is a new instance"""
 
     # Reset by the settings fixture
@@ -49,6 +64,7 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload):
     client_error: t.ClassVar[t.Optional[Exception]]
     calls: t.ClassVar[t.List[t.Tuple[str, str]]]
     fail_signals: t.ClassVar[t.Dict[str, BaseException]]
+    unsupported: t.ClassVar[t.Dict[str, UploadOutcome]]
 
     @classmethod
     def reset(cls) -> None:
@@ -56,6 +72,7 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload):
         cls.client_error = None
         cls.calls = []
         cls.fail_signals = {}
+        cls.unsupported = {}
 
     @classmethod
     def get_name(cls) -> str:
@@ -70,14 +87,16 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload):
 
     def submit_opinion(
         self, s_type: t.Type[SignalType], signal: str, opinion: SignalOpinion
-    ) -> t.Optional[str]:
+    ) -> UploadResult[t.Tuple[str, str]]:
         assert opinion == SignalOpinion(
             True, SignalOpinionCategory.POSITIVE_CLASS, set()
         )
         self.calls.append((s_type.get_name(), signal))
         if signal in self.fail_signals:
             raise self.fail_signals[signal]
-        return f"id-{len(self.calls)}"
+        if signal in self.unsupported:
+            return UploadResult(self.unsupported[signal])
+        return UploadResult(UploadOutcome.UPLOADED, ("fake", str(len(self.calls))))
 
 
 @pytest.fixture
@@ -111,16 +130,21 @@ def _confirm(settings: CLISettings, signals: Signals, name: str = "EX") -> int:
     return settings.banks.bank_add_content(f"{name}-CONFIRMED", signals)
 
 
-def _pending(settings: CLISettings, name: str = "EX") -> t.List[t.Tuple[int, str]]:
-    pending, _ = settings.banks.bank_get_uploads(name)
-    return [(p.bank_content_id, p.signal_type.get_name()) for p in pending]
-
-
-def _remote_ids(
+def _uploads(
     settings: CLISettings, name: str = "EX"
-) -> t.Dict[t.Tuple[str, str], t.Optional[str]]:
-    _, uploaded = settings.banks.bank_get_uploads(name)
-    return {k: u.remote_id for k, u in uploaded.items()}
+) -> t.Dict[t.Tuple[int, str], SignalUpload]:
+    """The stored uploads, by bank content id and signal type name"""
+    ret = {}
+    for item in settings.exchanges.exchange_get_uploads(name):
+        assert item.exchange_name == name
+        assert item.system == BANK_CONTENT_SYSTEM
+        for signal in item.signals:
+            ret[int(item.system_id), signal.signal_type] = signal
+    return ret
+
+
+def _uploaded(signal_type: str, signal: str, exchange_id: t.Any) -> SignalUpload:
+    return SignalUpload(signal_type, signal, UploadState.UPLOADED, exchange_id)
 
 
 def test_uploads_to_local_file(settings: CLISettings, tmp_path: Path) -> None:
@@ -135,8 +159,9 @@ def test_uploads_to_local_file(settings: CLISettings, tmp_path: Path) -> None:
             share_uploads=True,
         ),
     )
-    a = _confirm(settings, {RawTextSignal: "a", VideoMD5Signal: "0" * 32})
-    _confirm(settings, {RawTextSignal: "b"})
+    md5 = "0" * 32
+    a = _confirm(settings, {RawTextSignal: "a", VideoMD5Signal: md5})
+    b = _confirm(settings, {RawTextSignal: "b"})
 
     report = upload_pending(settings)
     assert report.counts == {"EX": UploadCounts(uploaded=2, unsupported=1)}
@@ -144,10 +169,32 @@ def test_uploads_to_local_file(settings: CLISettings, tmp_path: Path) -> None:
     assert report.summary_lines() == ["EX uploads: 2 uploaded, 1 unsupported"]
     uploads = tmp_path / "signals.txt.uploads"
     assert uploads.read_text() == "raw_text a\nraw_text b\n"
-    assert _remote_ids(settings) == {("raw_text", "a"): None, ("raw_text", "b"): None}
-    # The type the file doesn't take is still pending
-    assert _pending(settings) == [(a, "video_md5")]
-    assert upload_pending(settings).counts == {"EX": UploadCounts(unsupported=1)}
+    assert _uploads(settings) == {
+        (a, "raw_text"): _uploaded("raw_text", "a", ("raw_text", "a")),
+        (a, "video_md5"): SignalUpload("video_md5", md5, UploadState.UNSUPPORTED),
+        (b, "raw_text"): _uploaded("raw_text", "b", ("raw_text", "b")),
+    }
+    # What isn't supported isn't tried again
+    assert upload_pending(settings).counts == {"EX": UploadCounts()}
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [UploadOutcome.UNSUPPORTED_BY_API, UploadOutcome.UNSUPPORTED_BY_CONFIG],
+)
+def test_unsupported_is_tried_once(
+    settings: CLISettings, outcome: UploadOutcome
+) -> None:
+    _add_fake(settings)
+    FakeUploadAPI.unsupported = {"a": outcome}
+    _confirm(settings, {RawTextSignal: "a"})
+    _confirm(settings, {RawTextSignal: "a"})
+    report = upload_pending(settings)
+    assert report.counts == {"EX": UploadCounts(unsupported=2)}
+    assert not report.any_failed()
+    assert {s.state for s in _uploads(settings).values()} == {UploadState.UNSUPPORTED}
+    upload_pending(settings)
+    assert FakeUploadAPI.calls == [("raw_text", "a")]
 
 
 def test_same_signal_is_uploaded_once(settings: CLISettings) -> None:
@@ -156,62 +203,98 @@ def test_same_signal_is_uploaded_once(settings: CLISettings) -> None:
     _confirm(settings, {RawTextSignal: "same"})
     # The same string of another type is another signal
     _confirm(settings, {URLSignal: "same"})
-    attempts: t.List[t.Tuple[PendingUpload, t.Optional[BaseException]]] = []
 
-    report = upload_pending(settings, on_attempt=lambda *a: attempts.append(a))
+    report = upload_pending(settings)
     assert report.counts == {"EX": UploadCounts(uploaded=2, already_uploaded=1)}
     assert FakeUploadAPI.calls == [("raw_text", "same"), ("url", "same")]
-    assert [(i.bank_content_id, e) for i, e in attempts] == [(1, None), (3, None)]
+    text = _uploaded("raw_text", "same", ("fake", "1"))
+    expected = {
+        (1, "raw_text"): text,
+        (2, "raw_text"): text,
+        (3, "url"): _uploaded("url", "same", ("fake", "2")),
+    }
+    assert _uploads(settings) == expected
 
-    # Also in a later run, which needs no client
+    # Removing the content keeps what we need to take the upload back, and
+    # banking it again doesn't upload it again
+    for content_id in (1, 2):
+        settings.banks.bank_remove_content("EX-CONFIRMED", content_id)
+    assert _uploads(settings) == expected
     later = _confirm(settings, {RawTextSignal: "same"})
     report = upload_pending(settings)
     assert report.counts == {"EX": UploadCounts(already_uploaded=1)}
     assert len(FakeUploadAPI.calls) == 2
     assert FakeUploadAPI.clients == 1
-    assert _pending(settings) == []
+    assert _uploads(settings) == {**expected, (later, "raw_text"): text}
 
-    # The copies have the first one's id, even once it's gone
-    settings.banks.bank_remove_content("EX-CONFIRMED", 1)
-    settings.banks.bank_remove_content("EX-CONFIRMED", 2)
-    assert later == 4
-    assert _remote_ids(settings) == {
-        ("raw_text", "same"): "id-1",
-        ("url", "same"): "id-2",
+
+def test_other_systems_uploads(settings: CLISettings) -> None:
+    _add_fake(settings)
+    content_id = _confirm(settings, {RawTextSignal: "a"})
+    # The same id in another system is another item
+    other = ExchangeUploads(
+        "EX",
+        "other",
+        str(content_id),
+        [_uploaded("raw_text", "a", "other id"), SignalUpload("raw_text", "b")],
+    )
+    settings.exchanges.exchange_set_uploads([other])
+
+    # They're used to avoid uploading the same signal again, and left alone
+    report = upload_pending(settings)
+    assert report.counts == {"EX": UploadCounts(already_uploaded=1)}
+    assert FakeUploadAPI.calls == []
+    uploads = {i.system: i for i in settings.exchanges.exchange_get_uploads("EX")}
+    assert uploads == {
+        "other": other,
+        BANK_CONTENT_SYSTEM: ExchangeUploads(
+            "EX",
+            BANK_CONTENT_SYSTEM,
+            str(content_id),
+            [_uploaded("raw_text", "a", "other id")],
+        ),
     }
 
 
-def test_failures_stay_pending_and_are_retried(settings: CLISettings) -> None:
+def test_failures_are_stored_and_retried(settings: CLISettings) -> None:
     _add_fake(settings)
     first = _confirm(settings, {RawTextSignal: "bad", URLSignal: "good"})
     second = _confirm(settings, {RawTextSignal: "bad"})
     error = RuntimeError("nope")
     FakeUploadAPI.fail_signals = {"bad": error}
+    errors: t.List[t.Any] = []
 
-    report = upload_pending(settings)
+    report = upload_pending(settings, on_error=lambda *a: errors.append(a))
     # Tried once, but both items failed
     assert report.counts == {"EX": UploadCounts(uploaded=1, failed=2)}
     assert report.any_failed()
-    assert [(i.bank_content_id, e) for i, e in report.errors] == [(first, error)]
+    failed = SignalUpload("raw_text", "bad", UploadState.FAILED_UPLOAD)
+    assert errors == [("EX", failed, error)]
     assert FakeUploadAPI.calls == [("raw_text", "bad"), ("url", "good")]
-    assert _pending(settings) == [(first, "raw_text"), (second, "raw_text")]
+    uploads = _uploads(settings)
+    assert uploads[first, "raw_text"] == uploads[second, "raw_text"] == failed
+    assert uploads[first, "url"].state == UploadState.UPLOADED
 
     FakeUploadAPI.fail_signals = {}
     FakeUploadAPI.calls.clear()
     report = upload_pending(settings)
     assert report.counts == {"EX": UploadCounts(uploaded=1, already_uploaded=1)}
     assert FakeUploadAPI.calls == [("raw_text", "bad")]
-    assert _pending(settings) == []
+    assert {s.state for s in _uploads(settings).values()} == {UploadState.UPLOADED}
 
 
-def test_interrupt_keeps_what_was_uploaded(settings: CLISettings) -> None:
+def test_interruption(settings: CLISettings) -> None:
     _add_fake(settings)
-    _confirm(settings, {RawTextSignal: "a"})
-    b = _confirm(settings, {RawTextSignal: "b"})
+    for text in ("a", "b", "c"):
+        _confirm(settings, {RawTextSignal: text})
     FakeUploadAPI.fail_signals = {"b": KeyboardInterrupt()}
     with pytest.raises(KeyboardInterrupt):
         upload_pending(settings)
-    assert _pending(settings) == [(b, "raw_text")]
+    assert [s.state for _, s in sorted(_uploads(settings).items())] == [
+        UploadState.UPLOADED,
+        UploadState.FAILED_UPLOAD,  # It may have been sent
+        UploadState.PENDING,
+    ]
 
 
 def test_client_failure_fails_every_item(settings: CLISettings) -> None:
@@ -220,14 +303,18 @@ def test_client_failure_fails_every_item(settings: CLISettings) -> None:
     _confirm(settings, {RawTextSignal: "a", URLSignal: "a"})
     _confirm(settings, {RawTextSignal: "b"})
     FakeUploadAPI.client_error = ValueError("no credentials")
+    errors: t.List[t.Any] = []
 
-    report = upload_pending(settings)
+    report = upload_pending(settings, on_error=lambda *a: errors.append(a))
     # No client is made for an exchange with nothing to upload
     assert FakeUploadAPI.clients == 1
     assert report.counts == {"EX": UploadCounts(failed=3), "EMPTY": UploadCounts()}
     assert report.summary_lines() == ["EX uploads: 3 failed"]
-    assert [e for _, e in report.errors] == [FakeUploadAPI.client_error]
-    assert len(_pending(settings)) == 3
+    assert errors == [("EX", None, FakeUploadAPI.client_error)]
+    # Nothing was sent, so the exchange can't have any of it
+    uploads = _uploads(settings)
+    assert len(uploads) == 3
+    assert {s.state for s in uploads.values()} == {UploadState.PENDING}
 
 
 def test_only_uploads_when_sharing(settings: CLISettings) -> None:
@@ -250,24 +337,36 @@ def test_only_uploads_when_sharing(settings: CLISettings) -> None:
     }
     assert not report.any_failed()
     assert FakeUploadAPI.clients == 0
+    assert _uploads(settings, "OFF") == {}
+
+
+def test_only_uploads_the_confirmed_bank(settings: CLISettings) -> None:
+    _add_fake(settings)
+    for bank in ("EX-IGNORE", "OTHER"):
+        settings.banks.bank_update(BankConfig(bank, 1.0), create=True)
+        settings.banks.bank_add_content(bank, {RawTextSignal: bank})
+    collab = settings.exchanges.exchange_get("EX")
+    assert collab is not None
+    settings.exchanges.exchange_commit_fetch(
+        collab, None, {("raw_text", "fetched"): FakeSignalMetadata()}, FakeCheckpoint()
+    )
+    assert "fetched" in {i.signal_val for i in settings.banks.bank_yield_content()}
+    assert upload_pending(settings).counts == {"EX": UploadCounts()}
+    assert _uploads(settings) == {}
 
 
 def test_limit_to_exchanges_and_content(settings: CLISettings) -> None:
     _add_fake(settings, "A")
     _add_fake(settings, "B")
-    a1 = _confirm(settings, {RawTextSignal: "a1"}, "A")
+    _confirm(settings, {RawTextSignal: "a1"}, "A")
     a2 = _confirm(settings, {RawTextSignal: "a2"}, "A")
-    b = _confirm(settings, {RawTextSignal: "b"}, "B")
+    _confirm(settings, {RawTextSignal: "b"}, "B")
 
-    report = upload_pending(settings, content_ids={"A": [a2]})
+    report = upload_pending(settings, content_ids=[a2])
     assert report.total() == UploadCounts(uploaded=1)
-    assert _pending(settings, "A") == [(a1, "raw_text")]
-    assert _pending(settings, "B") == [(b, "raw_text")]
-
-    assert upload_pending(settings, exchanges=["B"]).counts == {
-        "B": UploadCounts(uploaded=1)
-    }
-    assert _pending(settings, "A") == [(a1, "raw_text")]
+    report = upload_pending(settings, exchanges=["B"])
+    assert report.counts == {"B": UploadCounts(uploaded=1)}
+    assert FakeUploadAPI.calls == [("raw_text", "a2"), ("raw_text", "b")]
 
 
 # tx dataset share-sync
