@@ -10,6 +10,7 @@ doesn't have yet, then uploads what isn't done.
 """
 
 from dataclasses import dataclass, field, fields
+import itertools
 import typing as t
 
 from threatexchange.cli import bank_names
@@ -31,8 +32,10 @@ _DONE = (UploadState.UPLOADED, UploadState.UNSUPPORTED)
 # Exchange name, signal (None if we couldn't make the exchange's client), error
 TOnError = t.Callable[[str, t.Optional[SignalUpload], Exception], None]
 
-# Bank name -> content id -> signal type name -> signal
-_BankSignals = t.Dict[str, t.Dict[int, t.Dict[str, str]]]
+# Content id -> signal type name -> signal
+_ContentSignals = t.Dict[int, t.Dict[str, str]]
+
+_CONTENT_BATCH_SIZE = 1000
 
 
 @dataclass
@@ -116,69 +119,86 @@ def upload_pending(
         exchanges = [n for n, c in collabs.items() if shares_uploads(settings, c)]
     if not exchanges:
         return report  # Without reading the banks
-    bank_signals = _get_bank_signals(settings, content_ids)
+    confirmed = _get_confirmed_content(
+        settings, [collabs[name] for name in exchanges], content_ids
+    )
     for name in sorted(set(exchanges)):
         report.counts[name] = _upload_to_exchange(
-            settings, collabs[name], bank_signals, on_error
+            settings, collabs[name], confirmed[name], on_error
         )
     return report
 
 
-def _get_bank_signals(
-    settings: CLISettings, content_ids: t.Optional[t.Collection[int]]
-) -> _BankSignals:
-    """The signals of bank content, leaving out types that aren't installed"""
-    by_id: t.Dict[int, t.Dict[str, str]] = {}
-    if content_ids is not None:
-        by_id = settings.banks.bank_content_get_signals(content_ids)
-    else:
-        for item in settings.banks.bank_yield_content():
-            signals = by_id.setdefault(item.bank_content_id, {})
-            signals[item.signal_type_name] = item.signal_val
+def _get_confirmed_content(
+    settings: CLISettings,
+    collabs: t.Iterable[CollaborationConfigBase],
+    content_ids: t.Optional[t.Collection[int]],
+) -> t.Dict[str, _ContentSignals]:
+    """
+    What's in the confirmed bank of each exchange, by exchange name.
+
+    Only this is held in memory. The other banks, which include everything
+    fetched, are read in batches. Leaves out signal types not installed.
+    """
     installed = {s.get_name() for s in settings.get_all_signal_types()}
-    ret: _BankSignals = {}
-    for content in settings.banks.bank_content_get(sorted(by_id)):
-        ret.setdefault(content.bank.name, {})[content.id] = {
-            name: val for name, val in by_id[content.id].items() if name in installed
+    exchange_by_bank = {bank_names.confirmed_bank_name(c): c.name for c in collabs}
+    ret: t.Dict[str, _ContentSignals] = {n: {} for n in exchange_by_bank.values()}
+    ids: t.Iterator[int]
+    if content_ids is not None:
+        ids = iter(sorted(set(content_ids)))
+    else:
+        # The signals of one content item are yielded together
+        ids = (
+            content_id
+            for content_id, _ in itertools.groupby(
+                settings.banks.bank_yield_content(), lambda i: i.bank_content_id
+            )
+        )
+    while batch := list(itertools.islice(ids, _CONTENT_BATCH_SIZE)):
+        confirmed = {
+            c.id: exchange_by_bank[c.bank.name]
+            for c in settings.banks.bank_content_get(batch)
+            if c.bank.name in exchange_by_bank
         }
+        if not confirmed:
+            continue
+        signals = settings.banks.bank_content_get_signals(confirmed)
+        for content_id, by_type in signals.items():
+            ret[confirmed[content_id]][content_id] = {
+                name: val for name, val in by_type.items() if name in installed
+            }
     return ret
 
 
 def _upload_to_exchange(
     settings: CLISettings,
     collab: CollaborationConfigBase,
-    bank_signals: _BankSignals,
+    content: _ContentSignals,
     on_error: t.Optional[TOnError],
 ) -> UploadCounts:
     counts = UploadCounts()
-    content = bank_signals.get(bank_names.confirmed_bank_name(collab), {})
     if not content:
         return counts
-    stored = settings.exchanges.exchange_get_uploads(collab.name)
-    items, added = _add_bank_content(collab.name, content, stored)
+    items, added = _get_unfinished(settings, collab.name, content)
     todo = [(i, s) for i in items for s in i.signals if s.state not in _DONE]
     if not shares_uploads(settings, collab):
         counts.held = len(todo)
         return counts
+    if not todo:
+        return counts
     # Before uploading anything, so an interruption loses track of nothing
-    settings.exchanges.exchange_set_uploads(added)
+    settings.exchanges.exchange_set_upload_state(added)
 
-    # The result for each exact signal, so none is uploaded twice: from any
-    # system if it's done, and including failures of this run
-    results = {
-        (s.signal_type, s.signal_str): s
-        for i in stored
-        for s in i.signals
-        if s.state in _DONE
-    }
+    # The result for each exact signal, so none is uploaded twice. Failures
+    # of this run are added too, so each is only tried once.
+    results = _get_done(settings, collab.name, {_key(s) for _, s in todo})
     client: t.Optional[ExchangeWithUpload[t.Any]] = None
     for n, (item, signal) in enumerate(todo):
-        key = (signal.signal_type, signal.signal_str)
-        previous = results.get(key)
+        previous = results.get(_key(signal))
         if previous is not None:
             signal.state = previous.state
             signal.exchange_id = previous.exchange_id
-            settings.exchanges.exchange_set_uploads([item])
+            settings.exchanges.exchange_set_upload_state([item])
             if signal.state == UploadState.UPLOADED:
                 counts.already_uploaded += 1
             else:
@@ -193,44 +213,72 @@ def _upload_to_exchange(
                 if on_error is not None:
                     on_error(collab.name, None, e)
                 break
-        # What's stored if this is interrupted: we can't know if it was sent
-        signal.state = UploadState.FAILED_UPLOAD
+        # Stored before sending, so that however this is interrupted, we know
+        # that the exchange may have it
+        signal.state = UploadState.UPLOAD_ATTEMPTED
+        settings.exchanges.exchange_set_upload_state([item])
         try:
             _submit(settings, client, signal)
         except Exception as e:
             if on_error is not None:
                 on_error(collab.name, signal, e)
-        finally:
-            settings.exchanges.exchange_set_uploads([item])
-        results[key] = signal
+        else:
+            settings.exchanges.exchange_set_upload_state([item])
+        results[_key(signal)] = signal
         _count(counts, signal)
     return counts
 
 
-def _add_bank_content(
-    exchange_name: str,
-    content: t.Dict[int, t.Dict[str, str]],
-    stored: t.Sequence[ExchangeUploads],
+def _key(signal: SignalUpload) -> t.Tuple[str, str]:
+    return signal.signal_type, signal.signal_str
+
+
+def _get_unfinished(
+    settings: CLISettings, exchange_name: str, content: _ContentSignals
 ) -> t.Tuple[t.List[ExchangeUploads], t.List[ExchangeUploads]]:
     """
-    The uploads of bank content, and which of them aren't fully stored yet.
+    The uploads of bank content that aren't done, in content id order.
 
-    Signals not stored yet are added as pending.
+    Signals not stored yet are added as pending. Also returns the uploads
+    with any of those, which need to be stored.
     """
-    by_id = {i.system_id: i for i in stored if i.system == BANK_CONTENT_SYSTEM}
-    items = []
-    changed = []
-    for content_id, signals in content.items():
-        item = by_id.get(str(content_id)) or ExchangeUploads(
-            exchange_name, BANK_CONTENT_SYSTEM, str(content_id)
-        )
-        known = {(s.signal_type, s.signal_str) for s in item.signals}
-        new = [SignalUpload(*key) for key in signals.items() if key not in known]
-        item.signals.extend(new)
-        items.append(item)
+    unfinished: t.Dict[int, ExchangeUploads] = {}
+    added: t.List[ExchangeUploads] = []
+    not_stored = dict(content)
+
+    def add(content_id: int, item: ExchangeUploads) -> None:
+        known = {_key(s) for s in item.signals}
+        new = [k for k in content[content_id].items() if k not in known]
+        item.signals.extend(SignalUpload(*k) for k in new)
         if new:
-            changed.append(item)
-    return items, changed
+            added.append(item)
+        if any(s.state not in _DONE for s in item.signals):
+            unfinished[content_id] = item
+
+    for item in settings.exchanges.exchange_yield_upload_state(exchange_name):
+        if item.system != BANK_CONTENT_SYSTEM:
+            continue
+        content_id = int(item.system_id)
+        if not_stored.pop(content_id, None) is not None:
+            add(content_id, item)
+    for content_id in not_stored:
+        add(
+            content_id,
+            ExchangeUploads(exchange_name, BANK_CONTENT_SYSTEM, str(content_id)),
+        )
+    return [unfinished[i] for i in sorted(unfinished)], added
+
+
+def _get_done(
+    settings: CLISettings, exchange_name: str, keys: t.Set[t.Tuple[str, str]]
+) -> t.Dict[t.Tuple[str, str], SignalUpload]:
+    """Which of these signals are done already, for any item of any system"""
+    return {
+        _key(signal): signal
+        for item in settings.exchanges.exchange_yield_upload_state(exchange_name)
+        for signal in item.signals
+        if signal.state in _DONE and _key(signal) in keys
+    }
 
 
 def _submit(

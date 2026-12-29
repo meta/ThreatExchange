@@ -819,20 +819,24 @@ class FileExchangeAndBankStore(
         self.exchange_uploads_dir.mkdir(parents=True, exist_ok=True)
         return dbm.open(str(self._exchange_uploads_path(name)), "c")
 
-    def exchange_get_uploads(
-        self, exchange_name: str
-    ) -> t.Sequence[iface.ExchangeUploads]:
-        """See ISignalExchangeStore. In no particular order."""
-        if not dbm.whichdb(str(self._exchange_uploads_path(exchange_name))):
-            return []
-        return [
-            _load_uploads(raw)
-            for _, raw in iter_dbm_items(
-                lambda: self._open_exchange_uploads(exchange_name)
-            )
-        ]
+    def exchange_yield_upload_state(
+        self, exchange_name: str, batch_size: int = 100
+    ) -> t.Iterator[iface.ExchangeUploads]:
+        """
+        See ISignalExchangeStore.
 
-    def exchange_set_uploads(self, uploads: t.Iterable[iface.ExchangeUploads]) -> None:
+        The db is closed between batches, as in iter_dbm_items.
+        """
+        if not dbm.whichdb(str(self._exchange_uploads_path(exchange_name))):
+            return
+        for _, raw in iter_dbm_items(
+            lambda: self._open_exchange_uploads(exchange_name), batch_size
+        ):
+            yield _load_uploads(raw)
+
+    def exchange_set_upload_state(
+        self, uploads: t.Iterable[iface.ExchangeUploads]
+    ) -> None:
         by_exchange: t.Dict[str, t.List[iface.ExchangeUploads]] = {}
         for item in uploads:
             by_exchange.setdefault(item.exchange_name, []).append(item)

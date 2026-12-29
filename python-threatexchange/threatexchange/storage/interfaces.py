@@ -318,9 +318,10 @@ class FetchStatus:
 class UploadState(Enum):
     # Not tried yet
     PENDING = "pending"
-    # Tried, and it failed. The exchange may still have it, for example if we
-    # only missed the response, and then we don't know its exchange_id.
-    FAILED_UPLOAD = "failed_upload"
+    # Tried, but we don't know that it worked: it failed or was interrupted.
+    # The exchange may still have it, for example if we only missed the
+    # response, and then we don't know its exchange_id.
+    UPLOAD_ATTEMPTED = "upload_attempted"
     UPLOADED = "uploaded"
     # The exchange doesn't take it, so it isn't tried again
     UNSUPPORTED = "unsupported"
@@ -511,15 +512,21 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         """
         raise NotImplementedError
 
-    def exchange_get_uploads(self, exchange_name: str) -> t.Sequence[ExchangeUploads]:
+    def exchange_yield_upload_state(
+        self, exchange_name: str, batch_size: int = 100
+    ) -> t.Iterator[ExchangeUploads]:
         """
-        Everything stored about uploads to an exchange, from every system.
+        Yield everything stored about uploads to an exchange, in batches.
+
+        This includes every system's uploads, finished or not, so it can be
+        too much to hold in memory. They're in no particular order. Finish
+        iterating before calling exchange_set_upload_state.
 
         Optional and experimental, like exchange_set_opinion.
         """
         raise NotImplementedError
 
-    def exchange_set_uploads(self, uploads: t.Iterable[ExchangeUploads]) -> None:
+    def exchange_set_upload_state(self, uploads: t.Iterable[ExchangeUploads]) -> None:
         """
         Store the state of uploads, replacing any with the same key.
 

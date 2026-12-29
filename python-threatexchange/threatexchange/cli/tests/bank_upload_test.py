@@ -65,6 +65,7 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload[t.Tuple[str, str]])
     calls: t.ClassVar[t.List[t.Tuple[str, str]]]
     fail_signals: t.ClassVar[t.Dict[str, BaseException]]
     unsupported: t.ClassVar[t.Dict[str, UploadOutcome]]
+    on_submit: t.ClassVar[t.Optional[t.Callable[[], None]]]
 
     @classmethod
     def reset(cls) -> None:
@@ -73,6 +74,7 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload[t.Tuple[str, str]])
         cls.calls = []
         cls.fail_signals = {}
         cls.unsupported = {}
+        cls.on_submit = None
 
     @classmethod
     def get_name(cls) -> str:
@@ -92,6 +94,10 @@ class FakeUploadAPI(FakeSimpleUpdatesAPI, ExchangeWithUpload[t.Tuple[str, str]])
             True, SignalOpinionCategory.POSITIVE_CLASS, set()
         )
         self.calls.append((s_type.get_name(), signal))
+        # Through the class, so that it isn't bound as a method
+        on_submit = type(self).on_submit
+        if on_submit is not None:
+            on_submit()
         if signal in self.fail_signals:
             raise self.fail_signals[signal]
         if signal in self.unsupported:
@@ -135,7 +141,7 @@ def _uploads(
 ) -> t.Dict[t.Tuple[int, str], SignalUpload]:
     """The stored uploads, by bank content id and signal type name"""
     ret = {}
-    for item in settings.exchanges.exchange_get_uploads(name):
+    for item in settings.exchanges.exchange_yield_upload_state(name):
         assert item.exchange_name == name
         assert item.system == BANK_CONTENT_SYSTEM
         for signal in item.signals:
@@ -238,13 +244,15 @@ def test_other_systems_uploads(settings: CLISettings) -> None:
         str(content_id),
         [_uploaded("raw_text", "a", "other id"), SignalUpload("raw_text", "b")],
     )
-    settings.exchanges.exchange_set_uploads([other])
+    settings.exchanges.exchange_set_upload_state([other])
 
     # They're used to avoid uploading the same signal again, and left alone
     report = upload_pending(settings)
     assert report.counts == {"EX": UploadCounts(already_uploaded=1)}
     assert FakeUploadAPI.calls == []
-    uploads = {i.system: i for i in settings.exchanges.exchange_get_uploads("EX")}
+    uploads = {
+        i.system: i for i in settings.exchanges.exchange_yield_upload_state("EX")
+    }
     assert uploads == {
         "other": other,
         BANK_CONTENT_SYSTEM: ExchangeUploads(
@@ -268,7 +276,7 @@ def test_failures_are_stored_and_retried(settings: CLISettings) -> None:
     # Tried once, but both items failed
     assert report.counts == {"EX": UploadCounts(uploaded=1, failed=2)}
     assert report.any_failed()
-    failed = SignalUpload("raw_text", "bad", UploadState.FAILED_UPLOAD)
+    failed = SignalUpload("raw_text", "bad", UploadState.UPLOAD_ATTEMPTED)
     assert errors == [("EX", failed, error)]
     assert FakeUploadAPI.calls == [("raw_text", "bad"), ("url", "good")]
     uploads = _uploads(settings)
@@ -292,9 +300,25 @@ def test_interruption(settings: CLISettings) -> None:
         upload_pending(settings)
     assert [s.state for _, s in sorted(_uploads(settings).items())] == [
         UploadState.UPLOADED,
-        UploadState.FAILED_UPLOAD,  # It may have been sent
+        UploadState.UPLOAD_ATTEMPTED,  # It may have been sent
         UploadState.PENDING,
     ]
+
+
+def test_attempt_is_stored_before_uploading(settings: CLISettings) -> None:
+    _add_fake(settings)
+    content_id = _confirm(settings, {RawTextSignal: "a"})
+    during: t.List[t.Any] = []
+    FakeUploadAPI.on_submit = lambda: during.append(_uploads(settings))
+    upload_pending(settings)
+    assert during == [
+        {
+            (content_id, "raw_text"): SignalUpload(
+                "raw_text", "a", UploadState.UPLOAD_ATTEMPTED
+            )
+        }
+    ]
+    assert _uploads(settings)[content_id, "raw_text"].state == UploadState.UPLOADED
 
 
 def test_client_failure_fails_every_item(settings: CLISettings) -> None:

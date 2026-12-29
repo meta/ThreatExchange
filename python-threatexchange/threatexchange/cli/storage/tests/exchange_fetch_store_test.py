@@ -780,7 +780,7 @@ def test_uploads(tmp_path: pathlib.Path) -> None:
     store.collab_dir.mkdir()
     for name in ("A", "B"):
         store.exchange_update(api.make_collab(name), create=True)
-    assert store.exchange_get_uploads("A") == []
+    assert list(store.exchange_yield_upload_state("A")) == []
 
     def upload(name: str, system: str, *signals: SignalUpload) -> ExchangeUploads:
         return ExchangeUploads(name, system, "1", list(signals))
@@ -790,7 +790,7 @@ def test_uploads(tmp_path: pathlib.Path) -> None:
         "A",
         "bank_content",
         SignalUpload("url", "a"),
-        SignalUpload("url", "b", UploadState.FAILED_UPLOAD),
+        SignalUpload("url", "b", UploadState.UPLOAD_ATTEMPTED),
         SignalUpload("url", "c", UploadState.UNSUPPORTED),
         SignalUpload("url", "d", UploadState.UPLOADED),
         SignalUpload("url", "e", UploadState.UPLOADED, "7"),
@@ -800,24 +800,27 @@ def test_uploads(tmp_path: pathlib.Path) -> None:
     # Only one part of the key differs from the first
     other_system = upload("A", "other", SignalUpload("url", "a"))
     other_exchange = upload("B", "bank_content", SignalUpload("url", "a"))
-    store.exchange_set_uploads([first, other_system, other_exchange])
+    store.exchange_set_upload_state([first, other_system, other_exchange])
 
     reopened = FileExchangeAndBankStore([api], tmp_path)
-    by_system = {u.system: u for u in reopened.exchange_get_uploads("A")}
+    # In batches smaller than what is stored
+    by_system = {
+        u.system: u for u in reopened.exchange_yield_upload_state("A", batch_size=1)
+    }
     assert by_system == {"bank_content": first, "other": other_system}
-    assert reopened.exchange_get_uploads("B") == [other_exchange]
+    assert list(reopened.exchange_yield_upload_state("B")) == [other_exchange]
 
     # Setting it again replaces it
     changed = upload("B", "bank_content", SignalUpload("url", "z"))
-    store.exchange_set_uploads([changed])
-    assert store.exchange_get_uploads("B") == [changed]
+    store.exchange_set_upload_state([changed])
+    assert list(store.exchange_yield_upload_state("B")) == [changed]
 
     with pytest.raises(KeyError):
-        store.exchange_set_uploads([upload("NOPE", "other")])
+        store.exchange_set_upload_state([upload("NOPE", "other")])
 
     # Deleted with the exchange, so a new one with the name starts clean
     store.exchange_delete("A")
-    assert store.exchange_get_uploads("A") == []
+    assert list(store.exchange_yield_upload_state("A")) == []
     store.exchange_update(api.make_collab("A"), create=True)
-    assert store.exchange_get_uploads("A") == []
-    assert store.exchange_get_uploads("B") == [changed]
+    assert list(store.exchange_yield_upload_state("A")) == []
+    assert list(store.exchange_yield_upload_state("B")) == [changed]
