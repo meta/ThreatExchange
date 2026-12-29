@@ -175,6 +175,7 @@ class FetchCommand(command_base.Command):
             if not collab.enabled:
                 logging.debug(
                     "Skipping %s, disabled",
+                    collab.name,
                 )
                 continue
             fetch_ok = self.execute_for_collab(settings, collab)

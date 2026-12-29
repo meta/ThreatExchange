@@ -2,6 +2,7 @@
 
 from unittest.mock import Mock
 import typing as t
+import xml.etree.ElementTree as ET
 import pytest
 import requests
 from threatexchange.exchanges.clients.ncmec.hash_api import (
@@ -227,3 +228,13 @@ def test_feedback_entries(api: NCMECHashAPI):
         FeedbackType.downvote,
         "01234567-abcd-0123-4567-012345678900",
     )
+
+
+def test_unparsable_entries_response(api: NCMECHashAPI, monkeypatch):
+    content = "<queryResult><images><image /></images></queryResult>"
+    monkeypatch.setattr(api, "_get", lambda *a, **kw: ET.fromstring(content))
+
+    with pytest.raises(Exception) as ex:
+        api.get_entries()
+
+    assert str(ex.value) == f"Failed to parse response: {content}"
