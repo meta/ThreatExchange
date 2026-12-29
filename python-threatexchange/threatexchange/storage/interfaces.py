@@ -503,7 +503,7 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         key: TUpdateRecordKey,
         opinion: SignalOpinionCategory,
         signal_types: t.Iterable[t.Type[SignalType]],
-    ) -> None:
+    ) -> bool:
         """
         Store our own opinion of a fetched record, to share with the exchange.
 
@@ -515,8 +515,29 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         replaces an opinion already stored, whether shared or not: a match
         is shared once, and feedback says more than a match does.
 
+        Returns whether the record's opinion is now this one, not yet
+        shared. For ON_PLATFORM, that includes a match stored earlier that
+        hasn't been shared, so matching again retries it.
+
         Optional and experimental: it's being tried out in the CLI, so other
         implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
+
+    def exchange_mark_opinion_synced(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+    ) -> None:
+        """
+        Record that the exchange accepted our opinion of a record.
+
+        Does nothing if the stored opinion is no longer this one, for example
+        because a label replaced a match while it was being sent, or if the
+        record is gone.
+
+        Optional and experimental, like exchange_set_opinion.
         """
         raise NotImplementedError
 

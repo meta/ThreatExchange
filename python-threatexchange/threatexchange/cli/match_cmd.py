@@ -32,7 +32,15 @@ from threatexchange.cli.storage.file_exchange_and_bank_store import (
 )
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
-from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
+from threatexchange.exchanges.fetch_state import (
+    FetchedSignalMetadata,
+    SignalOpinionCategory,
+)
+from threatexchange.exchanges.write_api_mixins import (
+    ExchangeRecordRef,
+    ExchangeWithMatchedOnPlatform,
+)
 from threatexchange.signal_type.signal_base import (
     SignalType,
     MatchesStr,
@@ -135,6 +143,20 @@ class MatchCommand(command_base.Command):
     * ON_PLATFORM:
       The only opinion is that this signal has matched content on a platform.
       It says nothing about whether that content fits the collaboration.
+
+    # Sharing matches
+    An exchange set to share matches (`threatexchange config collab ...
+    --share-matched`) is told about each of its records that content
+    matched, once all the inputs have been matched. That's every record
+    found, not only the ones printed, but not those suppressed by an ignore
+    bank. A record is shared once, and not at all if it was labeled (see
+    `threatexchange label`). Signal types still matched against an index
+    built by an earlier version share nothing until the next fetch rebuilds
+    it.
+
+    A summary goes to stderr. A match that couldn't be shared is saved, and
+    is retried the next time content matches the record. Stdout and the
+    exit code are the same either way.
     """
 
     @classmethod
@@ -226,7 +248,8 @@ class MatchCommand(command_base.Command):
             self.stderr("You haven't built any indices, so we'll call `fetch` for you!")
             FetchCommand().execute(settings)
 
-        matcher = _Matcher(settings, self.only_signal)
+        sharing = _collabs_sharing_matches(settings)
+        matcher = _Matcher(settings, self.only_signal, share_with=sharing)
 
         with settings.history as history:
             for inp in inputs:
@@ -290,6 +313,11 @@ class MatchCommand(command_base.Command):
         if not matcher.had_any_index:
             self.stderr("No data to match against")
 
+        # After everything is printed, so a slow or failing API doesn't hold
+        # up or interleave with the output
+        sys.stdout.flush()
+        _share_matches(settings, sharing, matcher.matched_records)
+
     def _signal_types_for_content(
         self, settings: CLISettings, content_type: t.Type[ContentType]
     ) -> t.List[t.Type[SignalType]]:
@@ -339,13 +367,23 @@ class _Matcher:
 
     Either way, each match has the fetched records it found, as
     (collab name, metadata).
+
+    The records found in banks for the collabs in share_with are kept in
+    matched_records, whether or not they're printed. Legacy index matches
+    have no record keys, so they're never kept.
     """
 
     def __init__(
-        self, settings: CLISettings, only_signal: t.Optional[t.Type[SignalType]]
+        self,
+        settings: CLISettings,
+        only_signal: t.Optional[t.Type[SignalType]],
+        share_with: t.Collection[str] = (),
     ) -> None:
         self.settings = settings
         self.only_signal = only_signal
+        self.share_with = share_with
+        # collab name -> record key string -> record
+        self.matched_records: t.Dict[str, t.Dict[str, _MatchedRecord]] = {}
         self.bank_matcher = settings.make_bank_matcher()
         self._legacy: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
         self._has_index: t.Dict[t.Type[SignalType], bool] = {}
@@ -443,6 +481,10 @@ class _Matcher:
                             content.id,
                         )
                         continue
+                    if collab_name in self.share_with:
+                        self.matched_records.setdefault(collab_name, {}).setdefault(
+                            key_str, _MatchedRecord(key, record)
+                        ).signal_types.add(m.signal_type)
                     group = groups.setdefault(
                         (m.signal_type, value), _RecordGroup(m.similarity_info)
                     )
@@ -490,6 +532,105 @@ class _RecordGroup:
     ) -> None:
         self.by_collab.setdefault(collab, {})[key] = record
         self.first = min(self.first, (collab[0], key_str))
+
+
+@dataclass
+class _MatchedRecord:
+    """A record that content matched, to share with its exchange"""
+
+    # What the exchange's API identifies the record by, as fetch_iter() returned
+    # it. Its type depends on the API (local files use (signal type, signal))
+    key: t.Any
+    # The stored record, as last fetched: the API's own metadata class, such as
+    # NCMECSignalMetadata
+    value: t.Any
+    # The signal types that the content matched the record on
+    signal_types: t.Set[t.Type[SignalType]] = field(default_factory=set)
+
+
+def _collabs_sharing_matches(
+    settings: CLISettings,
+) -> t.Dict[str, CollaborationConfigBase]:
+    """The enabled collabs set to share matches, whose API can take them"""
+    apis = settings.exchanges.exchange_apis_get_installed()
+    ret = {}
+    for name, collab in settings.exchanges.exchanges_get().items():
+        api_cls = apis.get(collab.api)
+        if (
+            collab.enabled
+            and collab.share_matched
+            and api_cls is not None
+            and issubclass(api_cls, ExchangeWithMatchedOnPlatform)
+        ):
+            ret[name] = collab
+    return ret
+
+
+def _share_matches(
+    settings: CLISettings,
+    collabs: t.Mapping[str, CollaborationConfigBase],
+    matched: t.Mapping[str, t.Mapping[str, _MatchedRecord]],
+) -> None:
+    """
+    Store each match as our ON_PLATFORM opinion of the record, then share it.
+
+    A match is stored first and marked synced only once the API accepts it,
+    so one that fails is kept, and sent the next time content matches it.
+    Records that already have an opinion, shared or not, aren't sent.
+    """
+    total_failed = 0
+    for name, records in matched.items():
+        pending = [
+            r
+            for r in records.values()
+            if settings.exchanges.exchange_set_opinion(
+                name, r.key, SignalOpinionCategory.ON_PLATFORM, r.signal_types
+            )
+        ]
+        if not pending:
+            continue
+        shared = 0
+        error = None
+        try:
+            client = settings.exchanges.exchange_get_client(collabs[name])
+            # _collabs_sharing_matches checked the API class
+            assert isinstance(client, ExchangeWithMatchedOnPlatform)
+        except Exception as e:
+            # One error for the exchange: nothing can be sent without a client
+            logging.info("Couldn't make a client for %s", name, exc_info=True)
+            error = _error_str(e)
+        else:
+            for r in pending:
+                signal_types = sorted(r.signal_types, key=lambda s: s.get_name())
+                try:
+                    client.submit_matched(
+                        ExchangeRecordRef(r.key, r.value, signal_types)
+                    )
+                except Exception as e:
+                    logging.info(
+                        "Couldn't share the match of %s %r", name, r.key, exc_info=True
+                    )
+                    error = error or _error_str(e)
+                    continue
+                settings.exchanges.exchange_mark_opinion_synced(
+                    name, r.key, SignalOpinionCategory.ON_PLATFORM
+                )
+                shared += 1
+        failed = len(pending) - shared
+        line = f"{name} matches: {shared} shared"
+        if failed:
+            line += f", {failed} failed ({error})"
+        MatchCommand.stderr(line)
+        total_failed += failed
+    if total_failed:
+        MatchCommand.stderr(
+            f"Couldn't share {total_failed} match(es). They're saved, and "
+            "retried the next time content matches them."
+        )
+
+
+def _error_str(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"[:500]
 
 
 def _history_record_queries(
