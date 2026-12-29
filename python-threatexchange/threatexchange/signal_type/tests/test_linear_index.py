@@ -13,7 +13,7 @@ class _MD5FallbackIndex(TrivialLinearSearchHashIndex[int]):
 
 
 def test_raw_text_index_uses_stored_signal_threshold() -> None:
-    query = "a" * 19
+    query = "ab" * 9 + "a"  # 19 characters, none repeated in a row
     longer = query + "b"
     index = RawTextSignal.get_index_cls().build(
         [(longer, 1), ("z" * 20, 2), (query, 3), (longer, 4)]

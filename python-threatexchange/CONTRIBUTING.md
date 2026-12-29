@@ -126,6 +126,14 @@ $ make package
 $ make push
 ```
 
+## Breaking changes and 2.x.x
+Don't break existing users of the library, such as [HMA](../hasher-matcher-actioner) or anyone who has written their own SignalType, SignalExchangeAPI or storage implementation, in a 1.x.x release. Breaking changes are being saved up for 2.x.x, and are tracked in [issue #2121](https://github.com/meta/ThreatExchange/issues/2121).
+
+If your change will eventually need to break something:
+1. Add the new behavior now in a way that keeps existing code working. For example, give a new interface method a default implementation that uses the old methods, rather than making it an `abc.abstractmethod`.
+2. Note in the docstrings or comments what is deprecated, what to use instead, and what will change in 2.x.x.
+3. Comment on [issue #2121](https://github.com/meta/ThreatExchange/issues/2121) with the PR and what it means for older data or implementations.
+
 ## Extensions
 We will only rarely add new extensions, which require additional dependencies, and are not enabled by default. We encourage authors to write and own their own extensions! Feel free to create PR's to add your own extensions to the list of known ones in the README.
 

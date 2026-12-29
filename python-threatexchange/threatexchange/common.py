@@ -51,7 +51,7 @@ def normalize_string(s: str) -> str:
     )
     # Strip repeats of 2+
     # w0000000t => w00t
-    s = re.sub("(.)(\1)+", "\1\1", s)
+    s = re.sub(r"(.)\1+", r"\1\1", s)
     # Strip non alphanumerics (including spaces)
     #
     s = re.sub(r"[\W_]", "", s)

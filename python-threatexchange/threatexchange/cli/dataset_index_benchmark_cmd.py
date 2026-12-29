@@ -70,9 +70,10 @@ class IndexBenchmarkCommand(Command):
         generate = self.signal_type.get_random_signal
         build_count = self.build_with_num_signals
         if build_count is None:
-            index = settings.indices.get_signal_type_index(self.signal_type)
-            if index is None:
+            current = settings.indices.get_current_signal_type_index(self.signal_type)
+            if current is None:
                 raise CommandError.user(f"No saved index for {name}")
+            index = current.index
             index_source = "Saved"
         else:
             if build_count <= 0:

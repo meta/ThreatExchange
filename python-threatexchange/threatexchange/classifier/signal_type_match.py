@@ -163,13 +163,13 @@ class SignalTypeMatchClassifier(Classifier):
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
         for signal_type in self._get_signal_types(content_type):
             # Check for an index first, because hashing can be slow
-            index = self.indices.get_signal_type_index(signal_type)
-            if index is None:
+            current = self.indices.get_current_signal_type_index(signal_type)
+            if current is None:
                 continue
             signal = _get_signal(signal_type, content)
             if signal:
                 signals[signal_type] = signal
-                indices[signal_type] = index
+                indices[signal_type] = current.index
 
         return self._match(signals, indices)
 
@@ -230,9 +230,9 @@ class SignalTypeMatchClassifier(Classifier):
         """
         indices: t.Dict[t.Type[SignalType], SignalTypeIndex[int]] = {}
         for signal_type in queries:
-            index = self.indices.get_signal_type_index(signal_type)
-            if index is not None:
-                indices[signal_type] = index
+            current = self.indices.get_current_signal_type_index(signal_type)
+            if current is not None:
+                indices[signal_type] = current.index
         return self._match(
             queries, indices, seed=seed, apply_ignore_banks=apply_ignore_banks
         )

@@ -558,6 +558,46 @@ def test_match_opinion(tmp_path: pathlib.Path) -> None:
     assert (local.opinion, local.opinion_synced) == ("POSITIVE_CLASS", True)
 
 
+def test_set_opinion_returns_pending(tmp_path: pathlib.Path) -> None:
+    """True when the record's opinion is now the one given, not yet synced"""
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    store.exchange_commit_fetch(collab, None, {1: FakeIdRecord(pdq=PDQ_A)}, CP1)
+    matched = SignalOpinionCategory.ON_PLATFORM
+    positive = SignalOpinionCategory.POSITIVE_CLASS
+
+    assert store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    # Still pending, so matching again retries it
+    assert store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    store.exchange_mark_opinion_synced("EX", 1, matched)
+    assert _record_local(store, "EX", 1).opinion_synced
+    assert not store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    assert store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
+    assert not store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+
+
+def test_mark_opinion_synced(tmp_path: pathlib.Path) -> None:
+    store = _store(tmp_path)
+    collab = _exchange(store)
+    store.exchange_commit_fetch(collab, None, {1: FakeIdRecord(pdq=PDQ_A)}, CP1)
+    matched = SignalOpinionCategory.ON_PLATFORM
+    positive = SignalOpinionCategory.POSITIVE_CLASS
+
+    # A label stored while the match was sent stays unsynced
+    store.exchange_set_opinion("EX", 1, matched, [PdqSignal])
+    store.exchange_set_opinion("EX", 1, positive, [PdqSignal])
+    store.exchange_mark_opinion_synced("EX", 1, matched)
+    local = _record_local(store, "EX", 1)
+    assert (local.opinion, local.opinion_synced) == ("POSITIVE_CLASS", False)
+    store.exchange_mark_opinion_synced("EX", 1, positive)
+    assert _record_local(store, "EX", 1).opinion_synced
+
+    # A record that's gone is a no-op
+    store.exchange_mark_opinion_synced("EX", 2, positive)
+    with pytest.raises(KeyError):
+        store.exchange_get_data("EX", 2)
+
+
 def test_old_record_local_state_loads() -> None:
     """State stored with fields that were removed still loads"""
     raw = json.dumps(

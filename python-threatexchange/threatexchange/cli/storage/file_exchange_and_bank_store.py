@@ -35,6 +35,8 @@ from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.storage import interfaces as iface
 from threatexchange.utils import dataclass_json
 
+_T = t.TypeVar("_T")
+
 # Reserved keys in the bank content db. Content keys are decimal ids,
 # so they never start with "_".
 _NEXT_ID_KEY = "_next_id"
@@ -103,7 +105,7 @@ class RecordLocalState:
 
     # Our opinion of the record, to share with the exchange (see
     # exchange_set_opinion): ON_PLATFORM for a match, or a label from
-    # `tx label`. Sending it to the API is a later stage.
+    # `tx label`. `tx match` shares matches; feedback isn't sent yet.
     opinion: t.Optional[str] = None  # a SignalOpinionCategory name
     opinion_ts: t.Optional[int] = None
     # Names of the signal types that content matched the record on
@@ -117,7 +119,7 @@ class RecordLocalState:
         opinion: SignalOpinionCategory,
         signal_types: t.Iterable[t.Type[SignalType]],
         now: int,
-    ) -> None:
+    ) -> bool:
         """
         Replace the opinion with this one, as not yet synced.
 
@@ -126,9 +128,11 @@ class RecordLocalState:
 
         ON_PLATFORM (a match) never replaces an opinion, not even an earlier
         ON_PLATFORM, so a match is shared once. Any other opinion replaces it.
+
+        Returns whether this opinion is now stored and not yet synced.
         """
         if opinion == SignalOpinionCategory.ON_PLATFORM and self.opinion is not None:
-            return
+            return self.opinion == opinion.name and not self.opinion_synced
         names = {s.get_name() for s in signal_types}
         if self.opinion == opinion.name:
             names.update(self.opinion_signal_types)
@@ -136,6 +140,7 @@ class RecordLocalState:
         self.opinion_ts = now
         self.opinion_signal_types = sorted(names)
         self.opinion_synced = False
+        return True
 
 
 @dataclass
@@ -797,23 +802,65 @@ class FileExchangeAndBankStore(
         key: TUpdateRecordKey,
         opinion: SignalOpinionCategory,
         signal_types: t.Iterable[t.Type[SignalType]],
-    ) -> None:
+    ) -> bool:
         """
         Store our opinion in the record's local state, as not yet synced.
 
         See RecordLocalState.set_opinion.
+        """
+        now = int(time.time())
+        return bool(
+            self._update_record_local(
+                collab_name,
+                key,
+                lambda local: local.set_opinion(opinion, signal_types, now),
+                missing_ok=False,
+            )
+        )
+
+    def exchange_mark_opinion_synced(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+    ) -> None:
+        """Mark the stored opinion synced, if it's still this one."""
+
+        def mark(local: RecordLocalState) -> None:
+            # A label stored while the match was being sent stays unsynced
+            if local.opinion == opinion.name:
+                local.opinion_synced = True
+
+        self._update_record_local(collab_name, key, mark, missing_ok=True)
+
+    def _update_record_local(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        update: t.Callable[[RecordLocalState], _T],
+        *,
+        missing_ok: bool,
+    ) -> t.Optional[_T]:
+        """
+        Apply update to a record's local state and save it.
+
+        Returns what update returned. A missing record raises KeyError, or
+        with missing_ok returns None.
         """
         record_cls = self._api_cls_for(collab_name).get_record_cls()
         db_key = record_key_to_str(key).encode()
         with self._open_exchange_data(collab_name) as db:
             raw = db.get(db_key)
             if raw is None:
+                if missing_ok:
+                    return None
                 raise KeyError(
                     f"No data for key {key!r} in collaboration {collab_name!r}"
                 )
             record = _load_record(raw, record_cls)
-            record.local.set_opinion(opinion, signal_types, int(time.time()))
+            ret = update(record.local)
             db[db_key] = _dump_record(record)
+            return ret
 
     def _open_exchange_uploads(self, name: str) -> t.Any:
         self.exchange_uploads_dir.mkdir(parents=True, exist_ok=True)

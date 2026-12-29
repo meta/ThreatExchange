@@ -218,6 +218,14 @@ class SignalTypeIndexBuildCheckpoint:
         return cls(last_item_timestamp=-1, last_item_id=-1, total_hash_count=0)
 
 
+@dataclass(frozen=True)
+class SignalIndexAndCheckpoint:
+    """A built index, and the checkpoint that it was built up to."""
+
+    index: SignalTypeIndex[int]
+    checkpoint: SignalTypeIndexBuildCheckpoint
+
+
 class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
     """
     Interface for accessing index objects.
@@ -233,16 +241,50 @@ class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
     properly implemented SignalType.
     """
 
-    @abc.abstractmethod
+    def get_current_signal_type_index(
+        self, signal_type: t.Type[SignalType]
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
+        """
+        Return the built index for this SignalType with its checkpoint.
+
+        Returns None if there is no index.
+
+        Implement this: it will be required (abstract) in 2.x.x. The index and
+        checkpoint must be from the same build, even if the index is replaced
+        during the call.
+
+        The default is for stores that only have the deprecated getters. It
+        can't promise that, because the index can be replaced between the two
+        calls. It raises NotImplementedError if the store doesn't have them.
+        """
+        # The checkpoint has to be first. If the index is replaced in between,
+        # the new index gets the old checkpoint, and a caller that polls for
+        # changes loads it again. The other way around, the old index would
+        # look current until the next build.
+        checkpoint = self.get_last_index_build_checkpoint(signal_type)
+        if checkpoint is None:
+            return None
+        index = self.get_signal_type_index(signal_type)
+        if index is None:
+            return None
+        return SignalIndexAndCheckpoint(index, checkpoint)
+
+    # Deprecated: use get_current_signal_type_index(). To be removed in 2.x.x
     def get_signal_type_index(
         self,
         signal_type: t.Type[SignalType],
     ) -> t.Optional[SignalTypeIndex[int]]:
         """
+        Deprecated: use and implement get_current_signal_type_index() instead.
+
         Return the built index for this SignalType.
 
         For OMM, the indexed values are the ids of BankedContent
         """
+        raise NotImplementedError(
+            f"{type(self).__name__} doesn't implement get_signal_type_index(), "
+            "which is deprecated: use get_current_signal_type_index()"
+        )
 
     @abc.abstractmethod
     def store_signal_type_index(
@@ -255,13 +297,20 @@ class ISignalTypeIndexStore(metaclass=abc.ABCMeta):
         Persists the signal type index, potentially replacing a previous version.
         """
 
-    @abc.abstractmethod
+    # Deprecated: use get_current_signal_type_index(). To be removed in 2.x.x
     def get_last_index_build_checkpoint(
         self, signal_type: t.Type[SignalType]
     ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
         """
-        Returns chekpoint for last index build if it exists
+        Deprecated: use and implement get_current_signal_type_index() instead.
+
+        Returns checkpoint for last index build if it exists
         """
+        raise NotImplementedError(
+            f"{type(self).__name__} doesn't implement "
+            "get_last_index_build_checkpoint(), which is deprecated: "
+            "use get_current_signal_type_index()"
+        )
 
 
 @dataclass
@@ -495,7 +544,7 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         key: TUpdateRecordKey,
         opinion: SignalOpinionCategory,
         signal_types: t.Iterable[t.Type[SignalType]],
-    ) -> None:
+    ) -> bool:
         """
         Store our own opinion of a fetched record, to share with the exchange.
 
@@ -507,8 +556,29 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         replaces an opinion already stored, whether shared or not: a match
         is shared once, and feedback says more than a match does.
 
+        Returns whether the record's opinion is now this one, not yet
+        shared. For ON_PLATFORM, that includes a match stored earlier that
+        hasn't been shared, so matching again retries it.
+
         Optional and experimental: it's being tried out in the CLI, so other
         implementations may not support it yet, and it may change.
+        """
+        raise NotImplementedError
+
+    def exchange_mark_opinion_synced(
+        self,
+        collab_name: str,
+        key: TUpdateRecordKey,
+        opinion: SignalOpinionCategory,
+    ) -> None:
+        """
+        Record that the exchange accepted our opinion of a record.
+
+        Does nothing if the stored opinion is no longer this one, for example
+        because a label replaced a match while it was being sent, or if the
+        record is gone.
+
+        Optional and experimental, like exchange_set_opinion.
         """
         raise NotImplementedError
 

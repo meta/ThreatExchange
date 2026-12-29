@@ -29,11 +29,12 @@ class TestRawTextSignal(SignalTypeAutoTest):
             ("", "", True, 0),  # Empty strings match
             ("a", "a", True, 0),  # Identical single-character match
             ("a", "b", False, 1),  # Single-character mismatch
-            ("aaaaaaaaaa", "a", False, 9),  # Longer string doesn't match shorter
-            ("a", "aaaaaaaaa", False, 8),  # Shorter string doesn't match longer
-            ("a a a a a a a a a", "aaaaaaaaa", True, 0),  # Normalization removes spaces
-            ("a" * 19, "a" * 18 + "b", False, 1),  # Fails threshold 95%
-            ("a" * 20, "a" * 19 + "b", True, 1),  # Meets threshold with 20 chars
+            ("abcdefghij", "a", False, 9),  # Longer string doesn't match shorter
+            ("a", "abcdefghi", False, 8),  # Shorter string doesn't match longer
+            ("a b c d e f g h i", "abcdefghi", True, 0),  # Normalization removes spaces
+            ("sooooooo cool", "so o cool", True, 0),  # Repeats are collapsed
+            ("ab" * 9 + "a", "ab" * 9 + "c", False, 1),  # Fails threshold 95%
+            ("ab" * 10, "ab" * 9 + "ac", True, 1),  # Meets threshold with 20 chars
             # Case is ignored, and a small edit still matches
             (
                 "The quick brown fox jumps over the lazy dog",
