@@ -76,7 +76,7 @@ def test_reopens_previous_release_state(
 
     query = tmp_path / "query.txt"
 
-    def assert_matches() -> None:
+    def assert_matches(pdq_miss_output: str = "") -> None:
         for signal_type, content_type, signals, miss, score in cases:
             mode = () if signal_type == "raw_text" else ("-H",)
             args = ("match", *mode, "-S", signal_type, content_type, str(query))
@@ -86,7 +86,8 @@ def test_reopens_previous_release_state(
                     f"{signal_type} {score} (CompatSmoke) INVESTIGATION_SEED"
                 )
             query.write_text(miss, encoding="utf-8")
-            assert cli.cli_call(*args).strip() == ""
+            expected = pdq_miss_output if signal_type == "pdq" else ""
+            assert cli.cli_call(*args).strip() == expected
 
     assert_matches()
 
@@ -106,4 +107,5 @@ def test_reopens_previous_release_state(
         "raw_text.index2",
         "video_md5.index2",
     ]
-    assert_matches()
+    # What was labeled now matches too
+    assert_matches("pdq 0 (CompatSmoke-CONFIRMED) POSITIVE_CLASS")
