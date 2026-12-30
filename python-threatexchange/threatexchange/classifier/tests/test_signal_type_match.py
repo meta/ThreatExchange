@@ -646,18 +646,15 @@ def test_classify_signals_same_as_their_content(
         video.write_text(str(i))
         contents += [
             (VideoContent.fromPath(video), [VideoMD5Signal, VideoSHA256Signal]),
-            (TextContent.fromStr(f" Some text, number {i}\n"), [RawTextSignal]),
-            (
-                URLContent.fromStr(f"https://example.invalid/{i}"),
-                [URLSignal, UrlMD5Signal],
-            ),
+            (URLContent.fromStr(f"https://example.invalid/{i}"), [UrlMD5Signal]),
         ]
     pairs = []
     for content, signal_types in contents:
         signals = {s: get_signal(s, content) for s in signal_types}
         store.add("A", signals)
         store.add("HALF", signals)
-        pairs.append((content, SignalsContent(signals)))
+        instances = [s.fromStr(signal) for s, signal in signals.items()]
+        pairs.append((content, SignalsContent(instances)))
 
     m = matcher(store, ratios={VideoMD5Signal: 0.5})
     results = [m.classify(from_signals) for _, from_signals in pairs]
@@ -675,25 +672,26 @@ def test_classify_signals_same_as_match_signals(store: FakeBankStore) -> None:
     for md5 in md5s:
         store.add("HALF", {VideoMD5Signal: md5})
     m = matcher(store)
-    results = [
+    results = []
+    for md5 in md5s:
+        signal = VideoMD5Signal.fromStr(md5)
         # SHA256 has no index, so it doesn't affect the draw
-        m.classify(SignalsContent({VideoMD5Signal: md5, VideoSHA256Signal: SHA256}))
-        for md5 in md5s
-    ]
-    assert [summary(r) for r in results] == [
-        summary(m.match_signals([VideoMD5Signal.fromStr(s)])) for s in md5s
-    ]
+        content = SignalsContent([signal, VideoSHA256Signal.fromStr(SHA256)])
+        results.append(m.classify(content))
+        assert summary(results[-1]) == summary(m.match_signals([signal]))
     assert {r.has_match for r in results} == {True, False}
 
 
 def test_classify_signals_filters(store: FakeBankStore) -> None:
     store.add("A", {VideoMD5Signal: MD5})
     b = store.add("B", {VideoSHA256Signal: SHA256})
-    content = SignalsContent({VideoMD5Signal: MD5, VideoSHA256Signal: SHA256})
+    content = SignalsContent(
+        [VideoMD5Signal.fromStr(MD5), VideoSHA256Signal.fromStr(SHA256)]
+    )
     # Disabled signal types are skipped. The signals' content types don't matter
     m = matcher(store, content_types=[], ratios={VideoMD5Signal: 0.0})
     assert ids(m.classify(content)) == {"B": [b]}
-    assert m.classify(SignalsContent({})).labels == {}
+    assert m.classify(SignalsContent([])).labels == {}
     # Ignore banks apply
     store.add("GLOBAL-IGNORE", {VideoMD5Signal: MD5})
     assert matcher(store).classify(content).labels == {}

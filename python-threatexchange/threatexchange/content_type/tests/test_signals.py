@@ -14,6 +14,8 @@ from threatexchange.content_type.url import URLContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
+from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 
@@ -22,18 +24,26 @@ PDQ = "0f" * 32
 
 
 def test_signals_content() -> None:
-    content = SignalsContent({VideoMD5Signal: MD5, PdqSignal: PDQ})
-    assert content.signals == {VideoMD5Signal: MD5, PdqSignal: PDQ}
+    md5, pdq = VideoMD5Signal.fromStr(MD5), PdqSignal.fromStr(PDQ)
+    # Any iterable
+    content = SignalsContent(s for s in [md5, pdq])
+    assert content.signals == {VideoMD5Signal: md5, PdqSignal: pdq}
     assert content.get_name() == "signals"
-    # The order doesn't matter
-    same = SignalsContent({PdqSignal: PDQ, VideoMD5Signal: MD5})
-    assert content == same
-    assert content != SignalsContent({VideoMD5Signal: MD5})
+    assert SignalsContent([]).signals == {}
 
 
-def test_signals_content_rejects_empty_signal() -> None:
-    with pytest.raises(ValueError, match="Empty pdq signal"):
-        SignalsContent({VideoMD5Signal: MD5, PdqSignal: ""})
+def test_signals_content_rejects_repeated_type() -> None:
+    with pytest.raises(ValueError, match="More than one video_md5 signal"):
+        SignalsContent([VideoMD5Signal.fromStr(MD5), VideoMD5Signal.fromStr("b" * 32)])
+
+
+@pytest.mark.parametrize("signal_type", [RawTextSignal, TrendQuerySignal, URLSignal])
+def test_signals_content_rejects_types_matched_against_text(
+    signal_type: type[SignalType],
+) -> None:
+    signal = signal_type.fromStr(signal_type.get_examples()[0])
+    with pytest.raises(ValueError, match="is matched against text"):
+        SignalsContent([signal])
 
 
 def test_get_signal_from_text() -> None:
@@ -65,9 +75,8 @@ def test_get_signal_from_photo(tmp_path: Path) -> None:
 
 
 def test_get_signal_from_signals() -> None:
-    content = SignalsContent({VideoMD5Signal: MD5, RawTextSignal: "Some text"})
+    content = SignalsContent([VideoMD5Signal.fromStr(MD5)])
     assert get_signal(VideoMD5Signal, content) == MD5
-    assert get_signal(RawTextSignal, content) == "Some text"
     assert get_signal(PdqSignal, content) == ""
 
 

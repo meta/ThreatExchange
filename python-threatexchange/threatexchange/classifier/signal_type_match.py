@@ -159,7 +159,7 @@ class SignalTypeMatchClassifier(Classifier):
         """
         Hash the content and match it against the banks.
 
-        SignalsContent is matched as in match_queries(), without hashing.
+        SignalsContent is matched as in match_signals(), without hashing.
 
         The coin flips are seeded as in match_signals(), so the same content
         gets the same result every time.
@@ -168,7 +168,7 @@ class SignalTypeMatchClassifier(Classifier):
         if content_type not in self.get_supported_content_types():
             raise ValueError(f"Unsupported content type: {content_type.get_name()}")
         if isinstance(content, SignalsContent):
-            return self.match_queries(content.signals)
+            return self.match_signals(content.signals.values())
 
         configs = self.signal_types.get_signal_type_configs()
         signals: t.Dict[t.Type[SignalType], str] = {}
