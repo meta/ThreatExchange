@@ -5,7 +5,6 @@ Content that is only known by its signals, and reading signals from any content.
 """
 
 from dataclasses import dataclass
-import types
 import typing as t
 
 from threatexchange.content_type.content_base import (
@@ -43,16 +42,6 @@ class SignalsContent(ContentType):
         for signal_type, signal in self.signals.items():
             if not signal:
                 raise ValueError(f"Empty {signal_type.get_name()} signal")
-        # A read-only copy, so changes to the caller's dict don't show up here
-        object.__setattr__(self, "signals", types.MappingProxyType(dict(self.signals)))
-
-    def __hash__(self) -> int:
-        # The generated one would fail, because mappings aren't hashable
-        return hash(frozenset(self.signals.items()))
-
-    def __reduce__(self) -> t.Tuple[t.Any, ...]:
-        # For pickle and copy, which don't support MappingProxyType
-        return type(self), (dict(self.signals),)
 
 
 def get_signal(signal_type: t.Type[SignalType], content: ContentType) -> str:

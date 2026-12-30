@@ -1,11 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import copy
-import dataclasses
 from pathlib import Path
-import pickle
 import random
-import typing as t
 
 from PIL import Image
 import pytest
@@ -18,7 +14,6 @@ from threatexchange.content_type.url import URLContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
-from threatexchange.signal_type.signal_base import SignalType
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 
@@ -33,27 +28,7 @@ def test_signals_content() -> None:
     # The order doesn't matter
     same = SignalsContent({PdqSignal: PDQ, VideoMD5Signal: MD5})
     assert content == same
-    assert hash(content) == hash(same)
     assert content != SignalsContent({VideoMD5Signal: MD5})
-
-
-def test_signals_content_is_read_only() -> None:
-    signals: t.Dict[t.Type[SignalType], str] = {VideoMD5Signal: MD5}
-    content = SignalsContent(signals)
-    signals[PdqSignal] = PDQ
-    assert content.signals == {VideoMD5Signal: MD5}
-    with pytest.raises(TypeError):
-        content.signals[PdqSignal] = PDQ  # type: ignore[index]
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        content.signals = signals  # type: ignore[misc]
-
-
-def test_signals_content_can_be_pickled_and_copied() -> None:
-    content = SignalsContent({VideoMD5Signal: MD5, PdqSignal: PDQ})
-    for other in (pickle.loads(pickle.dumps(content)), copy.deepcopy(content)):
-        assert other == content
-        with pytest.raises(TypeError):
-            other.signals[PdqSignal] = PDQ  # type: ignore[index]
 
 
 def test_signals_content_rejects_empty_signal() -> None:
