@@ -13,6 +13,7 @@ A test is skipped, not failed, when:
   * the hook it reads its cases from returns nothing
 """
 
+import dataclasses
 import io
 import pathlib
 import random
@@ -44,6 +45,23 @@ THashCompareCase = t.Union[
 TMatchesStrCase = THashCompareCase
 
 _C = t.TypeVar("_C")
+
+
+@dataclasses.dataclass
+class _IndexValue:
+    """An index value that is neither hashable nor orderable"""
+
+    name: str
+    number: int
+    tags: t.List[str]
+
+
+# Each makes a distinct value from the position of a signal
+_INDEX_VALUE_FACTORIES: t.Dict[str, t.Callable[[int], t.Any]] = {
+    # Offset, so that an index returning its own internal ids fails
+    "int": lambda i: 1_000_000 + i,
+    "dataclass": lambda i: _IndexValue(f"value {i}", i, [f"tag {i}"]),
+}
 
 
 class SignalTypeHashTest:
@@ -292,6 +310,34 @@ class SignalTypeAutoTest(SignalTypeHashTest):
             expected = {i for i, s in enumerate(signals) if compare(s, query)}
             actual = {m.metadata for m in index.query(query)}
             assert actual == expected, f"Query: {query!r}"
+
+    @pytest.mark.parametrize("value_type", _INDEX_VALUE_FACTORIES)
+    def test_index_value_types(self, value_type: str):
+        """
+        The index stores any type of value, and querying a signal returns its value.
+
+        Other values can be returned too, since other signals may be similar.
+        """
+        # (signal, query that matches it)
+        pairs = [(s, s) for s in self._sample_signals()]
+        if issubclass(self.TYPE, MatchesStr) and not issubclass(self.TYPE, FileHasher):
+            # These signals may be patterns that don't match their own text
+            pairs = [
+                (case[0], case[1])
+                for case in self._cases(
+                    self.get_matches_str_cases(), "get_matches_str_cases"
+                )
+                if len(case) < 3 or case[2]
+            ]
+        make_value = _INDEX_VALUE_FACTORIES[value_type]
+        index = self.TYPE.get_index_cls().build(
+            (signal, make_value(i)) for i, (signal, _) in enumerate(pairs)
+        )
+        for i, (_, query) in enumerate(pairs):
+            expected = make_value(i)
+            actual = [m.metadata for m in index.query(query)]
+            assert expected in actual, f"Query: {query!r}"
+            assert all(type(v) is type(expected) for v in actual), f"Query: {query!r}"
 
     # ==== Tests for specific interfaces ====
 
