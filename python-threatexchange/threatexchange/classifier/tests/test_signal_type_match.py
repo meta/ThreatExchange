@@ -17,6 +17,7 @@ from threatexchange.classifier.signal_type_match import (
 from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
+from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.content_type.text import TextContent
 from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
@@ -242,6 +243,11 @@ def ids(result: ClassificationResult[BankMatchInfo]) -> t.Dict[str, t.List[int]]
         bank: [m.bank_content_id for m in info.matches]
         for bank, info in result.labels.items()
     }
+
+
+def summary(result: ClassificationResult[BankMatchInfo]) -> t.Tuple[t.Any, str]:
+    """For comparing results: a similarity info without a distance has no =="""
+    return ids(result), str(result)
 
 
 @pytest.fixture
@@ -536,18 +542,27 @@ def test_supported_content_types(store: FakeBankStore) -> None:
     # Nothing hashes FileContent
     assert set(matcher(store).get_supported_content_types()) == {
         PhotoContent,
+        SignalsContent,
         TextContent,
         URLContent,
         VideoContent,
     }
     # Needs a signal type for the content type
     m = matcher(store, signal_types=[PdqSignal])
-    assert m.get_supported_content_types() == [PhotoContent]
+    assert m.get_supported_content_types() == [PhotoContent, SignalsContent]
     # Needs the content type to be installed and enabled
     m = matcher(store, content_types=[PhotoContent, TextContent])
-    assert m.get_supported_content_types() == [PhotoContent, TextContent]
+    assert m.get_supported_content_types() == [
+        PhotoContent,
+        TextContent,
+        SignalsContent,
+    ]
     m = matcher(store, disabled_content=[PhotoContent, URLContent])
-    assert m.get_supported_content_types() == [TextContent, VideoContent]
+    assert m.get_supported_content_types() == [
+        TextContent,
+        VideoContent,
+        SignalsContent,
+    ]
 
 
 def test_no_default_settings() -> None:
@@ -621,6 +636,67 @@ def test_classify_url(store: FakeBankStore) -> None:
     assert ids(m.classify(http)) == {"B": [b]}
 
 
+def test_classify_signals_same_as_their_content(
+    store: FakeBankStore, tmp_path: pathlib.Path
+) -> None:
+    store.add_bank("HALF", 0.5)
+    contents: t.List[t.Tuple[ContentType, t.List[t.Type[SignalType]]]] = []
+    for i in range(20):
+        video = tmp_path / f"{i}.mp4"
+        video.write_text(str(i))
+        contents += [
+            (VideoContent.fromPath(video), [VideoMD5Signal, VideoSHA256Signal]),
+            (URLContent.fromStr(f"https://example.invalid/{i}"), [UrlMD5Signal]),
+        ]
+    pairs = []
+    for content, signal_types in contents:
+        signals = {s: get_signal(s, content) for s in signal_types}
+        store.add("A", signals)
+        store.add("HALF", signals)
+        instances = [s.fromStr(signal) for s, signal in signals.items()]
+        pairs.append((content, SignalsContent(instances)))
+
+    m = matcher(store, ratios={VideoMD5Signal: 0.5})
+    results = [m.classify(from_signals) for _, from_signals in pairs]
+    assert [summary(r) for r in results] == [
+        summary(m.classify(content)) for content, _ in pairs
+    ]
+    assert all("A" in r.labels for r in results)
+    # The bank coin flip has the same seed
+    assert {"HALF" in r.labels for r in results} == {True, False}
+
+
+def test_classify_signals_same_as_match_signals(store: FakeBankStore) -> None:
+    store.add_bank("HALF", 0.5)
+    md5s = [f"{i:032x}" for i in range(20)]
+    for md5 in md5s:
+        store.add("HALF", {VideoMD5Signal: md5})
+    m = matcher(store)
+    results = []
+    for md5 in md5s:
+        signal = VideoMD5Signal.fromStr(md5)
+        # SHA256 has no index, so it doesn't affect the draw
+        content = SignalsContent([signal, VideoSHA256Signal.fromStr(SHA256)])
+        results.append(m.classify(content))
+        assert summary(results[-1]) == summary(m.match_signals([signal]))
+    assert {r.has_match for r in results} == {True, False}
+
+
+def test_classify_signals_filters(store: FakeBankStore) -> None:
+    store.add("A", {VideoMD5Signal: MD5})
+    b = store.add("B", {VideoSHA256Signal: SHA256})
+    content = SignalsContent(
+        [VideoMD5Signal.fromStr(MD5), VideoSHA256Signal.fromStr(SHA256)]
+    )
+    # Disabled signal types are skipped. The signals' content types don't matter
+    m = matcher(store, content_types=[], ratios={VideoMD5Signal: 0.0})
+    assert ids(m.classify(content)) == {"B": [b]}
+    assert m.classify(SignalsContent([])).labels == {}
+    # Ignore banks apply
+    store.add("GLOBAL-IGNORE", {VideoMD5Signal: MD5})
+    assert matcher(store).classify(content).labels == {}
+
+
 def test_classify_content_type_without_backing(store: FakeBankStore) -> None:
     class BareContent(ContentType):
         pass
@@ -631,7 +707,7 @@ def test_classify_content_type_without_backing(store: FakeBankStore) -> None:
             return [BareContent]
 
     m = matcher(store, signal_types=[BareSignal], content_types=[BareContent])
-    assert m.get_supported_content_types() == []
+    assert m.get_supported_content_types() == [SignalsContent]
     with pytest.raises(ValueError, match="Unsupported content type"):
         m.classify(BareContent())
 
@@ -673,7 +749,7 @@ def test_classify_extension_content_type(
     audio.write_text("beep")
     a = store.add("A", {AudioSignal: "audio beep"})
     m = matcher(store, signal_types=[AudioSignal], content_types=[AudioContent])
-    assert m.get_supported_content_types() == [AudioContent]
+    assert m.get_supported_content_types() == [AudioContent, SignalsContent]
     assert ids(m.classify(AudioContent.fromPath(audio))) == {"A": [a]}
 
 

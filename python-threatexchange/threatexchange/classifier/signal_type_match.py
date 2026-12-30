@@ -7,6 +7,7 @@ This is the hash -> index -> bank loop as a Classifier, where the labels are
 the names of the banks that matched. The indices map signals to bank content
 ids (see ISignalTypeIndexStore). A lookup:
 1. Hashes the content with each enabled signal type that supports it.
+   SignalsContent already holds its signals, so nothing is hashed.
 2. Drops the signals of types that are disabled, or that lose the coin flip on
    the type's enabled_ratio (SignalTypeConfig.enabled_for_signal). There is one
    draw per signal.
@@ -32,6 +33,7 @@ from threatexchange.content_type.content_base import (
     FileBackedContent,
     StrBackedContent,
 )
+from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.signal_type.index import (
     NO_DISTANCE_STR,
     SignalSimilarityInfo,
@@ -41,7 +43,6 @@ from threatexchange.signal_type.signal_base import (
     FileHasher,
     MatchesStr,
     SignalType,
-    TextHasher,
 )
 from threatexchange.storage.interfaces import (
     BankConfig,
@@ -117,18 +118,21 @@ class SignalTypeMatchClassifier(Classifier):
 
     def get_supported_content_types(self) -> t.List[t.Type[ContentType]]:
         """
-        The enabled content types that an enabled signal type can hash.
+        The enabled content types that an enabled signal type can hash,
+        and SignalsContent.
 
         Types without a backing base have no instances to classify, so
-        they're left out.
+        they're left out. SignalsContent is always supported: it isn't in the
+        config store, because it's not a type to enable or disable.
         """
-        return [
+        supported: t.List[t.Type[ContentType]] = [
             config.content_type
             for config in self.content_types.get_content_type_configs().values()
             if config.enabled
             and issubclass(config.content_type, (FileBackedContent, StrBackedContent))
             and self._get_signal_types(config.content_type)
         ]
+        return supported + [SignalsContent]
 
     def _get_signal_types(
         self, content_type: t.Type[ContentType]
@@ -155,12 +159,16 @@ class SignalTypeMatchClassifier(Classifier):
         """
         Hash the content and match it against the banks.
 
+        SignalsContent is matched as in match_signals(), without hashing.
+
         The coin flips are seeded as in match_signals(), so the same content
         gets the same result every time.
         """
         content_type = type(content)
         if content_type not in self.get_supported_content_types():
             raise ValueError(f"Unsupported content type: {content_type.get_name()}")
+        if isinstance(content, SignalsContent):
+            return self.match_signals(content.signals.values())
 
         configs = self.signal_types.get_signal_type_configs()
         signals: t.Dict[t.Type[SignalType], str] = {}
@@ -170,7 +178,7 @@ class SignalTypeMatchClassifier(Classifier):
             current = self.indices.get_current_signal_type_index(signal_type)
             if current is None:
                 continue
-            signal = _get_signal(signal_type, content)
+            signal = get_signal(signal_type, content)
             if signal and configs[signal_type.get_name()].enabled_for_signal(signal):
                 signals[signal_type] = signal
                 indices[signal_type] = current.index
@@ -305,20 +313,3 @@ def _is_closer(a: SignalSimilarityInfo, b: SignalSimilarityInfo) -> bool:
         return a < b
     except TypeError:
         return False  # Not every similarity info can be ordered
-
-
-def _get_signal(signal_type: t.Type[SignalType], content: ContentType) -> str:
-    """
-    Return what to query the signal type's index with.
-
-    That is empty if the content has no signal of this type, for example a
-    photo below the PDQ quality threshold.
-    """
-    if isinstance(content, StrBackedContent):
-        if issubclass(signal_type, MatchesStr):
-            return content.value  # Matched against the text itself, not a hash of it
-        assert issubclass(signal_type, TextHasher)
-        return signal_type.hash_from_str(content.value)
-    assert isinstance(content, FileBackedContent)
-    assert issubclass(signal_type, FileHasher)
-    return signal_type.hash_from_file(content.path)
