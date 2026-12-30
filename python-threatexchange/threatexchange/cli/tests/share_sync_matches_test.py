@@ -172,7 +172,7 @@ def test_sync_all_and_debug(
     assert "raise RuntimeError" in err
 
     fail.on = False
-    out, err_lines, code = _sync(te_cli, capsys, "-A")
+    out, err_lines, code = _sync(te_cli, capsys, "-P")
     assert (out, code) == ("EX matches: 1 shared\nTotal matches: 1 shared\n", 0)
     assert err_lines == [f'EX: shared match ["pdq", "{A_PDQ}"]']
 
@@ -300,7 +300,7 @@ def test_sync_uploads_and_matches(
     _edit(te_cli, tmp_path, "EX", "--share-uploads")
     # Far from A_PDQ: labeling a match would replace the pending match
     te_cli.cli_call("label", "confirmed", "--bank", "-e", "EX", "pdq", FAR_PDQ)
-    out, err, code = _sync(te_cli, capsys, "--all")
+    out, err, code = _sync(te_cli, capsys, "--print-each")
     assert (out, code) == (
         "EX uploads: 1 uploaded\n"
         "EX matches: 1 shared\n"

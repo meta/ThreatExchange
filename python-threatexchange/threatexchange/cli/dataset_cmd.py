@@ -436,29 +436,29 @@ class DatasetShareSyncCommand(command_base.Command):
             help="only share these kinds of things",
         )
         ap.add_argument(
-            "--all",
-            "-A",
+            "--print-each",
+            "-P",
             action="store_true",
             help="also print each thing that was shared, on stderr",
         )
         ap.add_argument(
             "--debug",
             action="store_true",
-            help="like --all, and print the traceback of each failure",
+            help="like --print-each, and print the traceback of each failure",
         )
 
     def __init__(
         self,
         exchange: t.Optional[t.Sequence[str]] = None,
         only: t.Optional[t.Sequence[str]] = None,
-        all: bool = False,
+        print_each: bool = False,
         debug: bool = False,
     ) -> None:
         super().__init__()
         self.exchange = exchange
         self.kinds = set(only or self._KINDS)
         self.debug = debug
-        self.all = all or debug
+        self.print_each = print_each or debug
 
     def execute(self, settings: CLISettings) -> None:
         lines: t.List[str] = []
@@ -519,7 +519,7 @@ class DatasetShareSyncCommand(command_base.Command):
         self._print_error(exchange, what, error)
 
     def _uploaded(self, exchange: str, signal: SignalUpload) -> None:
-        if self.all:
+        if self.print_each:
             state = "uploaded"
             if signal.state == UploadState.UNSUPPORTED:
                 state = "unsupported"
@@ -534,7 +534,7 @@ class DatasetShareSyncCommand(command_base.Command):
         self._print_error(exchange, what, error)
 
     def _match_shared(self, exchange: str, match: UnsyncedOpinion) -> None:
-        if self.all:
+        if self.print_each:
             self.stderr(f"{exchange}: shared match {record_key_to_str(match.key)}")
 
 
