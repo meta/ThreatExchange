@@ -45,6 +45,15 @@ class BankContentConfig(_BankContentConfig):
     note: t.Optional[str] = None
 
 
+# TODO: This is in pytx since #2172. Remove this version once that's released
+@dataclass(frozen=True)
+class SignalIndexAndCheckpoint:
+    """A built index, and the checkpoint that it was built up to."""
+
+    index: SignalTypeIndex[int]
+    checkpoint: SignalTypeIndexBuildCheckpoint
+
+
 class IFlaskUnifiedStore(
     _IUnifiedStore,
     metaclass=abc.ABCMeta,
@@ -53,27 +62,23 @@ class IFlaskUnifiedStore(
     All the store classes combined into one interface, extended with OMM-specific hooks.
     """
 
+    # TODO: Replace with pytx's get_current_signal_type_index() once it's released
     def get_signal_type_index_with_checkpoint(
-        self, signal_type: type[SignalType]
-    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
+        self, signal_type: t.Type[SignalType]
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
         """
-        Get the built index and the checkpoint it was built from.
+        Return the built index for this SignalType with its checkpoint, if any.
 
-        Returns None if there is no index.
-
-        By default this reads the checkpoint before and after the index, and
-        also returns None if it changed. That misses a replacement that ends up
-        with the same checkpoint, and can't help a store that saves the two
-        separately. Stores that can read both from one snapshot should override
-        this.
+        Stores should override this and return both from the same build. This
+        default can't promise that, because the index can be replaced between the
+        two calls. The checkpoint comes first, so that such a pair looks outdated
+        and is normally loaded again.
         """
         checkpoint = self.get_last_index_build_checkpoint(signal_type)
         index = self.get_signal_type_index(signal_type)
-        if index is None or checkpoint is None:
+        if checkpoint is None or index is None:
             return None
-        if self.get_last_index_build_checkpoint(signal_type) != checkpoint:
-            return None
-        return index, checkpoint
+        return SignalIndexAndCheckpoint(index, checkpoint)
 
     # TODO: Merge into pytx, remove this version
     @abc.abstractmethod

@@ -32,7 +32,6 @@ from sqlalchemy import (
     UniqueConstraint,
     BigInteger,
     event,
-    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import OID
@@ -455,135 +454,150 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
 
     serialized_index_large_object_oid: Mapped[int | None] = mapped_column(OID)
 
-    @classmethod
-    def get_current(cls, session: Session, signal_type: str) -> t.Self | None:
-        """Ignore dangling index records (see #1673)."""
-        return session.scalar(
-            select(cls)
-            .where(
-                cls.signal_type == signal_type,
-                text(
-                    "serialized_index_large_object_oid IN "
-                    "(SELECT oid FROM pg_largeobject_metadata)"
-                ),
-            )
-            .execution_options(populate_existing=True)
-        )
-
     def index_lobj_exists(self, session: t.Optional[Session] = None) -> bool:
-        """Check the specific object referenced by this record."""
+        """
+        Return true if the index lobj exists and load_signal_index should work.
+
+        In normal operation, this should always return true. However,
+        we've observed in github.com/meta/ThreatExchange/issues/1673
+        that some partial failure is possible. This can be used to
+        detect that condition. An index build can't cause it anymore, but the db
+        may still have such a record from before, or from a backup without lobjs.
+
+        Uses the read replica by default. Pass a write session when
+        checking existence as part of a write operation (e.g. commit_signal_index).
+        """
         if session is None:
             session = get_read_session()
         count = session.execute(
-            text("SELECT count(1) FROM pg_largeobject_metadata WHERE oid = :oid"),
-            {"oid": self.serialized_index_large_object_oid},
+            text(
+                "SELECT count(1) FROM pg_largeobject_metadata "
+                + f"WHERE oid = {self.serialized_index_large_object_oid};"
+            )
         ).scalar_one()
         return count == 1
 
-    def set_signal_index(
+    def commit_signal_index(
         self, index: SignalTypeIndex[int], checkpoint: SignalTypeIndexBuildCheckpoint
     ) -> t.Self:
-        """Stage the index and checkpoint in the caller's write transaction."""
-        serialize_start_time = time.time()
-        session = get_write_session()
-        with tempfile.TemporaryDirectory() as directory:
-            path = os.path.join(directory, "index")
-            with open(path, "wb") as tmpfile:
-                self._log("serializing index to tmpfile %s", path)
-                index.serialize(tmpfile)
-                size = tmpfile.tell()
-            size_str = _human_friendly_bytesize(size)
-            self._log(
-                "finished writing to tmpfile, %d signals %s bytes took %s",
-                checkpoint.total_hash_count,
-                size_str,
-                duration_to_human_str(time.time() - serialize_start_time),
-            )
-
-            # Publish the row and unlink the old object in the same transaction.
-            store_start_time = time.time()
-            raw_conn = session.connection().connection
-            l_obj = raw_conn.lobject(0, "wb", 0, path)
-            self._log(
-                "imported tmpfile as lobject oid %d took %s",
-                l_obj.oid,
-                duration_to_human_str(time.time() - store_start_time),
-            )
-
-            if self.serialized_index_large_object_oid is not None:
-                if self.index_lobj_exists(session=session):
-                    old_obj = raw_conn.lobject(
-                        self.serialized_index_large_object_oid, "n"
-                    )
-                    self._log("deallocating old lobject %d", old_obj.oid)
-                    old_obj.unlink()
-                else:
-                    self._log(
-                        "old lobject %d doesn't exist? "
-                        + "This might be a previous partial failure",
-                        self.serialized_index_large_object_oid,
-                        level=logging.WARNING,
-                    )
-
+        """Replaces the index. Readers get the old one until the caller commits."""
         self.updated_to_id = checkpoint.last_item_id
         self.updated_to_ts = checkpoint.last_item_timestamp
         self.signal_count = checkpoint.total_hash_count
-        self.serialized_index_large_object_oid = l_obj.oid
+
+        serialize_start_time = time.time()
+        with tempfile.NamedTemporaryFile("wb", delete=False) as tmpfile:
+            self._log("serializing index to tmpfile %s", tmpfile.name)
+            index.serialize(t.cast(t.BinaryIO, tmpfile.file))
+            size = tmpfile.tell()
+        size_str = _human_friendly_bytesize(size)
         self._log(
-            "staged new index, %d signals %s took %s",
+            "finished writing to tmpfile, %d signals %s bytes took %s",
+            self.signal_count,
+            size_str,
+            duration_to_human_str(time.time() - serialize_start_time),
+        )
+
+        store_start_time = time.time()
+        # Deep dark magic - direct access postgres large object API
+        # This is the write session's own connection, so the lobj changes are in
+        # the same transaction as the record, and are committed together with it
+        raw_conn = get_write_session().connection().connection
+        l_obj = raw_conn.lobject(0, "wb", 0, tmpfile.name)
+        self._log(
+            "imported tmpfile as lobject oid %d took %s",
+            l_obj.oid,
+            duration_to_human_str(time.time() - store_start_time),
+        )
+        if self.serialized_index_large_object_oid is not None:
+            if self.index_lobj_exists(session=get_write_session()):
+                old_obj = raw_conn.lobject(self.serialized_index_large_object_oid, "n")
+                self._log("deallocating old lobject %d", old_obj.oid)
+                old_obj.unlink()
+            else:
+                self._log(
+                    "old lobject %d doesn't exist? "
+                    + "This might be a previous partial failure",
+                    self.serialized_index_large_object_oid,
+                    level=logging.WARNING,
+                )
+
+        self.serialized_index_large_object_oid = l_obj.oid
+        db.session.add(self)
+
+        self._log(
+            "stored new index, %d signals %s took %s",
             self.signal_count,
             size_str,
             duration_to_human_str(time.time() - serialize_start_time),
             level=logging.INFO,
         )
 
+        try:
+            os.unlink(tmpfile.name)
+        except Exception:
+            self._log(
+                "failed to clean up tmpfile %s!", tmpfile.name, level=logging.ERROR
+            )
+        self._log("cleaned up tmpfile")
+
         return self
 
-    @classmethod
-    def load_signal_index(
-        cls, signal_type: str
-    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
-        """Load the index and its checkpoint from the same PostgreSQL snapshot."""
+    def load_signal_index(self, session: Session) -> SignalTypeIndex[int]:
+        """
+        Reads the serialized index via large object API, and closes the session.
+
+        It has to be the session that read this record, so that the lobj comes
+        from the same db (including replicas), and it has to use REPEATABLE READ.
+
+        A rebuild deletes the old lobj, maybe right after we've read its ID. With
+        REPEATABLE READ, all queries in the transaction see the db as it was at
+        the first one. So we can still download the old lobj, even if a rebuild
+        is committed in the meantime.
+
+        A read replica can still cancel the download if it holds up replication
+        for too long (see max_standby_streaming_delay).
+        """
+        oid = self.serialized_index_large_object_oid
+        assert oid is not None
+        # If we were being fully proper, we would get the SignalType
+        # class and use that index to compare them. However, every existing
+        # index as of 10/2/2023 is using pickle, which will produce the right
+        # class no matter which interface we call it on.
+        # I'm sorry future debugger finding this comment.
         load_start_time = time.time()
+        raw_conn = session.connection().connection
+        l_obj = raw_conn.lobject(oid, "rb")
+
         with tempfile.NamedTemporaryFile("rb") as tmpfile:
-            with Session(db.engines["read"]) as session:
-                conn = session.connection(
-                    execution_options={"isolation_level": "REPEATABLE READ"}
-                )
-                record = cls.get_current(session, signal_type)
-                if record is None:
-                    return None
-                checkpoint = record.as_checkpoint()
-
-                # export() opens by oid. Keep the snapshot that selected it
-                # until the download finishes, even if a rebuild unlinks it.
-                oid = record.serialized_index_large_object_oid
-                assert oid is not None
-                conn.connection.lobject(oid, "n").export(tmpfile.name)
-
+            self._log("importing lobject oid %d to tmpfile %s", l_obj.oid, tmpfile.name)
+            l_obj.export(tmpfile.name)
+            # Deserializing can be slow, and doesn't need the transaction
+            session.close()
             tmpfile.seek(0, io.SEEK_END)
-            record._log(
+            self._log(
                 "downloading %s to tmpfile took %s",
                 _human_friendly_bytesize(tmpfile.tell()),
                 duration_to_human_str(time.time() - load_start_time),
             )
             tmpfile.seek(0)
+
             deserialize_start = time.time()
             index = t.cast(
                 SignalTypeIndex[int],
                 SignalTypeIndex.deserialize(t.cast(t.BinaryIO, tmpfile.file)),
             )
-            record._log(
+            self._log(
                 "deserialize took %s",
                 duration_to_human_str(time.time() - deserialize_start),
             )
 
-        record._log(
+        self._log(
             "loading signal index took %s",
             duration_to_human_str(time.time() - load_start_time),
             level=logging.INFO,
         )
-        return index, checkpoint
+        return index
 
     def as_checkpoint(self) -> SignalTypeIndexBuildCheckpoint:
         return SignalTypeIndexBuildCheckpoint(

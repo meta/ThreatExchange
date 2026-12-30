@@ -111,8 +111,8 @@ class _SignalIndexInMemoryCache:
         now = time.time()
         curr_checkpoint = store.get_last_index_build_checkpoint(self.signal_type)
         if curr_checkpoint is not None and self.checkpoint != curr_checkpoint:
-            result = store.get_signal_type_index_with_checkpoint(self.signal_type)
-            if result is None:
+            current = store.get_signal_type_index_with_checkpoint(self.signal_type)
+            if current is None:
                 app: Flask = get_apscheduler().app
                 app.logger.error(
                     "CachedIndex[%s] index checkpoint(%r)"
@@ -122,8 +122,8 @@ class _SignalIndexInMemoryCache:
                 )
                 return
 
-            # May be newer than curr_checkpoint if a rebuild happened in between
-            self.index, self.checkpoint = result
+            self.index = current.index
+            self.checkpoint = current.checkpoint
 
             # Force garbage collection to reclaim memory and attempt to free pages
             trim_process_memory(current_app.logger, "Matcher")

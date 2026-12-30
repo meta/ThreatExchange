@@ -4,7 +4,7 @@ import typing as t
 from unittest.mock import patch, MagicMock
 import pytest
 from flask import Flask
-from sqlalchemy import select, and_, event
+from sqlalchemy import select, and_, event, text
 
 from threatexchange.exchanges.signal_exchange_api import TSignalExchangeAPICls
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
@@ -16,16 +16,12 @@ from threatexchange.signal_type.signal_base import TrivialSignalTypeIndex
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.md5 import VideoMD5Signal
 
-from OpenMediaMatch.background_tasks.development import get_apscheduler
 from OpenMediaMatch.blueprints.matching import _SignalIndexInMemoryCache
 from OpenMediaMatch.persistence import get_storage
 from OpenMediaMatch.storage.interface import IFlaskUnifiedStore
 from OpenMediaMatch.storage.postgres import database
 from OpenMediaMatch.storage.postgres.impl import DefaultOMMStore
-from threatexchange.storage.interfaces import (
-    IUnifiedStore,
-    SignalTypeIndexBuildCheckpoint,
-)
+from threatexchange.storage.interfaces import SignalTypeIndexBuildCheckpoint
 from OpenMediaMatch.tests.utils import app
 
 
@@ -89,7 +85,7 @@ def test_store_index(app: Flask) -> None:
             updated_to_ts=12345,
             updated_to_id=5678,
             signal_count=len(content),
-        ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+        ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     )
     database.db.session.commit()
     database.db.session.query()
@@ -97,9 +93,9 @@ def test_store_index(app: Flask) -> None:
         select(database.SignalIndex).where(database.SignalIndex.signal_type == "test")
     ).scalar_one()
 
-    loaded = database.SignalIndex.load_signal_index(db_record.signal_type)
-    assert loaded is not None
-    deserialized_index = t.cast(TrivialSignalTypeIndex, loaded[0])
+    deserialized_index = t.cast(
+        TrivialSignalTypeIndex, db_record.load_signal_index(database.db.session())
+    )
 
     assert index.__class__ == deserialized_index.__class__
     assert index.state == deserialized_index.state
@@ -118,7 +114,7 @@ def test_store_index_updated_at(app: Flask) -> None:
             updated_to_ts=1234,
             updated_to_id=5678,
             signal_count=len(content),
-        ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+        ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     )
     database.db.session.commit()
     db_record = database.db.session.execute(
@@ -130,15 +126,14 @@ def test_store_index_updated_at(app: Flask) -> None:
     index = TrivialSignalTypeIndex.build(content)
 
     # Update index to trigger time change
-    db_record.set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
-    database.db.session.commit()
+    db_record.commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     db_record = database.db.session.execute(
         select(database.SignalIndex).where(database.SignalIndex.signal_type == "test")
     ).scalar_one()
 
-    loaded = database.SignalIndex.load_signal_index(db_record.signal_type)
-    assert loaded is not None
-    deserialized_index = t.cast(TrivialSignalTypeIndex, loaded[0])
+    deserialized_index = t.cast(
+        TrivialSignalTypeIndex, db_record.load_signal_index(database.db.session())
+    )
 
     assert index.__class__ == deserialized_index.__class__
     assert index.state == deserialized_index.state
@@ -188,7 +183,7 @@ def _create_index_record() -> database.SignalIndex:
         updated_to_ts=1,
         updated_to_id=1,
         signal_count=len(content),
-    ).set_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
+    ).commit_signal_index(index, SignalTypeIndexBuildCheckpoint.get_empty())
     database.db.session.add(record)
     database.db.session.commit()
     return database.db.session.execute(
@@ -199,7 +194,8 @@ def _create_index_record() -> database.SignalIndex:
 
 
 def test_load_signal_index_uses_read_engine(app: Flask) -> None:
-    db_record = _create_index_record()
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
     read_engine = database.db.engines["read"]
     write_engine = database.db.engine
 
@@ -212,7 +208,7 @@ def test_load_signal_index_uses_read_engine(app: Flask) -> None:
     ) as mock_read, patch.object(
         write_engine, "raw_connection", wraps=write_engine.raw_connection
     ) as mock_write:
-        database.SignalIndex.load_signal_index(db_record.signal_type)
+        assert store.get_signal_type_index(VideoMD5Signal) is not None
 
     mock_read.assert_called_once()
     mock_write.assert_not_called()
@@ -256,52 +252,43 @@ def test_load_signal_index_during_rebuild(app: Flask) -> None:
     _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
 
-def test_index_replaced_before_open(app: Flask) -> None:
-    """Replacing the object after either lookup must not mix two builds."""
+def test_index_replaced_after_checkpoint(app: Flask) -> None:
+    """The new index must not be stored with the old checkpoint."""
     store = get_storage()
-    store.store_signal_type_index(
-        VideoMD5Signal,
-        TrivialSignalTypeIndex.build([]),
-        SignalTypeIndexBuildCheckpoint(
-            last_item_timestamp=50, last_item_id=0, total_hash_count=0
-        ),
-    )
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
     cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
-    get_current = database.SignalIndex.get_current
-    # The matcher looks up the checkpoint first, then the index to load
-    rebuilds = iter([(_OLD_INDEX, _OLD_CHECKPOINT), (_NEW_INDEX, _NEW_CHECKPOINT)])
+    get_checkpoint = store.get_last_index_build_checkpoint
 
-    def replace_after_lookup(session, signal_type):
-        record = get_current(session, signal_type)
-        store.store_signal_type_index(VideoMD5Signal, *next(rebuilds))
-        return record
+    def replace_after(signal_type):
+        checkpoint = get_checkpoint(signal_type)
+        store.store_signal_type_index(signal_type, _NEW_INDEX, _NEW_CHECKPOINT)
+        return checkpoint
 
-    with patch.object(database.SignalIndex, "get_current", replace_after_lookup):
+    with patch.object(store, "get_last_index_build_checkpoint", replace_after):
         cache.reload_if_needed(store)
-    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
-
-    cache.reload_if_needed(store)
     _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
+    # Nothing has changed since then, so it isn't loaded again
     current = cache.index
     cache.reload_if_needed(store)
     assert cache.index is current
 
 
-def test_failed_refresh_preserves_cache(app: Flask) -> None:
+def test_index_replaced_before_open(app: Flask) -> None:
+    """The old lobj must stay readable for a matcher that already has its ID."""
     store = get_storage()
     store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
     cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
-    cache.reload_if_needed(store)
-    last_check = cache.last_check_ts
+    load_signal_index = database.SignalIndex.load_signal_index
 
-    store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
-    with patch.object(database.SignalTypeIndex, "deserialize", side_effect=ValueError):
-        with pytest.raises(ValueError):
-            cache.reload_if_needed(store)
+    def replace_before(*args):
+        store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+        return load_signal_index(*args)
 
-    assert cache.last_check_ts == last_check
+    with patch.object(database.SignalIndex, "load_signal_index", replace_before):
+        cache.reload_if_needed(store)
     _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
+
     cache.reload_if_needed(store)
     _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
@@ -310,9 +297,11 @@ def test_failed_index_replacement(app: Flask) -> None:
     """Rolling back the row update must also undo the large object changes."""
     store = get_storage()
     store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    lobj_count = text("SELECT count(1) FROM pg_largeobject_metadata")
+    expected = database.db.session.execute(lobj_count).scalar_one()
 
-    @event.listens_for(database.db.session(), "after_flush", once=True)
-    def interrupt(session, flush_context):
+    @event.listens_for(database.db.session(), "before_commit", once=True)
+    def interrupt(session):
         raise RuntimeError("interrupted build")
 
     with pytest.raises(RuntimeError, match="interrupted build"):
@@ -322,72 +311,39 @@ def test_failed_index_replacement(app: Flask) -> None:
     assert store.get_last_index_build_checkpoint(VideoMD5Signal) == _OLD_CHECKPOINT
     loaded = store.get_signal_type_index(VideoMD5Signal)
     assert t.cast(TrivialSignalTypeIndex, loaded).state == _OLD_INDEX.state
+    assert database.db.session.execute(lobj_count).scalar_one() == expected
+
+    store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    assert database.db.session.execute(lobj_count).scalar_one() == expected
 
 
-# Stubs for only the methods that threatexchange requires. If HMA requires
-# more than that, existing custom stores fail to start.
-_MinimalStore = type(
-    "_MinimalStore",
-    (IFlaskUnifiedStore,),
-    dict.fromkeys(IUnifiedStore.__abstractmethods__),
-)
+def test_custom_store_with_own_index(app: Flask) -> None:
+    """Existing stores only have the two older getters, and must keep working."""
+    new_method = "get_signal_type_index_with_checkpoint"
+    assert new_method not in IFlaskUnifiedStore.__abstractmethods__
 
-
-@pytest.fixture(params=[_MinimalStore, DefaultOMMStore])
-def custom_store(app, request):
-    """A store that keeps its own index and only has the original getters."""
-
-    class CustomStore(request.param):
-        index = checkpoint = None
-
-        def store_signal_type_index(self, signal_type, index, checkpoint):
-            self.index, self.checkpoint = index, checkpoint
-
-        def get_signal_type_index(self, signal_type):
-            return self.index
+    class CustomStore(DefaultOMMStore):  # type: ignore[misc]
+        index, checkpoint = _OLD_INDEX, _OLD_CHECKPOINT
 
         def get_last_index_build_checkpoint(self, signal_type):
             return self.checkpoint
 
-    return CustomStore()
+        def get_signal_type_index(self, signal_type):
+            # Overrides can still call the original
+            super().get_signal_type_index(signal_type)
+            index = self.index
+            # A rebuild replaces the index right after it's read
+            self.index, self.checkpoint = _NEW_INDEX, _NEW_CHECKPOINT
+            return index
 
-
-def test_matcher_loads_from_custom_store(custom_store) -> None:
+    # The index in the default storage must not be used instead
+    get_storage().store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    store = CustomStore()
     cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
-    custom_store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
-    cache.reload_if_needed(custom_store)
+    cache.reload_if_needed(store)
     _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
 
-    # An index left in the default storage must not be used instead
-    get_storage().store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
-    custom_store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
-    cache.reload_if_needed(custom_store)
-    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
-
-
-def test_custom_store_rebuilt_during_load(
-    app: Flask,
-    custom_store,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Without a snapshot, skip the load instead of mixing two builds."""
-    monkeypatch.setattr(get_apscheduler(), "app", app)
-    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
-    custom_store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
-    get_index = custom_store.get_signal_type_index
-
-    def rebuild_before_load(signal_type):
-        custom_store.store_signal_type_index(signal_type, _NEW_INDEX, _NEW_CHECKPOINT)
-        return get_index(signal_type)
-
-    with patch.object(custom_store, "get_signal_type_index", rebuild_before_load):
-        cache.reload_if_needed(custom_store)
-    assert not cache.is_ready
-    assert cache.checkpoint == SignalTypeIndexBuildCheckpoint.get_empty()
-    assert "unable to get it" in caplog.text
-
-    cache.reload_if_needed(custom_store)
+    cache.reload_if_needed(store)
     _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
 

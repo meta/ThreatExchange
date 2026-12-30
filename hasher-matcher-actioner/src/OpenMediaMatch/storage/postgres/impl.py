@@ -14,7 +14,7 @@ import flask
 import flask_migrate
 
 from sqlalchemy import select, delete, func, Select, insert, update
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.expression import ClauseElement, Executable
 from sqlalchemy.ext.compiler import compiles
 
@@ -48,7 +48,11 @@ from threatexchange.storage.interfaces import (
     BankConfig,
     BankContentIterationItem,
 )
-from OpenMediaMatch.storage.interface import IFlaskUnifiedStore, BankContentConfig
+from OpenMediaMatch.storage.interface import (
+    IFlaskUnifiedStore,
+    BankContentConfig,
+    SignalIndexAndCheckpoint,
+)
 from OpenMediaMatch.storage.postgres import database, flask_utils
 from OpenMediaMatch.storage.postgres.database import (
     get_read_session,
@@ -57,6 +61,7 @@ from OpenMediaMatch.storage.postgres.database import (
 )
 
 
+@t.final
 class DefaultOMMStore(IFlaskUnifiedStore):
     """
     The default store for accessing persistent data on OMM.
@@ -66,7 +71,8 @@ class DefaultOMMStore(IFlaskUnifiedStore):
 
     In implementation, don't refer to DefaultOMMStore directly, but
     instead to the interfaces to allow future authors more ease in
-    extending.
+    extending. To store something elsewhere, implement IFlaskUnifiedStore
+    instead of subclassing this.
 
     Data is stored in a combination of:
       * Static config set by deployment (e.g. installed SignalTypes)
@@ -190,21 +196,37 @@ class DefaultOMMStore(IFlaskUnifiedStore):
     def get_signal_type_index(
         self, signal_type: type[SignalType]
     ) -> t.Optional[SignalTypeIndex[int]]:
-        result = database.SignalIndex.load_signal_index(signal_type.get_name())
-        return result[0] if result is not None else None
+        current = self._get_current_index(signal_type)
+        return None if current is None else current.index
 
     def get_signal_type_index_with_checkpoint(
         self, signal_type: type[SignalType]
-    ) -> tuple[SignalTypeIndex[int], SignalTypeIndexBuildCheckpoint] | None:
-        cls = type(self)
-        if (
-            cls.get_signal_type_index is not DefaultOMMStore.get_signal_type_index
-            or cls.get_last_index_build_checkpoint
-            is not DefaultOMMStore.get_last_index_build_checkpoint
-        ):
-            # A subclass may keep its index somewhere else, so use its getters
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
+        if type(self) is not DefaultOMMStore:
+            # final isn't enforced, and a subclass may store its index elsewhere
             return super().get_signal_type_index_with_checkpoint(signal_type)
-        return database.SignalIndex.load_signal_index(signal_type.get_name())
+        return self._get_current_index(signal_type)
+
+    def _get_current_index(
+        self, signal_type: type[SignalType]
+    ) -> t.Optional[SignalIndexAndCheckpoint]:
+        """Load the index and its checkpoint from the same build."""
+        with Session(database.db.engines["read"]) as session:
+            # load_signal_index() explains why. This can't use get_read_session(),
+            # since the level can only be set before a transaction's first query.
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            db_record = session.execute(
+                select(database.SignalIndex).where(
+                    database.SignalIndex.signal_type == signal_type.get_name()
+                )
+            ).scalar_one_or_none()
+
+            if db_record is None or not db_record.index_lobj_exists(session):
+                return None
+
+            checkpoint = db_record.as_checkpoint()
+            index = db_record.load_signal_index(session)
+            return SignalIndexAndCheckpoint(index, checkpoint)
 
     def store_signal_type_index(
         self,
@@ -223,16 +245,25 @@ class DefaultOMMStore(IFlaskUnifiedStore):
                 signal_type=signal_type.get_name(),
             )
             sesh.add(db_record)
-        db_record.set_signal_index(index, checkpoint)
+        db_record.commit_signal_index(index, checkpoint)
         sesh.commit()
 
     def get_last_index_build_checkpoint(
         self, signal_type: t.Type[SignalType]
     ) -> t.Optional[SignalTypeIndexBuildCheckpoint]:
-        record = database.SignalIndex.get_current(
-            get_read_session(), signal_type.get_name()
+        db_record = (
+            get_read_session()
+            .execute(
+                select(database.SignalIndex).where(
+                    database.SignalIndex.signal_type == signal_type.get_name()
+                )
+            )
+            .scalar_one_or_none()
         )
-        return record.as_checkpoint() if record is not None else None
+
+        if db_record is None or not db_record.index_lobj_exists():
+            return None
+        return db_record.as_checkpoint()
 
     # Collabs
     def exchange_update(
