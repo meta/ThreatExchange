@@ -8,6 +8,7 @@ https://developers.facebook.com/docs/threat-exchange/reference/apis/
 """
 
 from collections import defaultdict
+import logging
 import typing as t
 import time
 from dataclasses import dataclass, field
@@ -361,6 +362,17 @@ class FBThreatExchangeSignalExchangeAPI(
                         )
                     )
                     s_type = t.cast(t.Type[SignalType], tx_s_type)
+                    try:
+                        s_type_specific_signal_str = s_type.validate_signal_str(
+                            s_type_specific_signal_str
+                        )
+                    except Exception:
+                        logging.warning(
+                            "Invalid fingerprint (%s): %.100s",
+                            s_type.get_name(),
+                            s_type_specific_signal_str,
+                        )
+                        continue
                     inner = ret.get(s_type)
                     if inner is None:
                         inner = {}

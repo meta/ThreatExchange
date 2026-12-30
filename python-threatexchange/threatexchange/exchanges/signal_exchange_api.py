@@ -311,7 +311,7 @@ class SignalExchangeAPIWithSimpleUpdates(
             if s_type is None or metadata is None:
                 continue
             try:
-                s_type.validate_signal_str(signal_str)
+                normalized = s_type.validate_signal_str(signal_str)
             except ValueError:
                 logging.warning(
                     "Invalid fingerprint (%s): %s",
@@ -323,5 +323,5 @@ class SignalExchangeAPIWithSimpleUpdates(
             if inner is None:
                 inner = {}
                 ret[s_type] = inner
-            inner[signal_str] = metadata
+            inner[normalized] = metadata
         return ret

@@ -90,6 +90,16 @@ def test_test_impls():
     }
 
 
+def test_simple_updates_convert_to_normalized_signals() -> None:
+    config = FakeSimpleUpdatesAPI.make_collab("Test Normalize")
+    record = FakeSignalMetadata([])
+    assert FakeSimpleUpdatesAPI.naive_convert_to_signal_type(
+        [VideoMD5Signal],
+        config,
+        {(VideoMD5Signal.get_name(), " " + "AB" * 16): record},
+    ) == {VideoMD5Signal: {"ab" * 16: record}}
+
+
 def test_update_stream_delta() -> None:
     t1 = "tag"
     t2 = "other"
