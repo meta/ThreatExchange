@@ -470,10 +470,8 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         if session is None:
             session = get_read_session()
         count = session.execute(
-            text(
-                "SELECT count(1) FROM pg_largeobject_metadata "
-                + f"WHERE oid = {self.serialized_index_large_object_oid};"
-            )
+            text("SELECT count(1) FROM pg_largeobject_metadata WHERE oid = :oid"),
+            {"oid": self.serialized_index_large_object_oid},
         ).scalar_one()
         return count == 1
 
@@ -488,7 +486,12 @@ class SignalIndex(db.Model):  # type: ignore[name-defined]
         serialize_start_time = time.time()
         with tempfile.NamedTemporaryFile("wb", delete=False) as tmpfile:
             self._log("serializing index to tmpfile %s", tmpfile.name)
-            index.serialize(t.cast(t.BinaryIO, tmpfile.file))
+            try:
+                index.serialize(t.cast(t.BinaryIO, tmpfile.file))
+                tmpfile.flush()  # can fail too, e.g. if the disk is full
+            except BaseException:
+                os.unlink(tmpfile.name)
+                raise
             size = tmpfile.tell()
         size_str = _human_friendly_bytesize(size)
         self._log(

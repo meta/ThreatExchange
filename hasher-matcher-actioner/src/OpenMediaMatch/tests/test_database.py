@@ -293,6 +293,42 @@ def test_index_replaced_before_open(app: Flask) -> None:
     _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
 
 
+def test_index_replaced_during_first_refresh(app: Flask) -> None:
+    """A matcher must not start with an empty index because of a rebuild."""
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    read_engine = database.db.engines["read"]
+
+    def replace_before_query(*args):
+        store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+
+    event.listen(read_engine, "before_cursor_execute", replace_before_query)
+    try:
+        cache.reload_if_needed(store)
+    finally:
+        event.remove(read_engine, "before_cursor_execute", replace_before_query)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
+
+
+def test_failed_refresh_preserves_cache(app: Flask) -> None:
+    store = get_storage()
+    store.store_signal_type_index(VideoMD5Signal, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache = _SignalIndexInMemoryCache.get_initial(VideoMD5Signal, 65)
+    cache.reload_if_needed(store)
+    last_check = cache.last_check_ts
+
+    store.store_signal_type_index(VideoMD5Signal, _NEW_INDEX, _NEW_CHECKPOINT)
+    with patch.object(database.SignalTypeIndex, "deserialize", side_effect=ValueError):
+        with pytest.raises(ValueError):
+            cache.reload_if_needed(store)
+
+    assert cache.last_check_ts == last_check
+    _assert_cached(cache, _OLD_INDEX, _OLD_CHECKPOINT)
+    cache.reload_if_needed(store)
+    _assert_cached(cache, _NEW_INDEX, _NEW_CHECKPOINT)
+
+
 def test_failed_index_replacement(app: Flask) -> None:
     """Rolling back the row update must also undo the large object changes."""
     store = get_storage()

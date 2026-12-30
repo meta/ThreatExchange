@@ -72,7 +72,9 @@ class IFlaskUnifiedStore(
         Stores should override this and return both from the same build. This
         default can't promise that, because the index can be replaced between the
         two calls. The checkpoint comes first, so that such a pair looks outdated
-        and is normally loaded again.
+        and is loaded again at the next refresh. That fails if the checkpoint is
+        back at its old value by then, e.g. after a hash was added and removed. The
+        matcher then still matches the removed hash until the checkpoint changes.
         """
         checkpoint = self.get_last_index_build_checkpoint(signal_type)
         index = self.get_signal_type_index(signal_type)
