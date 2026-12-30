@@ -818,6 +818,44 @@ class FileExchangeAndBankStore(
             )
         )
 
+    def exchange_yield_unsynced_opinions(
+        self, exchange_name: str, batch_size: int = 100
+    ) -> t.Iterator[iface.UnsyncedOpinion]:
+        """See ISignalExchangeStore. The db is closed between batches."""
+        record_cls = self._api_cls_for(exchange_name).get_record_cls()
+        if not dbm.whichdb(str(self._exchange_data_path(exchange_name))):
+            return
+
+        def open_db() -> t.Any:
+            return self._open_exchange_data(exchange_name)
+
+        # The keys first, then the records in batches by key: with dbm.gnu,
+        # writing while iterating can skip or repeat keys (see
+        # _iter_gdbm_items), and the caller marks opinions synced as it goes.
+        # Only unsynced records' keys are held in memory.
+        keys = [
+            key
+            for key, raw in iter_dbm_items(open_db, batch_size)
+            if not _load_record(raw, record_cls).local.opinion_synced
+        ]
+        types = {s.get_name(): s for s in self._signal_types}
+        for i in range(0, len(keys), max(batch_size, 1)):
+            with open_db() as db:
+                batch = [(k, db.get(k)) for k in keys[i : i + batch_size]]
+            for key, raw in batch:
+                if raw is None:  # Deleted since
+                    continue
+                record = _load_record(raw, record_cls)
+                local = record.local
+                if local.opinion is None or local.opinion_synced:
+                    continue
+                yield iface.UnsyncedOpinion(
+                    record_key_from_str(key.decode()),
+                    record.value,
+                    SignalOpinionCategory[local.opinion],
+                    [types[n] for n in local.opinion_signal_types if n in types],
+                )
+
     def exchange_mark_opinion_synced(
         self,
         collab_name: str,

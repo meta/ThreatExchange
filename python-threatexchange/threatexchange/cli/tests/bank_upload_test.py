@@ -424,7 +424,7 @@ def test_share_sync_uploads_whole_bank_once_turned_on(
         ("dataset", "share-sync", "--exchange", "EX"),
         [
             "EX uploads: 300 held (upload sharing is off)",
-            "Total: 300 held (upload sharing is off)",
+            "Total uploads: 300 held (upload sharing is off)",
         ],
     )
     uploads = tmp_path / "signals.txt.uploads"
@@ -433,7 +433,7 @@ def test_share_sync_uploads_whole_bank_once_turned_on(
     te_cli.cli_call(*edit, "EX", f"--file={file}", "--share-uploads")
     te_cli.assert_cli_output(
         ("dataset", "share-sync"),
-        ["EX uploads: 300 uploaded", "Total: 300 uploaded"],
+        ["EX uploads: 300 uploaded", "Total uploads: 300 uploaded"],
     )
     expected = [f"raw_text text {i}" for i in range(300)]
     assert uploads.read_text().splitlines() == expected
@@ -456,7 +456,7 @@ def test_share_sync_failure(
     assert out == (
         "A uploads: 1 uploaded, 1 failed\n"
         "B uploads: 1 uploaded\n"
-        "Total: 2 uploaded, 1 failed\n"
+        "Total uploads: 2 uploaded, 1 failed\n"
     )
     assert error is not None and error.returncode == 1
     assert "tx dataset share-sync" in str(error)
@@ -465,7 +465,10 @@ def test_share_sync_failure(
     )
 
     FakeUploadAPI.fail_signals = {}
-    assert _run(settings) == ("A uploads: 1 uploaded\nTotal: 1 uploaded\n", None)
+    assert _run(settings) == (
+        "A uploads: 1 uploaded\nTotal uploads: 1 uploaded\n",
+        None,
+    )
 
 
 @pytest.mark.parametrize(
@@ -479,7 +482,7 @@ def test_share_sync_exchange_filter(
         _confirm(settings, {RawTextSignal: name}, name)
     out, error = _run(settings, *args)
     assert error is None
-    assert out.splitlines()[-1] == "Total: 2 uploaded"
+    assert out.splitlines()[-1] == "Total uploads: 2 uploaded"
     assert FakeUploadAPI.calls == [("raw_text", "A"), ("raw_text", "B")]
 
 

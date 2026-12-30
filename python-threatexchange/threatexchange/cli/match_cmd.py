@@ -20,6 +20,7 @@ from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
+from threatexchange.cli.match_share import share_matches, shares_matches
 from threatexchange.cli.content_input import (
     ContentInput,
     parse_hash_rows,
@@ -35,10 +36,6 @@ from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
-from threatexchange.exchanges.write_api_mixins import (
-    ExchangeRecordRef,
-    ExchangeWithMatchedOnPlatform,
-)
 from threatexchange.signal_type.signal_base import (
     SignalType,
     MatchesStr,
@@ -52,6 +49,7 @@ from threatexchange.storage.interfaces import (
     BankConfig,
     BankContentConfig,
     SignalQueryHistoryRecord,
+    UnsyncedOpinion,
 )
 
 THasIndex = t.Callable[[t.Type[SignalType]], bool]
@@ -196,8 +194,9 @@ class MatchCommand(command_base.Command):
     the next fetch rebuilds it.
 
     A summary goes to stderr. A match that couldn't be shared is saved, and
-    is retried the next time content matches the record. Stdout and the
-    exit code are the same either way.
+    is retried by `threatexchange dataset share-sync`, or the next time
+    content matches the record. Stdout and the exit code are the same either
+    way.
     """
 
     @classmethod
@@ -711,19 +710,12 @@ class _MatchedRecord:
 def _collabs_sharing_matches(
     settings: CLISettings,
 ) -> t.Dict[str, CollaborationConfigBase]:
-    """The enabled collabs set to share matches, whose API can take them"""
-    apis = settings.exchanges.exchange_apis_get_installed()
-    ret = {}
-    for name, collab in settings.exchanges.exchanges_get().items():
-        api_cls = apis.get(collab.api)
-        if (
-            collab.enabled
-            and collab.share_matched
-            and api_cls is not None
-            and issubclass(api_cls, ExchangeWithMatchedOnPlatform)
-        ):
-            ret[name] = collab
-    return ret
+    """The collabs to share matches with: see shares_matches()"""
+    return {
+        name: collab
+        for name, collab in settings.exchanges.exchanges_get().items()
+        if shares_matches(settings, collab)
+    }
 
 
 def _share_matches(
@@ -735,13 +727,19 @@ def _share_matches(
     Store each match as our ON_PLATFORM opinion of the record, then share it.
 
     A match is stored first and marked synced only once the API accepts it,
-    so one that fails is kept, and sent the next time content matches it.
-    Records that already have an opinion, shared or not, aren't sent.
+    so one that fails is kept for `tx dataset share-sync`, or the next time
+    content matches it. Records that already have another opinion, or whose
+    match was shared, aren't sent.
     """
     total_failed = 0
     for name, records in matched.items():
         pending = [
-            r
+            UnsyncedOpinion(
+                r.key,
+                r.value,
+                SignalOpinionCategory.ON_PLATFORM,
+                sorted(r.signal_types, key=lambda s: s.get_name()),
+            )
             for r in records.values()
             if settings.exchanges.exchange_set_opinion(
                 name, r.key, SignalOpinionCategory.ON_PLATFORM, r.signal_types
@@ -749,48 +747,26 @@ def _share_matches(
         ]
         if not pending:
             continue
-        shared = 0
-        error = None
-        try:
-            client = settings.exchanges.exchange_get_client(collabs[name])
-            # _collabs_sharing_matches checked the API class
-            assert isinstance(client, ExchangeWithMatchedOnPlatform)
-        except Exception as e:
-            # One error for the exchange: nothing can be sent without a client
-            logging.info("Couldn't make a client for %s", name, exc_info=True)
-            error = _error_str(e)
-        else:
-            for r in pending:
-                signal_types = sorted(r.signal_types, key=lambda s: s.get_name())
-                try:
-                    client.submit_matched(
-                        ExchangeRecordRef(r.key, r.value, signal_types)
-                    )
-                except Exception as e:
-                    logging.info(
-                        "Couldn't share the match of %s %r", name, r.key, exc_info=True
-                    )
-                    error = error or _error_str(e)
-                    continue
-                settings.exchanges.exchange_mark_opinion_synced(
-                    name, r.key, SignalOpinionCategory.ON_PLATFORM
-                )
-                shared += 1
-        failed = len(pending) - shared
-        line = f"{name} matches: {shared} shared"
-        if failed:
-            line += f", {failed} failed ({error})"
+        errors: t.List[str] = []
+
+        def on_error(
+            exchange: str, match: t.Optional[UnsyncedOpinion], e: Exception
+        ) -> None:
+            what = "connect" if match is None else f"share the match of {match.key!r}"
+            logging.info("Couldn't %s for %s", what, exchange, exc_info=e)
+            errors.append(f"{type(e).__name__}: {e}"[:500])
+
+        counts = share_matches(settings, collabs[name], pending, on_error=on_error)
+        line = f"{name} matches: {counts.shared} shared"
+        if counts.failed:
+            line += f", {counts.failed} failed ({errors[0]})"
         MatchCommand.stderr(line)
-        total_failed += failed
+        total_failed += counts.failed
     if total_failed:
         MatchCommand.stderr(
-            f"Couldn't share {total_failed} match(es). They're saved, and "
-            "retried the next time content matches them."
+            f"Couldn't share {total_failed} match(es). They're saved. "
+            "Retry with: tx dataset share-sync"
         )
-
-
-def _error_str(e: Exception) -> str:
-    return f"{type(e).__name__}: {e}"[:500]
 
 
 def _history_record_queries(

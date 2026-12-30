@@ -424,6 +424,20 @@ class ExchangeUploads:
     signals: t.List[SignalUpload] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class UnsyncedOpinion:
+    """Our opinion of a fetched record, not yet shared with its exchange"""
+
+    # As fetch_iter() returned it
+    key: t.Any
+    # The stored record, as last fetched
+    value: FetchedSignalMetadata
+    # ON_PLATFORM for a match, or a label
+    opinion: SignalOpinionCategory
+    # The signal types that content matched the record on
+    signal_types: t.Sequence[t.Type[SignalType]]
+
+
 class ISignalExchangeStore(metaclass=abc.ABCMeta):
     """Interface for accessing SignalExchange configuration"""
 
@@ -597,6 +611,21 @@ class ISignalExchangeStore(metaclass=abc.ABCMeta):
         Does nothing if the stored opinion is no longer this one, for example
         because a label replaced a match while it was being sent, or if the
         record is gone.
+
+        Optional and experimental, like exchange_set_opinion.
+        """
+        raise NotImplementedError
+
+    def exchange_yield_unsynced_opinions(
+        self, exchange_name: str, batch_size: int = 100
+    ) -> t.Iterator[UnsyncedOpinion]:
+        """
+        Yield our opinions of an exchange's records that aren't synced yet.
+
+        They're read in batches, in no particular order. Unlike
+        exchange_yield_upload_state, the caller may store opinions or mark
+        them synced while iterating. Each is yielded as it was when its batch
+        was read. Signal types the store doesn't know are left out.
 
         Optional and experimental, like exchange_set_opinion.
         """
