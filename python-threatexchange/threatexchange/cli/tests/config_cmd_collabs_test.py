@@ -10,7 +10,7 @@ from threatexchange.cli.tests.e2e_test_helper import (
     te_cli,
 )
 from threatexchange.exchanges.clients.ncmec.hash_api import NCMECEnvironment
-from threatexchange.exchanges.sharing import SHARE_SETTINGS
+from threatexchange.exchanges.write_api_mixins import SHARE_SETTINGS
 
 
 @pytest.fixture

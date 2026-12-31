@@ -47,6 +47,7 @@ from enum import Enum
 import typing as t
 
 from threatexchange.exchanges import fetch_state
+from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.signal_type.signal_base import SignalType
 
 TReviewResult = t.Literal[
@@ -180,3 +181,50 @@ class ExchangeWithUpload(t.Generic[fetch_state.TUpdateRecordKey], abc.ABC):
         Most implementations will want a full replacement specialization, but this
         allows a common interface for all uploads for the simplest usecases.
         """
+
+
+# The settings on CollaborationConfigBase for what to share with the exchange
+TShareSetting = t.Literal[
+    "share_matched", "share_uploads", "share_upvotes", "share_downvotes"
+]
+
+# The mixin that an API needs for each setting
+SHARE_SETTINGS: t.Mapping[TShareSetting, type] = {
+    "share_matched": ExchangeWithMatchedOnPlatform,
+    "share_uploads": ExchangeWithUpload,
+    "share_upvotes": ExchangeWithReviewFeedback,
+    "share_downvotes": ExchangeWithReviewFeedback,
+}
+
+
+def can_share(api_cls: t.Optional[type], setting: TShareSetting) -> bool:
+    """Whether an API is able to share this. None is an API not installed."""
+    return api_cls is not None and issubclass(api_cls, SHARE_SETTINGS[setting])
+
+
+def is_set_to_share(collab: CollaborationConfigBase, setting: TShareSetting) -> bool:
+    """Whether the setting is on, even if the collab is disabled"""
+    # Not getattr(), so that the type checker sees the fields
+    if setting == "share_matched":
+        return collab.share_matched
+    elif setting == "share_uploads":
+        return collab.share_uploads
+    elif setting == "share_upvotes":
+        return collab.share_upvotes
+    elif setting == "share_downvotes":
+        return collab.share_downvotes
+    else:
+        raise ValueError(f"unknown share setting: {setting}")
+
+
+def shares(
+    collab: CollaborationConfigBase,
+    api_cls: t.Optional[type],
+    setting: TShareSetting,
+) -> bool:
+    """Whether a collab is enabled and set to share this, and its API can."""
+    return (
+        collab.enabled
+        and is_set_to_share(collab, setting)
+        and can_share(api_cls, setting)
+    )

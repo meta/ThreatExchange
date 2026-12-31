@@ -17,8 +17,11 @@ from threatexchange.cli import bank_names
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinion, SignalOpinionCategory
-from threatexchange.exchanges.sharing import shares
-from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload, UploadOutcome
+from threatexchange.exchanges.write_api_mixins import (
+    ExchangeWithUpload,
+    UploadOutcome,
+    shares,
+)
 from threatexchange.storage.interfaces import (
     ExchangeUploads,
     SignalUpload,

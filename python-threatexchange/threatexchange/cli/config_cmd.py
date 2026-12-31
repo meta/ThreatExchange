@@ -28,12 +28,13 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeSignalExchangeAPI,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.sharing import (
+from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
+from threatexchange.exchanges.write_api_mixins import (
     SHARE_SETTINGS,
     TShareSetting,
     can_share,
+    is_set_to_share,
 )
-from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
 from threatexchange.exchanges.impl.file_api import (
     FileCollaborationConfig,
     LocalFileSignalExchangeAPI,
@@ -387,7 +388,9 @@ class _UpdateCollabCommand(command_base.Command):
     def _check_sharing(self, collab: CollaborationConfigBase) -> None:
         """Refuse sharing the API can't do, which --json can still ask for"""
         for setting, text in _SHARE_TEXT.items():
-            if getattr(collab, setting) and not can_share(self._API_CLS, setting):
+            if is_set_to_share(collab, setting) and not can_share(
+                self._API_CLS, setting
+            ):
                 raise CommandError(f"the {collab.api} api {text.refusal}", 2)
 
 

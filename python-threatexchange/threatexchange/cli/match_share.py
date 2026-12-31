@@ -15,10 +15,11 @@ import typing as t
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
-from threatexchange.exchanges.sharing import can_share, shares
 from threatexchange.exchanges.write_api_mixins import (
     ExchangeRecordRef,
     ExchangeWithMatchedOnPlatform,
+    can_share,
+    shares,
 )
 from threatexchange.storage.interfaces import UnsyncedOpinion
 
