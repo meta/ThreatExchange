@@ -82,10 +82,14 @@ class ThreatDescriptor(t.NamedTuple):
         elif td.status == "NON_MALICIOUS":
             td.tags.append(ThreatDescriptor.DISPUTED)
         # Disputed path #2 - react with DISAGREE_WITH_TAGS
-        elif "DISAGREE_WITH_TAGS" in td_json.get("my_reactions", ()):
+        elif "DISAGREE_WITH_TAGS" in td_json.get(
+            "my_reactions", ()
+        ) or "NON_MALICIOUS" in td_json.get("my_reactions", ()):
             td.tags.append(ThreatDescriptor.FALSE_POSITIVE)
         elif any(
-            t == "DISAGREE_WITH_TAGS" for r in td_json.get("reactions", []) for t in r
+            t in ("DISAGREE_WITH_TAGS", "NON_MALICIOUS")
+            for r in td_json.get("reactions", [])
+            for t in r
         ):
             td.tags.append(ThreatDescriptor.DISPUTED)
         return td

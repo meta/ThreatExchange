@@ -150,7 +150,7 @@ class FBThreatExchangeIndicatorRecord(state.FetchedSignalMetadata):
                             state.SignalOpinionCategory.POSITIVE_CLASS
                         )
                     elif (
-                        rxn == "DISAGREE_WITH_TAGS"
+                        rxn in ("DISAGREE_WITH_TAGS", "NON_MALICIOUS")
                         and owner_id not in implicit_opinions
                     ):
                         implicit_opinions[owner_id] = (
