@@ -2,6 +2,7 @@
 
 import pathlib
 import typing as t
+import weakref
 
 from threatexchange.cli.storage import sqlite_db
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
@@ -15,4 +16,6 @@ def open_store(
     """A store on its own connection, which commits every write itself"""
     db = sqlite_db.connect(state_dir / sqlite_db.DB_FILENAME)
     db.isolation_level = None
-    return SqliteExchangeAndBankStore(db, apis, **kwargs)
+    store = SqliteExchangeAndBankStore(db, apis, **kwargs)
+    weakref.finalize(store, db.close)  # pytest fails on unclosed dbs
+    return store
