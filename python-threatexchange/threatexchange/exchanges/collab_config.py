@@ -37,6 +37,14 @@ class CollaborationConfigBase:
     # that are ExchangeWithUpload can, and it's up to the platform (i.e. CLI or
     # HMA) to act on it.
     share_uploads: bool = field(default=False, kw_only=True)
+    # Whether to send feedback on the exchange's signals after reviewing what
+    # they matched: upvotes if it was what the exchange aims to find, downvotes
+    # if it wasn't. Only APIs that are ExchangeWithReviewFeedback can, and it's
+    # up to the platform (i.e. CLI or HMA) to act on it.
+    # Two bools rather than one enum: some APIs can only take one of them, and
+    # `tx config collab edit --json` can't read enums yet.
+    share_upvotes: bool = field(default=False, kw_only=True)
+    share_downvotes: bool = field(default=False, kw_only=True)
     # TODO - eventually re-merge these back into collab config, or allow them as
     #        mixins
     # # Only fetch and index these types

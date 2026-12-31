@@ -13,9 +13,17 @@ from enum import Enum
 
 # Fields that are set by the UI (bank name, api type, enabled) and should
 # not appear in the "type-specific" config schema for creating an exchange.
-# share_matched, share_uploads: HMA doesn't share with exchanges yet
+# share_*: HMA doesn't share with exchanges yet
 CONFIG_IGNORE_FIELDS = frozenset(
-    {"name", "api", "enabled", "share_matched", "share_uploads"}
+    {
+        "name",
+        "api",
+        "enabled",
+        "share_matched",
+        "share_uploads",
+        "share_upvotes",
+        "share_downvotes",
+    }
 )
 
 

@@ -187,8 +187,8 @@ def test_sync_held_until_sharing_is_on(
     _edit(te_cli, tmp_path, "EX", "--share-matched=0")
     assert _sync(te_cli, capsys) == ("Nothing to share\n", [], 0)
     assert _sync(te_cli, capsys, "--exchange", "EX") == (
-        "EX matches: 1 held (match sharing is off)\n"
-        "Total matches: 1 held (match sharing is off)\n",
+        "EX matches: 1 held (match sharing is off or the exchange is disabled)\n"
+        "Total matches: 1 held (match sharing is off or the exchange is disabled)\n",
         [],
         0,
     )
@@ -210,7 +210,7 @@ def test_sync_unsupported(
 ) -> None:
     # As if the API no longer had ExchangeWithMatchedOnPlatform. A real API
     # without it can't have stored matches.
-    monkeypatch.setattr(match_share, "_takes_matches", lambda *_: False)
+    monkeypatch.setattr(match_share, "_get_api_cls", lambda *_: None)
     assert _sync(te_cli, capsys) == ("Nothing to share\n", [], 0)
     assert _sync(te_cli, capsys, "-e", "EX")[0] == (
         "EX matches: 1 unsupported\nTotal matches: 1 unsupported\n"

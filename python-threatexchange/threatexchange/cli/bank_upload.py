@@ -17,7 +17,11 @@ from threatexchange.cli import bank_names
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinion, SignalOpinionCategory
-from threatexchange.exchanges.write_api_mixins import ExchangeWithUpload, UploadOutcome
+from threatexchange.exchanges.write_api_mixins import (
+    ExchangeWithUpload,
+    UploadOutcome,
+    shares,
+)
 from threatexchange.storage.interfaces import (
     ExchangeUploads,
     SignalUpload,
@@ -50,7 +54,8 @@ class UploadCounts:
     failed: int = 0
     # The exchange doesn't take it
     unsupported: int = 0
-    # Upload sharing is off. Only for exchanges that were asked for by name.
+    # Upload sharing is off, or the exchange is disabled. Only for exchanges
+    # that were asked for by name.
     held: int = 0
 
     def add(self, other: "UploadCounts") -> None:
@@ -64,7 +69,7 @@ class UploadCounts:
             "already uploaded": self.already_uploaded,
             "failed": self.failed,
             "unsupported": self.unsupported,
-            "held (upload sharing is off)": self.held,
+            "held (upload sharing is off or the exchange is disabled)": self.held,
         }
         return ", ".join(f"{n} {label}" for label, n in labels.items() if n)
 
@@ -88,13 +93,9 @@ class UploadReport:
 
 
 def shares_uploads(settings: CLISettings, collab: CollaborationConfigBase) -> bool:
-    """Whether an exchange is set to share uploads, and its API can."""
+    """Whether an exchange is enabled and set to share uploads, and its API can."""
     api_cls = settings.exchanges.exchange_apis_get_installed().get(collab.api)
-    return (
-        collab.share_uploads
-        and api_cls is not None
-        and issubclass(api_cls, ExchangeWithUpload)
-    )
+    return shares(collab, api_cls, "share_uploads")
 
 
 def upload_pending(

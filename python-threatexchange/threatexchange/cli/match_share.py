@@ -18,6 +18,8 @@ from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.exchanges.write_api_mixins import (
     ExchangeRecordRef,
     ExchangeWithMatchedOnPlatform,
+    can_share,
+    shares,
 )
 from threatexchange.storage.interfaces import UnsyncedOpinion
 
@@ -49,7 +51,7 @@ class MatchCounts:
         labels = {
             "shared": self.shared,
             "failed": self.failed,
-            "held (match sharing is off)": self.held,
+            "held (match sharing is off or the exchange is disabled)": self.held,
             "unsupported": self.unsupported,
         }
         return ", ".join(f"{n} {label}" for label, n in labels.items() if n)
@@ -73,14 +75,15 @@ class MatchReport:
         return [f"{name} matches: {c}" for name, c in self.counts.items() if str(c)]
 
 
-def _takes_matches(settings: CLISettings, collab: CollaborationConfigBase) -> bool:
-    api_cls = settings.exchanges.exchange_apis_get_installed().get(collab.api)
-    return api_cls is not None and issubclass(api_cls, ExchangeWithMatchedOnPlatform)
+def _get_api_cls(
+    settings: CLISettings, collab: CollaborationConfigBase
+) -> t.Optional[type]:
+    return settings.exchanges.exchange_apis_get_installed().get(collab.api)
 
 
 def shares_matches(settings: CLISettings, collab: CollaborationConfigBase) -> bool:
     """Whether an exchange is enabled and set to share matches, and its API can."""
-    return collab.enabled and collab.share_matched and _takes_matches(settings, collab)
+    return shares(collab, _get_api_cls(settings, collab), "share_matched")
 
 
 def share_matches(
@@ -165,7 +168,7 @@ def share_pending_matches(
             counts = share_matches(
                 settings, collab, pending, on_error=on_error, on_shared=on_shared
             )
-        elif _takes_matches(settings, collab):
+        elif can_share(_get_api_cls(settings, collab), "share_matched"):
             counts = MatchCounts(held=sum(1 for _ in pending))
         else:
             counts = MatchCounts(unsupported=sum(1 for _ in pending))
