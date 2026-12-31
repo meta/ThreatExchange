@@ -24,7 +24,7 @@ from threatexchange.cli.helpers import restore_dashdash
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
 )
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_from_str,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
@@ -132,6 +132,8 @@ class _LabelCommandBase(command_base.Command):
                 self._add_to_banks(settings, signals, records, added)
         # So what was added matches now, rather than after the next rebuild.
         # Once per signal type, since each update reads the bank's ids.
+        # An index must not have ids that a rollback would give out again
+        settings.commit()
         for s_type in {s for a in added for s in a.signals}:
             add_new_bank_content_to_index(s_type, settings.banks, settings.indices)
 

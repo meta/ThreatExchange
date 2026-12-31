@@ -357,12 +357,7 @@ def test_clear_only_retains_fetched_state(
     selection = DatasetSubcommandsImpl(only_signals=[URLSignal, RawTextSignal])
     selection.rebuild(selected_data)
     store = selected_data._state.exchange_and_bank_store
-    before = {
-        p: p.read_bytes()
-        for d in (store.exchange_data_dir, store.exchange_status_dir)
-        for p in d.rglob("*")
-        if p.is_file()
-    }
+    before = list(store._db.iterdump())
     assert before
     with patch.object(
         FetchCommand, "execute", side_effect=AssertionError("must not fetch")
@@ -372,7 +367,7 @@ def test_clear_only_retains_fetched_state(
     assert (
         selected_data.indices.get_current_signal_type_index(RawTextSignal) is not None
     )
-    assert before == {p: p.read_bytes() for p in before}
+    assert before == list(store._db.iterdump())
 
 
 @pytest.mark.parametrize("demo", [True, False])

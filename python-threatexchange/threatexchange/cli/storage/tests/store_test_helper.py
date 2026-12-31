@@ -1,0 +1,18 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+import pathlib
+import typing as t
+
+from threatexchange.cli.storage import sqlite_db
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
+)
+
+
+def open_store(
+    apis: t.Sequence[t.Any], state_dir: pathlib.Path, **kwargs: t.Any
+) -> SqliteExchangeAndBankStore:
+    """A store on its own connection, which commits every write itself"""
+    db = sqlite_db.connect(state_dir / sqlite_db.DB_FILENAME)
+    db.isolation_level = None
+    return SqliteExchangeAndBankStore(db, apis, **kwargs)

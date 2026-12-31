@@ -1,13 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Tests for fetching into FileExchangeAndBankStore: records, fetch status,
+Tests for fetching into SqliteExchangeAndBankStore: records, fetch status,
 and the bank content each exchange gets from its records.
 """
 
 from dataclasses import replace
-import dbm
-import importlib
 import json
 import pathlib
 import time
@@ -16,10 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
-from threatexchange.cli.storage import file_exchange_and_bank_store as febs
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
-    RecordLocalState,
+from threatexchange.cli.storage.tests.store_test_helper import open_store
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
+    RecordOpinion,
     record_key_from_str,
     record_key_to_str,
 )
@@ -52,6 +50,7 @@ from threatexchange.exchanges.tests.fake_exchange import (
 )
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
+from threatexchange.utils import dataclass_json
 from threatexchange.storage import interfaces as iface
 from threatexchange.storage.interfaces import (
     ExchangeUploads,
@@ -105,18 +104,17 @@ class _TagUnionAPI(FakeIdKeyedAPI):
         return merged
 
 
-def _store(tmp_path: pathlib.Path) -> FileExchangeAndBankStore:
-    store = FileExchangeAndBankStore(
+def _store(tmp_path: pathlib.Path) -> SqliteExchangeAndBankStore:
+    store = open_store(
         [StaticSampleSignalExchangeAPI, FakeIdKeyedAPI, _TagUnionAPI],
         tmp_path,
         signal_types=[PdqSignal, VideoMD5Signal],
     )
-    store.collab_dir.mkdir(exist_ok=True)
     return store
 
 
 def _exchange(
-    store: FileExchangeAndBankStore,
+    store: SqliteExchangeAndBankStore,
     api: t.Type[FakeIdKeyedAPI] = FakeIdKeyedAPI,
     name: str = "EX",
 ) -> CollaborationConfigBase:
@@ -126,7 +124,7 @@ def _exchange(
 
 
 def _bank_content(
-    store: FileExchangeAndBankStore, bank: str
+    store: SqliteExchangeAndBankStore, bank: str
 ) -> t.Dict[int, t.Tuple[iface.BankContentConfig, t.Dict[str, str]]]:
     """All content in a bank: id -> (config, signals)"""
     ids = {item.bank_content_id for item in store.bank_yield_content()}
@@ -138,13 +136,13 @@ def _bank_content(
     }
 
 
-def _signals(store: FileExchangeAndBankStore, bank: str) -> t.List[t.Dict]:
+def _signals(store: SqliteExchangeAndBankStore, bank: str) -> t.List[t.Dict]:
     return sorted(
         (s for _, s in _bank_content(store, bank).values()), key=lambda s: str(s)
     )
 
 
-def _created_ts(store: FileExchangeAndBankStore) -> t.Dict[int, int]:
+def _created_ts(store: SqliteExchangeAndBankStore) -> t.Dict[int, int]:
     return {
         i.bank_content_id: i.bank_content_timestamp for i in store.bank_yield_content()
     }
@@ -181,18 +179,15 @@ def test_record_key_roundtrip() -> None:
 )
 def test_record_json_roundtrip(value: t.Any) -> None:
     """Every API's record class must load back from JSON unchanged"""
-    record = febs._ExchangeDataRecord(value, 3, RecordLocalState(opinion="x"))
-    raw = febs._dump_record(record)
-    assert febs._load_record(raw, type(value)) == record
-    # Stored as JSON, not pickle
-    json.loads(raw)
+    raw = dataclass_json.dataclass_dumps(value)
+    assert dataclass_json.dataclass_loads(raw, type(value)) == value
 
 
 def test_exchange_create_makes_bank(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
     _exchange(store)
     assert store.get_bank("EX") == iface.BankConfig("EX", 1.0)
-    assert set(store._stored_bank_names()) == {"EX"}
+    assert set(store.get_banks()) == {"EX"}
 
     status = store.exchange_get_fetch_status("EX")
     assert status == iface.FetchStatus.get_default()
@@ -261,7 +256,6 @@ def test_exchange_yield_data(tmp_path: pathlib.Path) -> None:
     store.exchange_update(collab, create=True)
     # Never fetched: nothing, and no db is made for it
     assert list(store.exchange_yield_data("EX")) == []
-    assert not any(store.exchange_data_dir.glob("*"))
 
     dat: dict = {
         ("pdq", PDQ_A): FetchedSignalMetadata(),
@@ -321,24 +315,11 @@ def test_commit_fetch_signal_changes(tmp_path: pathlib.Path) -> None:
     assert new_content_id != content_id
 
 
-@pytest.mark.parametrize("backend", ["gnu", "ndbm", "dumb", "sqlite3"])
-def test_commit_in_batches(
-    tmp_path: pathlib.Path, backend: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Batches give the same result as one, on every dbm backend"""
-    try:
-        mod = importlib.import_module(f"dbm.{backend}")
-    except ImportError:
-        pytest.skip(f"no dbm.{backend} on this platform")
-    monkeypatch.setattr(dbm, "_defaultmod", mod)
-    # dbm.open only fills this in when it picks the default itself
-    monkeypatch.setitem(getattr(dbm, "_modules"), f"dbm.{backend}", mod)
-    monkeypatch.setattr(febs, "_COMMIT_BATCH_SIZE", 2)
+def test_commit_updates(tmp_path: pathlib.Path) -> None:
     store = _store(tmp_path)
     collab = _exchange(store)
     records = {i: FakeIdRecord(pdq=f"{i:064x}") for i in range(5)}
     store.exchange_commit_fetch(collab, None, dict(records), CP1)
-    assert dbm.whichdb(str(store.bank_content_db_path)) == f"dbm.{backend}"
 
     updates: t.Dict[int, t.Optional[FakeIdRecord]] = {
         0: None,
@@ -368,64 +349,11 @@ def test_failed_commit_keeps_records_before_failure(tmp_path: pathlib.Path) -> N
     assert store.exchange_get_fetch_checkpoint("EX") is None
 
 
-@pytest.mark.parametrize("completed_steps", [0, 1, 2, 3])
-def test_interrupted_commit_is_repaired_by_next_fetch(
-    tmp_path: pathlib.Path, completed_steps: int
-) -> None:
-    """Stopping between the writes to the two dbms doesn't orphan content"""
-    store = _store(tmp_path)
-    collab = _exchange(store)
-    old = {i: FakeIdRecord(pdq=f"{i:064x}") for i in range(3)}
-    store.exchange_commit_fetch(collab, None, dict(old), CP1)
-
-    updates: t.Dict[int, t.Optional[FakeIdRecord]] = {
-        0: None,
-        1: FakeIdRecord(pdq=PDQ_A),
-        3: FakeIdRecord(pdq=PDQ_B),
-    }
-    real, steps = febs.dbm_transaction, 0
-
-    def interrupted(db: t.Any) -> t.Any:
-        nonlocal steps
-        steps += 1
-        if steps > completed_steps:
-            raise KeyboardInterrupt
-        return real(db)
-
-    with patch.object(febs, "dbm_transaction", interrupted):
-        with pytest.raises(KeyboardInterrupt):
-            store.exchange_commit_fetch(collab, CP1, dict(updates), CP2)
-    assert store.exchange_get_fetch_checkpoint("EX") == CP1
-
-    def check_points_back() -> None:
-        for content_id, (cfg, _) in _bank_content(store, "EX").items():
-            [key] = cfg.collab_metadata["EX"]
-            with store._open_exchange_data("EX") as db:
-                record = febs._load_record(db[key.encode()], FakeIdRecord)
-            assert record.bank_content_id == content_id
-
-    check_points_back()
-    # An id in a record whose content wasn't written isn't given to others
-    store.bank_update(iface.BankConfig("OTHER", 1.0), create=True)
-    other_id = store.bank_add_content("OTHER", {PdqSignal: PDQ_A})
-
-    store.exchange_commit_fetch(collab, CP1, dict(updates), CP2)
-    check_points_back()
-    assert _signals(store, "EX") == [
-        {"pdq": f"{2:064x}"},
-        {"pdq": PDQ_A},
-        {"pdq": PDQ_B},
-    ]
-    assert store.bank_content_get_signals([other_id]) == {other_id: {"pdq": PDQ_A}}
-
-
 def test_content_added_during_commit_gets_its_own_id(tmp_path: pathlib.Path) -> None:
     """Such as `tx label` running during a fetch. Some dbms lock it out instead."""
     store = _store(tmp_path)
     collab = _exchange(store)
     store.bank_update(iface.BankConfig("OTHER", 1.0), create=True)
-    if dbm.whichdb(str(store.bank_content_db_path)) != "dbm.sqlite3":
-        pytest.skip("needs a dbm that can be opened twice")
     added = []
     real = FakeIdKeyedAPI.fetch_value_merge
 
@@ -466,22 +394,23 @@ def test_commit_keeps_disabled_content_disabled(tmp_path: pathlib.Path) -> None:
 
 
 def _record_local(
-    store: FileExchangeAndBankStore, name: str, key: t.Any
-) -> RecordLocalState:
-    with store._open_exchange_data(name) as db:
-        return febs._load_record(
-            db[record_key_to_str(key).encode()], FakeIdRecord
-        ).local
+    store: SqliteExchangeAndBankStore, name: str, key: t.Any
+) -> RecordOpinion:
+    ret = store.record_opinion_get(name, key)
+    assert ret is not None
+    return ret
 
 
 def _set_record_local(
-    store: FileExchangeAndBankStore, name: str, key: t.Any, **kwargs: t.Any
+    store: SqliteExchangeAndBankStore, name: str, key: t.Any, **kwargs: t.Any
 ) -> None:
-    db_key = record_key_to_str(key).encode()
-    with store._open_exchange_data(name) as db:
-        record = febs._load_record(db[db_key], FakeIdRecord)
-        record.local = replace(record.local, **kwargs)
-        db[db_key] = febs._dump_record(record)
+    for column, val in kwargs.items():
+        if isinstance(val, list):
+            val = json.dumps(val)
+        store._db.execute(
+            f"UPDATE exchange_record SET {column} = ? WHERE exchange = ? AND key = ?",
+            (val, name, record_key_to_str(key)),
+        )
 
 
 def test_set_opinion(tmp_path: pathlib.Path) -> None:
@@ -628,34 +557,8 @@ def test_yield_unsynced_opinions(tmp_path: pathlib.Path) -> None:
     assert list(store.exchange_yield_unsynced_opinions("EX")) == []
 
 
-def test_old_record_local_state_loads() -> None:
-    """State stored with fields that were removed still loads"""
-    raw = json.dumps(
-        {
-            "value": {"owner": 1, "tags": [], "md5": None, "pdq": PDQ_A},
-            "bank_content_id": 3,
-            "local": {
-                "opinion": "POSITIVE_CLASS",
-                "opinion_ts": 5,
-                "opinion_signal_types": ["pdq"],
-                "opinion_synced": False,
-                "pending_seen_ts": None,
-                "last_sync_error": None,
-                "fetch_generation": 2,
-            },
-        }
-    ).encode()
-    assert febs._load_record(raw, FakeIdRecord).local == RecordLocalState(
-        opinion="POSITIVE_CLASS",
-        opinion_ts=5,
-        opinion_signal_types=["pdq"],
-        opinion_synced=False,
-        fetch_generation=2,
-    )
-
-
 def _fetch(
-    store: FileExchangeAndBankStore,
+    store: SqliteExchangeAndBankStore,
     collab: CollaborationConfigBase,
     *batches: t.Dict[int, t.Optional[FakeIdRecord]],
     up_to_date: bool = True,
@@ -723,10 +626,7 @@ def test_interrupted_full_refetch_resumes(tmp_path: pathlib.Path) -> None:
 
 def test_ncmec_fetches(tmp_path: pathlib.Path) -> None:
     """NCMEC's fetched records aren't the class they're converted to for matching"""
-    store = FileExchangeAndBankStore(
-        [NCMECSignalExchangeAPI], tmp_path, signal_types=[PdqSignal]
-    )
-    store.collab_dir.mkdir()
+    store = open_store([NCMECSignalExchangeAPI], tmp_path, signal_types=[PdqSignal])
     collab = NCMECCollabConfig(
         name="NCMEC",
         enabled=True,
@@ -770,6 +670,9 @@ def test_exchange_delete_tears_down(tmp_path: pathlib.Path) -> None:
 
     store.exchange_delete("EX")
     assert set(store.get_banks()) == {"OTHER"}
+    # Nothing is left behind, including what other methods wouldn't show
+    for table in ("exchange_record", "bank_content"):
+        assert store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
     assert _bank_content(store, "EX") == {}
     assert len(_bank_content(store, "OTHER")) == 1
 
@@ -780,74 +683,9 @@ def test_exchange_delete_tears_down(tmp_path: pathlib.Path) -> None:
     assert store.exchange_get_fetch_checkpoint("EX") is None
 
 
-def test_exchange_delete_order(tmp_path: pathlib.Path) -> None:
-    """Teardown is status, records, bank, config: interrupting leaves the later ones"""
-    store = _store(tmp_path)
-    collab = _exchange(store)
-
-    _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
-    with patch.object(febs, "delete_dbm", side_effect=OSError("boom")):
-        with pytest.raises(OSError):
-            store.exchange_delete("EX")
-    assert store.exchange_get_fetch_checkpoint("EX") is None
-    assert store.exchange_get_fetch_status("EX").fetched_items == 1
-    assert len(_bank_content(store, "EX")) == 1
-    assert store.exchange_get("EX") == collab
-
-    _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
-    with patch.object(store, "_delete_bank", side_effect=OSError("boom")):
-        with pytest.raises(OSError):
-            store.exchange_delete("EX")
-    assert store.exchange_get_fetch_checkpoint("EX") is None
-    assert store.exchange_get_fetch_status("EX").fetched_items == 0
-    assert store.get_bank("EX") is not None
-    assert store.exchange_get("EX") == collab
-
-    store.exchange_delete("EX")
-    assert store.get_bank("EX") is None
-    assert store.exchange_get("EX") is None
-
-
-def test_fetch_after_interrupted_exchange_bank_delete(tmp_path: pathlib.Path) -> None:
-    """The next fetch finishes deleting the bank, so old content isn't kept"""
-    store = _store(tmp_path)
-    collab = _exchange(store)
-    _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
-    (old_id,) = _bank_content(store, "EX")
-    with patch.object(
-        FileExchangeAndBankStore,
-        "_db_finish_delete",
-        side_effect=KeyboardInterrupt,
-    ):
-        with pytest.raises(KeyboardInterrupt):
-            store.exchange_delete("EX")
-    assert store.exchange_get("EX") == collab
-    assert _bank_content(store, "EX") == {}
-    # Still listed, as every exchange's bank is
-    assert store.get_bank("EX") == iface.BankConfig("EX", 1.0)
-
-    _fetch(store, collab, {2: FakeIdRecord(pdq=PDQ_B)})
-    content = _bank_content(store, "EX")
-    assert [signals for _, signals in content.values()] == [{"pdq": PDQ_B}]
-    assert old_id not in content
-    assert store.bank_content_get_signals([old_id]) == {}
-
-
-def test_commit_creates_missing_bank(tmp_path: pathlib.Path) -> None:
-    """Exchanges made before exchanges had banks get one on their next fetch"""
-    store = _store(tmp_path)
-    collab = FakeIdKeyedAPI.make_collab("EX")
-    store.update_collab(collab)
-    assert store._stored_bank_names() == []
-    _fetch(store, collab, {1: FakeIdRecord(pdq=PDQ_A)})
-    assert store._stored_bank_names() == ["EX"]
-    assert len(_bank_content(store, "EX")) == 1
-
-
 def test_uploads(tmp_path: pathlib.Path) -> None:
     api = FakeSimpleUpdatesAPI
-    store = FileExchangeAndBankStore([api], tmp_path)
-    store.collab_dir.mkdir()
+    store = open_store([api], tmp_path)
     for name in ("A", "B"):
         store.exchange_update(api.make_collab(name), create=True)
     assert list(store.exchange_yield_upload_state("A")) == []
@@ -872,7 +710,7 @@ def test_uploads(tmp_path: pathlib.Path) -> None:
     other_exchange = upload("B", "bank_content", SignalUpload("url", "a"))
     store.exchange_set_upload_state([first, other_system, other_exchange])
 
-    reopened = FileExchangeAndBankStore([api], tmp_path)
+    reopened = open_store([api], tmp_path)
     # In batches smaller than what is stored
     by_system = {
         u.system: u for u in reopened.exchange_yield_upload_state("A", batch_size=1)

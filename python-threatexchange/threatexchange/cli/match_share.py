@@ -112,6 +112,7 @@ def share_matches(
                 if on_error is not None:
                     on_error(collab.name, None, e)
                 break
+        settings.commit()  # The match has to be stored before it's sent
         try:
             client.submit_matched(
                 ExchangeRecordRef(match.key, match.value, match.signal_types)
@@ -124,6 +125,7 @@ def share_matches(
         settings.exchanges.exchange_mark_opinion_synced(
             collab.name, match.key, SignalOpinionCategory.ON_PLATFORM
         )
+        settings.commit()
         counts.shared += 1
         if on_shared is not None:
             on_shared(collab.name, match)

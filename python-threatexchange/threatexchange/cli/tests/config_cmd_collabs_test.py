@@ -4,6 +4,7 @@ import json
 import pathlib
 
 import pytest
+from threatexchange.cli.storage import sqlite_db
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
@@ -254,11 +255,12 @@ def test_config_without_sharing_fields_loads(
 ) -> None:
     """Configs saved before the sharing fields existed don't share"""
     cli.cli_call("edit", "local_file", "-C", "EX", f"--filename={tmp_path / 'f'}")
-    path = cli._state_dir / "collab_configs" / "EX.json"
-    saved = json.loads(path.read_text())
-    del saved["share_matched"]
-    del saved["share_uploads"]
-    path.write_text(json.dumps(saved))
+    db = sqlite_db.connect(cli._state_dir / sqlite_db.DB_FILENAME)
+    db.execute(
+        "UPDATE exchange SET config ="
+        " json_remove(config, '$.share_matched', '$.share_uploads')"
+    )
+    db.commit()
 
     printed = json.loads(cli.cli_call("print", "EX"))
     assert printed["share_matched"] is False

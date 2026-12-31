@@ -338,6 +338,19 @@ def inner_main(
         [], state_dir
     ).get_persistent_config()  # TODO fix the circular dependency
     settings, extensions = _get_settings(config, state_dir)
+    try:
+        _run(settings, extensions, args, state_dir)
+        settings.commit()
+    finally:
+        settings.close()
+
+
+def _run(
+    settings: CLISettings,
+    extensions: _ExtendedTypes,
+    args: t.Optional[t.Sequence[t.Text]],
+    state_dir: pathlib.Path,
+) -> None:
     ap = get_argparse(settings)
     namespace = ap.parse_args(args)
     if namespace.verbose:

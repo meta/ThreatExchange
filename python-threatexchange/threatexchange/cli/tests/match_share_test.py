@@ -10,10 +10,8 @@ import pytest
 
 from threatexchange.cli.cli_config import CLISettings, CliState
 from threatexchange.cli.main import _get_settings
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
-    _load_record,
-    record_key_to_str,
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
 )
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
@@ -66,12 +64,9 @@ def _opinion(
     cli: ThreatExchangeCLIE2eHelper, name: str, key: t.Any
 ) -> t.Tuple[t.Optional[str], bool]:
     store = _settings(cli).exchanges
-    assert isinstance(store, FileExchangeAndBankStore)
-    with store._open_exchange_data(name) as db:
-        local = _load_record(
-            db[record_key_to_str(key).encode()],
-            LocalFileSignalExchangeAPI.get_record_cls(),
-        ).local
+    assert isinstance(store, SqliteExchangeAndBankStore)
+    local = store.record_opinion_get(name, key)
+    assert local is not None
     return local.opinion, local.opinion_synced
 
 
@@ -230,7 +225,7 @@ def test_client_failure_fails_every_match(
     def fail(*args: t.Any, **kwargs: t.Any) -> None:
         raise ValueError("no credentials")
 
-    monkeypatch.setattr(FileExchangeAndBankStore, "exchange_get_client", fail)
+    monkeypatch.setattr(SqliteExchangeAndBankStore, "exchange_get_client", fail)
     err = _match(te_cli, capsys, "pdq", A_PDQ)[1]
     assert err[0] == "EX matches: 0 shared, 2 failed (ValueError: no credentials)"
     assert _feedback(file) == []
@@ -248,9 +243,11 @@ def test_label_during_send_stays_pending(
     submit = LocalFileSignalExchangeAPI.submit_matched
 
     def label_then_submit(self: LocalFileSignalExchangeAPI, record: t.Any) -> None:
-        _settings(te_cli).exchanges.exchange_set_opinion(
+        other = _settings(te_cli)
+        other.exchanges.exchange_set_opinion(
             "EX", record.key, SignalOpinionCategory.NEGATIVE_CLASS, [PdqSignal]
         )
+        other.commit()
         submit(self, record)
 
     monkeypatch.setattr(LocalFileSignalExchangeAPI, "submit_matched", label_then_submit)

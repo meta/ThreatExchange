@@ -418,6 +418,7 @@ def test_share_sync_uploads_whole_bank_once_turned_on(
     settings.banks.bank_update(BankConfig("EX-CONFIRMED", 1.0), create=True)
     for i in range(300):
         _confirm(settings, {RawTextSignal: f"text {i}"})
+    settings.commit()
 
     te_cli.assert_cli_output(("dataset", "share-sync"), "Nothing to share")
     te_cli.assert_cli_output(
