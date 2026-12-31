@@ -69,12 +69,10 @@ def normalize_url(url: str) -> bytes:
     url = url.lower()
     # parse the Url into it's consituent parts
     parsed = urlparse(url)
-    # identify the scheme and trailing punctuation
-    # e.g. scheme = "http://"
-    scheme = "%s://" % parsed.scheme
-    # Remove the scheme from the full url
+    # Remove the scheme from the start of the url. Without a scheme there is
+    # nothing to remove: a "://" further along, as in "?next=https://", stays
     # https://www.facebook.com => www.facebook.com
-    url = parsed.geturl().replace(scheme, "", 1)
+    url = parsed.geturl().removeprefix(f"{parsed.scheme}://") if parsed.scheme else url
     # Ensure URL is utf-8 encoded
     return url.encode("utf-8")
 
