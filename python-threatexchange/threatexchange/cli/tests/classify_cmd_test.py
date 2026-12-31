@@ -271,6 +271,16 @@ def test_classifier_filter(
     )
 
 
+def test_classifier_filter_ignores_fractional_ratio(
+    te_cli: ThreatExchangeCLIE2eHelper, install: TInstall
+) -> None:
+    install(AnyClassifier, EchoClassifier)
+    # So small that the draw on the ratio never picks it
+    te_cli.cli_call("config", "classifier", "edit", "any", "--enabled-ratio", "1e-12")
+    assert te_cli.cli_call("classify", "--", "a") == "--\n  echo  text='a'\n"
+    assert te_cli.cli_call("classify", "-c", "any", "--", "a") == "--\n  any  any\n"
+
+
 @pytest.mark.parametrize(
     ("broken", "error"),
     [
