@@ -7,17 +7,15 @@ import pytest
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli.cli_config import CLISettings, CliState
 from threatexchange.cli.main import _get_settings
-from threatexchange.cli.storage import file_exchange_and_bank_store as febs
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
-    RecordLocalState,
-    record_key_to_str,
+from threatexchange.cli.storage.tests.store_test_helper import open_store
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
+    RecordOpinion,
 )
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
 )
-from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
 from threatexchange.exchanges.impl.file_api import LocalFileSignalExchangeAPI
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
@@ -71,8 +69,8 @@ def _label_bank_content(cli: ThreatExchangeCLIE2eHelper) -> str:
     )
 
 
-def _store(cli: ThreatExchangeCLIE2eHelper) -> FileExchangeAndBankStore:
-    return FileExchangeAndBankStore([LocalFileSignalExchangeAPI], cli._state_dir)
+def _store(cli: ThreatExchangeCLIE2eHelper) -> SqliteExchangeAndBankStore:
+    return open_store([LocalFileSignalExchangeAPI], cli._state_dir)
 
 
 def _settings(cli: ThreatExchangeCLIE2eHelper) -> CLISettings:
@@ -82,11 +80,11 @@ def _settings(cli: ThreatExchangeCLIE2eHelper) -> CLISettings:
 
 def _opinion(
     cli: ThreatExchangeCLIE2eHelper, name: str, signal: str, s_type: str = "pdq"
-) -> RecordLocalState:
+) -> RecordOpinion:
     """What's stored locally for a record of a local file exchange"""
-    with _store(cli)._open_exchange_data(name) as db:
-        raw = db[record_key_to_str((s_type, signal)).encode()]
-    return febs._load_record(raw, FetchedSignalMetadata).local
+    ret = _store(cli).record_opinion_get(name, (s_type, signal))
+    assert ret is not None
+    return ret
 
 
 def test_bank_to_exchange_without_matches(
@@ -166,7 +164,7 @@ def test_label_banks_store_what_they_suppress(
     cli.cli_call("ignore", "--bank", "-e", "EX", PHOTO)
     cli.cli_call("confirmed", "--bank", "-e", "EX", PHOTO)
 
-    banks = FileExchangeAndBankStore([], tmp_path).get_banks()
+    banks = open_store([], tmp_path).get_banks()
     assert banks == {
         "EX": BankConfig("EX", 1.0),
         "EX-CONFIRMED": BankConfig("EX-CONFIRMED", 1.0),

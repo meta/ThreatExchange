@@ -9,6 +9,8 @@ a file (likely ~/.threatexchange)
 """
 
 from dataclasses import dataclass, field
+from functools import cached_property
+import sqlite3
 import sys
 import typing as t
 import pathlib
@@ -35,8 +37,12 @@ from threatexchange.cli.storage.deprecated.legacy_fetch_store_accessor import (
     FetchStoreAccessor,
 )
 from threatexchange.cli.storage.deprecated.legacy_index_store import CliIndexStore
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
+from threatexchange.cli.storage import sqlite_db
+from threatexchange.cli.storage.deprecated.legacy_migration import (
+    import_legacy_collab_configs,
+)
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
 )
 from threatexchange.cli.storage.signal_type_index_store import (
     FileSignalTypeIndexStore,
@@ -74,14 +80,12 @@ class CliState:
         signal_types: t.Iterable[t.Type[signal_base.SignalType]] = (),
     ):
         self._dir = dir.expanduser()
-        self.exchange_and_bank_store = FileExchangeAndBankStore(
-            fetch_types, dir, signal_types=signal_types
-        )
+        self._fetch_types = fetch_types
+        self._signal_types = signal_types
         self._init_folders_if_needed()
 
     def _init_folders_if_needed(self):
         for d in (
-            self.exchange_and_bank_store.collab_dir,
             self.index_dir,
             self.fetched_state_dir,
         ):
@@ -90,6 +94,35 @@ class CliState:
         cfg = self.config_file
         if not cfg.is_file():
             cfg.write_text("{}")
+
+    @cached_property
+    def db(self) -> sqlite3.Connection:
+        """
+        The one database that CLI stores share, opened when first used.
+
+        Every class that needs a database should take this connection and
+        create its own tables, rather than open another. That way a command's
+        changes are all committed or rolled back together, and tables can
+        reference each other with foreign keys.
+        """
+        return sqlite_db.connect(self._dir / sqlite_db.DB_FILENAME)
+
+    @cached_property
+    def exchange_and_bank_store(self) -> SqliteExchangeAndBankStore:
+        store = SqliteExchangeAndBankStore(
+            self.db, self._fetch_types, signal_types=self._signal_types
+        )
+        import_legacy_collab_configs(self.db, store, self._dir / "collab_configs")
+        return store
+
+    def commit(self) -> None:
+        if "db" in self.__dict__:
+            self.db.commit()
+
+    def close(self) -> None:
+        """Anything not committed is rolled back"""
+        if "db" in self.__dict__:
+            self.db.close()
 
     @property
     def fetched_state_dir(self) -> pathlib.Path:
@@ -171,6 +204,25 @@ class CLISettings:
         self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
             cli_state.history_file, 1024
         )
+
+    def commit(self) -> None:
+        """
+        Commit now, rather than when the command succeeds.
+
+        Only needed before something that can't be rolled back, like sending
+        to an exchange or writing an index, or to keep progress.
+        """
+        self._state.commit()
+
+    def close(self) -> None:
+        """
+        Close the database, discarding anything not committed.
+
+        Call once, when done with these settings, whether or not the command
+        succeeded. The CLI's main does this, so commands shouldn't. To keep
+        changes, call commit() first.
+        """
+        self._state.close()
 
     @property
     def exchanges(self) -> iface.ISignalExchangeStore:

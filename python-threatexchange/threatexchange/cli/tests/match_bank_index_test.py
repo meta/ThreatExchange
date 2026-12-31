@@ -67,10 +67,13 @@ def test_disabled_bank_and_content_do_not_match(
 ) -> None:
     _add_exchange(te_cli, tmp_path, "EX")
     te_cli.cli_call("fetch")
-    banks = _settings(te_cli).banks
+    settings = _settings(te_cli)
+    banks = settings.banks
     banks.bank_update(BankConfig("EX", 0.0))
+    settings.commit()
     assert _matches(te_cli) == ""
     banks.bank_update(BankConfig("EX", 1.0))
+    settings.commit()
     assert _matches(te_cli) == "pdq 0 (EX) INVESTIGATION_SEED\n"
 
     # A list: the db can't be opened again while bank_yield_content has it open
@@ -83,6 +86,7 @@ def test_disabled_bank_and_content_do_not_match(
     banks.bank_content_update(
         dataclasses.replace(content, disable_until_ts=content.DISABLED)
     )
+    settings.commit()
     assert _matches(te_cli) == ""
 
 

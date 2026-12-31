@@ -209,10 +209,12 @@ class FetchCommand(command_base.Command):
             settings.exchanges.exchange_commit_fetch(
                 collab, committed_checkpoint, pending, pending_checkpoint
             )
+            settings.commit()
             committed_checkpoint = pending_checkpoint
             pending = {}
 
         settings.exchanges.exchange_start_fetch(collab.name)
+        settings.commit()
         try:
             it = api.fetch_iter(settings.get_all_signal_types(), checkpoint)
             delta: FetchDeltaTyped
@@ -269,6 +271,7 @@ class FetchCommand(command_base.Command):
                     is_up_to_date=completed and not hit_limits,
                     exception=exception,
                 )
+                settings.commit()
 
         self._print_progress(done=completed and not hit_limits)
         return True

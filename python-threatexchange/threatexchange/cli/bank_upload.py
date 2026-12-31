@@ -223,6 +223,7 @@ def _upload_to_exchange(
         # that the exchange may have it
         signal.state = UploadState.UPLOAD_ATTEMPTED
         settings.exchanges.exchange_set_upload_state([item])
+        settings.commit()
         try:
             _submit(settings, client, signal)
         except Exception as e:
@@ -230,6 +231,7 @@ def _upload_to_exchange(
                 on_error(collab.name, signal, e)
         else:
             settings.exchanges.exchange_set_upload_state([item])
+            settings.commit()
             if on_sent is not None:
                 on_sent(collab.name, signal)
         results[_key(signal)] = signal

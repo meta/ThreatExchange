@@ -8,9 +8,7 @@ import pytest
 from threatexchange.cli.storage.deprecated.tests.legacy_state_helper import (
     replace_exchange_store_with_legacy_state,
 )
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
-)
+from threatexchange.cli.storage.tests.store_test_helper import open_store
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
@@ -182,7 +180,7 @@ def test_no_legacy_copy_after_a_completed_fetch(
     """
     _write(exchange_file, PDQ_A, PDQ_B)
     te_cli.cli_call("fetch")
-    store = FileExchangeAndBankStore([LocalFileSignalExchangeAPI], te_cli._state_dir)
+    store = open_store([LocalFileSignalExchangeAPI], te_cli._state_dir)
     store.exchange_request_full_refetch("EX")
     capsys.readouterr()
 

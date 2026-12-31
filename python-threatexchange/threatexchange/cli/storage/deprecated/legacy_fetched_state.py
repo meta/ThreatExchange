@@ -3,7 +3,7 @@
 """
 The legacy CLI fetched state: every record of a collab in one pickle.
 
-Deprecated: replaced by the records in FileExchangeAndBankStore. The CLI no
+Deprecated: replaced by the records in SqliteExchangeAndBankStore. The CLI no
 longer writes it, and only reads it to copy it there, once, on upgrading
 (see legacy_migration.py).
 """

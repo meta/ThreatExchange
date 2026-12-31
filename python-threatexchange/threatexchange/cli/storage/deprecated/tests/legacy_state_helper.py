@@ -4,12 +4,11 @@
 
 import pathlib
 import pickle
-import shutil
 import typing as t
 
 from threatexchange.cli.storage.deprecated.legacy_fetched_state import CliSimpleState
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
+from threatexchange.cli.storage.tests.store_test_helper import open_store
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_to_str,
 )
 from threatexchange.exchanges.fetch_state import FetchDelta
@@ -42,15 +41,13 @@ def replace_exchange_store_with_legacy_state(
 ) -> pathlib.Path:
     """
     Turn a collab's records and checkpoint in the exchange store into legacy
-    fetched state, and delete the exchange store: as if fetched by a release
+    fetched state, and delete them from it: as if fetched by a release
     from before it existed.
 
-    The exchange store doesn't keep fetch order, and yields records in its
-    dbm's order, which differs between dbm backends. So the records are
-    written in key order, and copying them back gives content ids in that
-    order.
+    The records are written in key order, so copying them back gives content
+    ids in that order.
     """
-    store = FileExchangeAndBankStore(list(apis), state_dir)
+    store = open_store(list(apis), state_dir)
     collab = store.exchange_get(collab_name)
     assert collab is not None
     checkpoint = store.exchange_get_fetch_checkpoint(collab_name)
@@ -61,8 +58,8 @@ def replace_exchange_store_with_legacy_state(
     )
     delta = FetchDelta(dict(records), checkpoint)
     api_cls = store.exchange_apis_get_installed()[collab.api]
-    shutil.rmtree(store.exchange_status_dir)
-    shutil.rmtree(store.exchange_data_dir)
-    for f in state_dir.glob("bank_content*"):
-        f.unlink()
+    # Keep only the config, and give out content ids from 1 again
+    store.exchange_delete(collab_name)
+    store.exchange_update(collab, create=True)
+    store._db.execute("DELETE FROM sqlite_sequence")
     return write_legacy_fetched_state(state_dir, api_cls, collab_name, delta)

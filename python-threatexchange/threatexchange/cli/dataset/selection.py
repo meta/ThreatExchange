@@ -13,7 +13,7 @@ from threatexchange.cli.signal_type_index_update import (
 from threatexchange.cli.storage.deprecated.legacy_migration import (
     copy_legacy_fetched_state,
 )
-from threatexchange.cli.storage.file_exchange_and_bank_store import record_key_to_str
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import record_key_to_str
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
@@ -149,6 +149,8 @@ class DatasetSubcommandsImpl:
         """
         signal_types = self.get_signal_types(settings)
         self.copy_legacy_fetched_state(settings, self.get_collabs(settings))
+        # An index must not have ids that a rollback would give out again
+        settings.commit()
         if incremental:
             for s_type in signal_types:
                 added = add_new_bank_content_to_index(

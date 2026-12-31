@@ -10,8 +10,8 @@ import pytest
 from threatexchange.cli import match_share
 from threatexchange.cli.cli_config import CLISettings, CliState
 from threatexchange.cli.main import _get_settings
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
 )
 from threatexchange.cli.tests.e2e_test_helper import (
     E2ETestSystemExit,
@@ -231,7 +231,7 @@ def test_sync_client_failure(
     def no_client(*args: t.Any, **kwargs: t.Any) -> None:
         raise ValueError("no credentials")
 
-    monkeypatch.setattr(FileExchangeAndBankStore, "exchange_get_client", no_client)
+    monkeypatch.setattr(SqliteExchangeAndBankStore, "exchange_get_client", no_client)
     capsys.readouterr()
     with pytest.raises(Exception):
         te_cli.cli_call("dataset", "share-sync")
@@ -253,9 +253,11 @@ def test_sync_leaves_labels_alone(
     submit = LocalFileSignalExchangeAPI.submit_matched
 
     def label_then_submit(api: LocalFileSignalExchangeAPI, record: t.Any) -> None:
-        _settings(te_cli).exchanges.exchange_set_opinion(
+        other = _settings(te_cli)
+        other.exchanges.exchange_set_opinion(
             "EX", record.key, SignalOpinionCategory.NEGATIVE_CLASS, [PdqSignal]
         )
+        other.commit()
         submit(api, record)
 
     monkeypatch.setattr(LocalFileSignalExchangeAPI, "submit_matched", label_then_submit)

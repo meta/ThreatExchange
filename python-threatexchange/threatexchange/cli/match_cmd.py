@@ -29,7 +29,7 @@ from threatexchange.cli.content_input import (
     validate_signal,
 )
 from threatexchange.cli.helpers import restore_dashdash
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_from_str,
 )
 from threatexchange.content_type.content_base import ContentType, RotationType

@@ -12,7 +12,7 @@ from threatexchange import common
 from threatexchange.cli import command_base
 from threatexchange.cli.bank_upload import upload_pending
 from threatexchange.cli.match_share import share_pending_matches
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_to_str,
 )
 from threatexchange.cli.cli_config import CLISettings

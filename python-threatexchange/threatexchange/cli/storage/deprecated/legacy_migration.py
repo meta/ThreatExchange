@@ -6,9 +6,16 @@ Copying the legacy CLI fetched state into the exchange store, on upgrading.
 Deprecated, with CliSimpleState.
 """
 
+import json
+import logging
+import pathlib
+import sqlite3
 import typing as t
 
 from threatexchange.cli.storage.deprecated.legacy_fetched_state import CliSimpleState
+from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
+    SqliteExchangeAndBankStore,
+)
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchCheckpointBase
 from threatexchange.storage.interfaces import ISignalExchangeStore
@@ -54,3 +61,36 @@ def copy_legacy_fetched_state(
         collab, None, dict(legacy.updates), legacy.checkpoint
     )
     return exchanges.exchange_get_fetch_checkpoint(collab.name)
+
+
+def import_legacy_collab_configs(
+    db: sqlite3.Connection,
+    exchanges: SqliteExchangeAndBankStore,
+    collab_dir: pathlib.Path,
+) -> None:
+    """
+    Import collab_configs/*.json, where releases up to 1.2.18 kept them, once.
+
+    user_version is set in the same transaction, so it's all or nothing. The
+    files are left alone.
+    """
+    if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+        return
+    # Check again with the db locked, in case another process just did it
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+        db.rollback()
+        return
+    seen = set()
+    for f in sorted(collab_dir.glob("*.json")):
+        try:
+            config = json.loads(f.read_text())
+            name, api = config["name"], config["api"]
+        except (ValueError, KeyError, TypeError):
+            logging.exception("Failed to import collab config: %s", f)
+            continue
+        if name not in seen:
+            seen.add(name)
+            exchanges.exchange_import(name, api, json.dumps(config))
+    db.execute("PRAGMA user_version = 1")
+    db.commit()

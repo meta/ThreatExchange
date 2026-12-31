@@ -6,9 +6,7 @@ from pathlib import Path
 import pytest
 
 from threatexchange.cli.signal_type_index_update import add_new_bank_content_to_index
-from threatexchange.cli.storage.file_exchange_and_bank_store import (
-    FileExchangeAndBankStore,
-)
+from threatexchange.cli.storage.tests.store_test_helper import open_store
 from threatexchange.cli.storage.signal_type_index_store import FileSignalTypeIndexStore
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
@@ -23,7 +21,7 @@ MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 class _Stores:
     def __init__(self, tmp_path: Path) -> None:
         self.dir = tmp_path
-        self.banks = FileExchangeAndBankStore([], tmp_path)
+        self.banks = open_store([], tmp_path)
         self.banks.bank_update(BankConfig("B", 1.0), create=True)
         self.indices = FileSignalTypeIndexStore(tmp_path)
 
