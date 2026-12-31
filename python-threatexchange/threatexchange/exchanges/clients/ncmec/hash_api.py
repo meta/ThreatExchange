@@ -561,8 +561,8 @@ class NCMECHashAPI:
             return GetEntriesResponse.from_xml(_XMLWrapper(response), int(time.time()))
         except Exception:
             raise Exception(
-                "Failed to parse response: %s",
-                ET.tostring(response, encoding="utf8", method="xml"),
+                "Failed to parse response: "
+                + ET.tostring(response, encoding="unicode", method="xml")
             )
 
     def get_entries_iter(
