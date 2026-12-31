@@ -97,7 +97,14 @@ class CliState:
 
     @cached_property
     def db(self) -> sqlite3.Connection:
-        """Opened when first used"""
+        """
+        The one database that CLI stores share, opened when first used.
+
+        Every class that needs a database should take this connection and
+        create its own tables, rather than open another. That way a command's
+        changes are all committed or rolled back together, and tables can
+        reference each other with foreign keys.
+        """
         return sqlite_db.connect(self._dir / sqlite_db.DB_FILENAME)
 
     @cached_property
@@ -208,6 +215,13 @@ class CLISettings:
         self._state.commit()
 
     def close(self) -> None:
+        """
+        Close the database, discarding anything not committed.
+
+        Call once, when done with these settings, whether or not the command
+        succeeded. The CLI's main does this, so commands shouldn't. To keep
+        changes, call commit() first.
+        """
         self._state.close()
 
     @property
