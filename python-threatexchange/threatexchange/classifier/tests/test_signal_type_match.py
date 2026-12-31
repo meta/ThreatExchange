@@ -631,9 +631,11 @@ def test_classify_url(store: FakeBankStore) -> None:
     b = store.add("B", {UrlMD5Signal: UrlMD5Signal.hash_from_str(url)})
     m = matcher(store)
     assert ids(m.classify(URLContent.fromStr(url))) == {"A": [a], "B": [b]}
-    # The MD5 ignores the scheme, but the URL signal is an exact match
+    # Both ignore the scheme, but only the URL signal ignores www.
     http = URLContent.fromStr("http://example.invalid/a")
-    assert ids(m.classify(http)) == {"B": [b]}
+    assert ids(m.classify(http)) == {"A": [a], "B": [b]}
+    www = URLContent.fromStr("www.example.invalid/a")
+    assert ids(m.classify(www)) == {"A": [a]}
 
 
 def test_classify_signals_same_as_their_content(
