@@ -55,6 +55,7 @@ class RawTextDistance(index.SignalSimilarityInfo):
 class RawTextSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
+    signal_base.DerivedFromContent,
     HasFbThreatExchangeIndicatorType,
 ):
     """
@@ -86,6 +87,15 @@ class RawTextSignal(
         readable in banks and match output.
         """
         return cls(signal_str.strip())
+
+    @classmethod
+    def fromContent(cls, content: ContentType) -> t.Self | None:
+        """The text itself, or None if it's blank"""
+        if not isinstance(content, TextContent):
+            raise ValueError(
+                f"Can't read {cls.__name__} from {content.get_name()} content"
+            )
+        return cls.fromStr(content.value) if content.value.strip() else None
 
     def __str__(self) -> str:
         return self.text

@@ -21,6 +21,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 class URLSignal(
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
+    signal_base.DerivedFromContent,
     HasFbThreatExchangeIndicatorType,
 ):
     """
@@ -45,6 +46,15 @@ class URLSignal(
         The URL is otherwise kept as given. Matching normalizes both sides.
         """
         return cls(signal_str.strip())
+
+    @classmethod
+    def fromContent(cls, content: ContentType) -> t.Self | None:
+        """The URL itself"""
+        if not isinstance(content, URLContent):
+            raise ValueError(
+                f"Can't read {cls.__name__} from {content.get_name()} content"
+            )
+        return cls.fromStr(content.value)
 
     def __str__(self) -> str:
         return self.url

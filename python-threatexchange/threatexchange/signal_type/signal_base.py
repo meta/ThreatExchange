@@ -176,9 +176,47 @@ class SignalType(abc.ABC):
         raise NotImplementedError()
 
 
-class FileHasher(abc.ABC):
+class DerivedFromContent(metaclass=abc.ABCMeta):
+    """
+    A mixin for SignalTypes that are computed from a single piece of content.
+
+    The signal can then stand in for that content when matching. Content has
+    at most one signal of each such type. For example, a photo has one PDQ
+    hash, and the signal for a URL is the URL itself.
+
+    Signals that are authored instead don't have this property. For example, a
+    trend query matches text, but can't be computed from the text it matches.
+    """
+
+    # Not a subclass of SignalType: existing signal types list SignalType before
+    # FileHasher in their bases, which Python rejects if FileHasher is one too.
+    #
+    # ABCMeta rather than abc.ABC, to not make the MRO of the hashers longer: by
+    # that length, mypy would infer [VideoMD5Signal, VideoSHA256Signal] to be a
+    # list of BytesHasher instead of SignalType.
+
+    __slots__ = ()
+
+    @classmethod
+    @abc.abstractmethod
+    def fromContent(cls, content: content_base.ContentType) -> t.Self | None:
+        """
+        Return the content's signal, or None if it doesn't have one.
+
+        For example, a photo without enough detail has no PDQ signal.
+
+        Raises ValueError for a kind of content this can't read at all. Callers
+        should pick content that fits SignalType.get_content_types(), because
+        not every mismatch is detected.
+        """
+
+
+class FileHasher(DerivedFromContent):
     """
     This class can hash files.
+
+    Planned to be deprecated in 2.x.x: new signal types should extend
+    DerivedFromContent and implement fromContent() instead.
     """
 
     __slots__ = ()
@@ -204,6 +242,27 @@ class FileHasher(abc.ABC):
         """
         pass
 
+    @classmethod
+    def fromContent(cls, content: content_base.ContentType) -> t.Self | None:
+        """
+        Hash the file of any file-backed content, such as FileContent.
+
+        This needs SignalType.fromStr(), which is still optional in 1.x.x.
+        """
+        if not isinstance(content, content_base.FileBackedContent):
+            raise ValueError(
+                f"Can't read {cls.__name__} from {content.get_name()} content"
+            )
+        return cls._from_hash(cls.hash_from_file(content.path))
+
+    @classmethod
+    def _from_hash(cls, hash_str: str) -> t.Self | None:
+        """Convert what the hash_from_*() methods return"""
+        if not hash_str:
+            return None
+        assert issubclass(cls, SignalType), f"{cls.__name__} is not a SignalType"
+        return cls.fromStr(hash_str)
+
 
 class TextHasher(FileHasher):
     """
@@ -224,6 +283,13 @@ class TextHasher(FileHasher):
     def hash_from_file(cls, file: pathlib.Path) -> str:
         return cls.hash_from_str(file.read_text())
 
+    @classmethod
+    def fromContent(cls, content: content_base.ContentType) -> t.Self | None:
+        """Hash the string of string-backed content, or the text in a file"""
+        if isinstance(content, content_base.StrBackedContent):
+            return cls._from_hash(cls.hash_from_str(content.value))
+        return super().fromContent(content)
+
 
 class MatchesStr(abc.ABC):
     @classmethod
@@ -241,6 +307,9 @@ class MatchesStr(abc.ABC):
 class BytesHasher(FileHasher):
     """
     This class can hash bytes.
+
+    Planned to be deprecated in 2.x.x: new signal types should extend
+    DerivedFromContent and implement fromContent() instead.
     """
 
     __slots__ = ()
