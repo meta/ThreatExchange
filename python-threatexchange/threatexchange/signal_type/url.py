@@ -11,7 +11,7 @@ import typing as t
 
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.url import URLContent
-from threatexchange.signal_type import signal_base
+from threatexchange.signal_type import index, signal_base
 from threatexchange.exchanges.impl.fb_threatexchange_signal import (
     HasFbThreatExchangeIndicatorType,
 )
@@ -42,7 +42,7 @@ class URLSignal(
         """
         Strip surrounding whitespace and require a non-empty result.
 
-        No other normalization: matching compares the stored text exactly.
+        The URL is otherwise kept as given. Matching normalizes both sides.
         """
         return cls(signal_str.strip())
 
@@ -58,17 +58,16 @@ class URLSignal(
         return [URLContent]
 
     @classmethod
-    def get_index_cls(cls) -> t.Type[signal_base.TrivialSignalTypeIndex]:
-        # TODO - There are a lot more considerations than this
-        #        as well as normalizations that could be applied
-        return signal_base.TrivialSignalTypeIndex
+    def get_index_cls(cls) -> t.Type[index.SignalTypeIndex]:
+        return URLIndex
 
     @classmethod
     def matches_str(
         cls, signal: str, haystack: str
     ) -> signal_base.SignalComparisonResult:
-        # TODO - normalization
-        return signal_base.SignalComparisonResult.from_bool_only(signal == haystack)
+        return signal_base.SignalComparisonResult.from_bool_only(
+            _normalize(signal) == _normalize(haystack)
+        )
 
     @classmethod
     def get_random_signal(cls, rng: random.Random | None = None) -> str:
@@ -89,3 +88,21 @@ class URLSignal(
         return super().normalize_fb_threatexchange_indicator(
             tx_type, tx_indicator, tx_tag
         )
+
+
+class URLIndex(signal_base.TrivialSignalTypeIndex[index.T]):
+    """Finds URLs that are the same once normalized (see URLContent)."""
+
+    def query(self, query: str) -> t.List[index.IndexMatch[index.T]]:
+        return super().query(_normalize(query))
+
+    def add(self, signal_str: str, entry: index.T) -> None:
+        super().add(_normalize(signal_str), entry)
+
+
+def _normalize(url: str) -> str:
+    """Exchanges can have signals that aren't valid URLs: those match exactly."""
+    try:
+        return URLContent.fromStr(url).normalized()
+    except ValueError:
+        return url

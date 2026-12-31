@@ -112,6 +112,10 @@ def test_text() -> None:
         "http://1.2.3.4/",
         "https://[::1]/a",
         "https://münchen.de/ü",
+        "www.facebook.com",
+        "example.com:80/a",
+        "localhost:5000",
+        "example.com?next=https://example.com",
     ],
 )
 def test_url(value: str) -> None:
@@ -128,13 +132,17 @@ def test_url(value: str) -> None:
 @pytest.mark.parametrize(
     "value, error",
     [
-        ("", "must start with http"),
-        (" \n", "must start with http"),
-        ("www.facebook.com", "must start with http"),
-        ("example.com:80/a", "must start with http"),
-        ("ftp://example.com/a", "must start with http"),
-        ("javascript:alert(1)", "must start with http"),
-        ("http:example.com", "must start with http"),
+        ("", "Not an http"),
+        (" \n", "Not an http"),
+        ("hello", "Not an http"),
+        ("mailto:a@example.com", "Not an http"),
+        ("mailto://a@example.com", "Not an http"),
+        ("a@example.com", "Not an http"),
+        ("tel:911", "Not an http"),
+        ("example.com:port", "Not an http"),
+        ("ftp://example.com/a", "Not an http"),
+        ("javascript:alert(1)", "Not an http"),
+        ("http:example.com", "Not an http"),
         ("https://exa mple.com", "must not contain whitespace"),
         ("https://example.com/\na", "must not contain whitespace"),
         ("https://", "No host"),
@@ -149,6 +157,28 @@ def test_url(value: str) -> None:
 def test_url_rejects_malformed(value: str, error: str) -> None:
     with pytest.raises(ValueError, match=error):
         URLContent.fromStr(value)
+
+
+@pytest.mark.parametrize(
+    "value, normalized",
+    [
+        ("google.com", "google.com"),
+        ("www.google.com", "google.com"),
+        ("https://google.com", "google.com"),
+        ("HTTP://WWW.Google.com:80/#top", "google.com"),
+        ("google.com:443/", "google.com"),
+        ("google.com:8080", "google.com:8080"),
+        ("mail.google.com", "mail.google.com"),
+        ("www.com", "www.com"),
+        ("google.com/Path/?q=A#top", "google.com/Path?q=A"),
+        # The host is evil.com, and what's before it isn't dropped
+        ("https://google.com@evil.com", "google.com@evil.com"),
+    ],
+)
+def test_url_normalized(value: str, normalized: str) -> None:
+    url = URLContent.fromStr(value)
+    assert url.value == value
+    assert url.normalized() == normalized
 
 
 def test_backing_bases_are_abstract(tmp_path: Path) -> None:

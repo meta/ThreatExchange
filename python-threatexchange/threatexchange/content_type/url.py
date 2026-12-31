@@ -5,7 +5,9 @@
 Wrapper around the URL content type.
 """
 
+import re
 import typing as t
+from urllib.parse import urlsplit
 
 import requests
 
@@ -32,24 +34,50 @@ class URLContent(StrBackedContent):
     * discord.com/channels/32446207065914408/861844645281323795
     * twitter.com/userabc/status/1452649689363451231217/?lang=fr
 
-    An instance holds the URL itself, not what it points to. Unlike the
-    examples, it needs its http:// or https:// scheme.
+    An instance holds the URL as it was given, not what it points to. The
+    scheme is optional, as in the examples. Compare URLs with normalized().
     """
 
     @classmethod
     def fromStr(cls, value: str) -> t.Self:
-        """
-        Strip surrounding whitespace and require a well-formed http(s) URL.
+        """Strip surrounding whitespace and require a well-formed http(s) URL."""
+        url = cls(value.strip())
+        url.normalized()  # Raises if it isn't valid
+        return url
 
-        The URL is otherwise kept as given, because URL signals match exactly.
+    def normalized(self) -> str:
         """
-        value = value.strip()
+        The form to compare URLs by, which isn't a URL to open.
+
+        It's the same for google.com, www.google.com and https://google.com/.
+        It ignores the scheme, a leading www., the case of the host, port 80
+        or 443, a trailing slash and the #fragment. UrlMD5Signal hashes a
+        different form, common.normalize_url(), which exchanges rely on.
+
+        Raises ValueError if the value isn't an http(s) URL.
+        """
+        value = self.value
         # requests only validates http(s) URLs, and escapes whitespace instead
         # of rejecting it, even in the host
-        if not value.lower().startswith(("http://", "https://")):
-            raise ValueError(f"URL must start with http:// or https://: {value!r}")
         if any(c.isspace() for c in value):
             raise ValueError(f"URL must not contain whitespace: {value!r}")
+        if _NO_SCHEME.match(value):
+            value = f"https://{value}"
+        elif not value.lower().startswith(("http://", "https://")):
+            raise ValueError(f"Not an http(s) URL: {value!r}")
+        request = requests.PreparedRequest()
         # Raises a ValueError for a bad host or port. Nothing is sent.
-        requests.PreparedRequest().prepare_url(value, None)
-        return cls(value)
+        request.prepare_url(value, None)
+        url = urlsplit(request.url or "")
+        host = re.sub(r":(80|443)$", "", url.netloc)
+        # But www.com is a domain of its own
+        host = re.sub(r"^www\.(?=.*\.)", "", host)
+        query = f"?{url.query}" if url.query else ""
+        return f"{host}{url.path.rstrip('/')}{query}"
+
+
+# A host, and maybe a port. It needs a dot, and only digits after a colon, so
+# that mailto:a@google.com, a@google.com and tel:911 aren't read as hosts.
+_NO_SCHEME = re.compile(
+    r"(localhost|[^/?#@:]+\.[^/?#@:]+)(:\d+)?(?=[/?#]|$)", re.IGNORECASE
+)
