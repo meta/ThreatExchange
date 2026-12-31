@@ -398,6 +398,8 @@ class DatasetShareSyncCommand(command_base.Command):
     Matches: matches that `match` couldn't share with an exchange configured
     with --share-matched are sent again.
 
+    Nothing is shared with a disabled exchange until it's enabled again.
+
     Sharing feedback from `label` will be added later.
 
     Prints totals for each exchange and kind. Failures are reported on stderr,

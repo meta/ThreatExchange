@@ -153,6 +153,24 @@ def _uploaded(signal_type: str, signal: str, exchange_id: t.Any) -> SignalUpload
     return SignalUpload(signal_type, signal, UploadState.UPLOADED, exchange_id)
 
 
+def test_disabled_exchange_holds_uploads(settings: CLISettings) -> None:
+    _add_fake(settings)
+    collab = settings.exchanges.exchange_get("EX")
+    assert collab is not None
+    collab.enabled = False
+    settings.exchanges.exchange_update(collab)
+    _confirm(settings, {RawTextSignal: "a"})
+
+    assert upload_pending(settings).counts == {}
+    report = upload_pending(settings, exchanges=["EX"])
+    assert report.counts == {"EX": UploadCounts(held=1)}
+    assert FakeUploadAPI.clients == 0
+
+    collab.enabled = True
+    settings.exchanges.exchange_update(collab)
+    assert upload_pending(settings).counts == {"EX": UploadCounts(uploaded=1)}
+
+
 def test_uploads_to_local_file(settings: CLISettings, tmp_path: Path) -> None:
     file = tmp_path / "signals.txt"
     _add_collab(
@@ -424,8 +442,8 @@ def test_share_sync_uploads_whole_bank_once_turned_on(
     te_cli.assert_cli_output(
         ("dataset", "share-sync", "--exchange", "EX"),
         [
-            "EX uploads: 300 held (upload sharing is off)",
-            "Total uploads: 300 held (upload sharing is off)",
+            "EX uploads: 300 held (upload sharing is off or the exchange is disabled)",
+            "Total uploads: 300 held (upload sharing is off or the exchange is disabled)",
         ],
     )
     uploads = tmp_path / "signals.txt.uploads"

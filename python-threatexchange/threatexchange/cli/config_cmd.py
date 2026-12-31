@@ -28,11 +28,12 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeSignalExchangeAPI,
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
-from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
-from threatexchange.exchanges.write_api_mixins import (
-    ExchangeWithMatchedOnPlatform,
-    ExchangeWithUpload,
+from threatexchange.exchanges.sharing import (
+    SHARE_SETTINGS,
+    TShareSetting,
+    can_share,
 )
+from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
 from threatexchange.exchanges.impl.file_api import (
     FileCollaborationConfig,
     LocalFileSignalExchangeAPI,
@@ -77,6 +78,8 @@ class ConfigCollabPrintCommand(command_base.Command):
         "enabled": true,
         "share_matched": false,
         "share_uploads": false,
+        "share_upvotes": false,
+        "share_downvotes": false,
         "signal_type": null
     }
     $ threatexchange config collab delete my_collab
@@ -105,6 +108,30 @@ class ConfigCollabPrintCommand(command_base.Command):
         print(dataclass_json.dataclass_dumps(collab))
 
 
+class _ShareText(t.NamedTuple):
+    help: str
+    # Why an API without the ability refuses it, after "the <name> api"
+    refusal: str
+
+
+_SHARE_TEXT: t.Mapping[TShareSetting, _ShareText] = {
+    "share_matched": _ShareText(
+        "tell the exchange when content matches its signals", "can't share matches"
+    ),
+    "share_uploads": _ShareText(
+        "upload new signals for content you confirm and bank", "can't take uploads"
+    ),
+    "share_upvotes": _ShareText(
+        "upvote signals that matched content you confirm; not sent yet",
+        "can't take upvotes",
+    ),
+    "share_downvotes": _ShareText(
+        "downvote signals that matched content you ignore; not sent yet",
+        "can't take downvotes",
+    ),
+}
+
+
 class _UpdateCollabCommand(command_base.Command):
     """
     Create or edit collaborations for this API
@@ -120,8 +147,7 @@ class _UpdateCollabCommand(command_base.Command):
         "api",
         "enabled",
         # Have their own flags, only for APIs that can share that way
-        "share_matched",
-        "share_uploads",
+        *SHARE_SETTINGS,
         # "only_signal_types",
         # "not_signal_types",
         # "only_owners",
@@ -168,21 +194,11 @@ class _UpdateCollabCommand(command_base.Command):
             help="disable the config",
         )
 
-        sharing_flags: t.List[t.Tuple[str, str]] = []
-        if issubclass(cls._API_CLS, ExchangeWithMatchedOnPlatform):
-            sharing_flags.append(
-                (
-                    "--share-matched",
-                    "tell the exchange when content matches its signals (default off)",
-                )
-            )
-        if issubclass(cls._API_CLS, ExchangeWithUpload):
-            sharing_flags.append(
-                (
-                    "--share-uploads",
-                    "upload new signals for content you confirm and bank (default off)",
-                )
-            )
+        sharing_flags = [
+            (f"--{setting.replace('_', '-')}", f"{text.help} (default off)")
+            for setting, text in _SHARE_TEXT.items()
+            if can_share(cls._API_CLS, setting)
+        ]
         if sharing_flags:
             sharing_ap = ap.add_argument_group(description="sharing")
             for flag, help in sharing_flags:
@@ -317,7 +333,7 @@ class _UpdateCollabCommand(command_base.Command):
             self.edit_kwargs["enabled"] = bool(enable)
 
         # Only set for APIs that have the flag
-        for name in ("share_matched", "share_uploads"):
+        for name in SHARE_SETTINGS:
             val = getattr(full_argparse_namespace, name, None)
             if val is not None:
                 self.edit_kwargs[name] = bool(val)
@@ -370,12 +386,9 @@ class _UpdateCollabCommand(command_base.Command):
 
     def _check_sharing(self, collab: CollaborationConfigBase) -> None:
         """Refuse sharing the API can't do, which --json can still ask for"""
-        if collab.share_matched and not issubclass(
-            self._API_CLS, ExchangeWithMatchedOnPlatform
-        ):
-            raise CommandError(f"the {collab.api} api can't share matches", 2)
-        if collab.share_uploads and not issubclass(self._API_CLS, ExchangeWithUpload):
-            raise CommandError(f"the {collab.api} api can't take uploads", 2)
+        for setting, text in _SHARE_TEXT.items():
+            if getattr(collab, setting) and not can_share(self._API_CLS, setting):
+                raise CommandError(f"the {collab.api} api {text.refusal}", 2)
 
 
 def _check_collab_files(collab: CollaborationConfigBase) -> None:

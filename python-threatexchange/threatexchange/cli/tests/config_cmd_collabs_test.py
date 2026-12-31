@@ -10,6 +10,7 @@ from threatexchange.cli.tests.e2e_test_helper import (
     te_cli,
 )
 from threatexchange.exchanges.clients.ncmec.hash_api import NCMECEnvironment
+from threatexchange.exchanges.sharing import SHARE_SETTINGS
 
 
 @pytest.fixture
@@ -83,6 +84,8 @@ def test_editing_collab(cli: ThreatExchangeCLIE2eHelper) -> None:
   "enabled": true,
   "share_matched": false,
   "share_uploads": false,
+  "share_upvotes": false,
+  "share_downvotes": false,
   "environment": "%s",
   "only_esp_ids": []
 }
@@ -136,6 +139,8 @@ def test_complex_types(cli: ThreatExchangeCLIE2eHelper) -> None:
   "enabled": true,
   "share_matched": false,
   "share_uploads": false,
+  "share_upvotes": false,
+  "share_downvotes": false,
   "an_int": 1,
   "a_str": "a",
   "a_list": [
@@ -191,7 +196,7 @@ def test_local_file_rejects_malformed_files(
     assert f'"filename": "{good}"' in cli.cli_call("print", "EX")
 
 
-@pytest.mark.parametrize("field", ["share_matched", "share_uploads"])
+@pytest.mark.parametrize("field", SHARE_SETTINGS)
 def test_sharing_flag(
     cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path, field: str
 ) -> None:
@@ -226,15 +231,23 @@ def test_sharing_flags_are_independent(
     cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path
 ) -> None:
     file_arg = f"--filename={tmp_path / 'signals.txt'}"
-    cli.cli_call("edit", "local_file", "-C", "EX", file_arg, "--share-uploads")
-    printed = json.loads(cli.cli_call("print", "EX"))
-    assert printed["share_uploads"] is True
-    assert printed["share_matched"] is False
+    cli.cli_call("edit", "local_file", "-C", "EX", file_arg)
+    for field in SHARE_SETTINGS:
+        flag = "--" + field.replace("_", "-")
+        cli.cli_call("edit", "local_file", "EX", file_arg, flag)
+        printed = json.loads(cli.cli_call("print", "EX"))
+        assert [f for f in SHARE_SETTINGS if printed[f]] == [field]
+        cli.cli_call("edit", "local_file", "EX", file_arg, f"{flag}=0")
 
 
 @pytest.mark.parametrize(
     "field,refusal",
-    [("share_matched", "can't share matches"), ("share_uploads", "can't take uploads")],
+    [
+        ("share_matched", "can't share matches"),
+        ("share_uploads", "can't take uploads"),
+        ("share_upvotes", "can't take upvotes"),
+        ("share_downvotes", "can't take downvotes"),
+    ],
 )
 def test_sharing_needs_an_api_that_can(
     cli: ThreatExchangeCLIE2eHelper, field: str, refusal: str
@@ -257,11 +270,13 @@ def test_config_without_sharing_fields_loads(
     cli.cli_call("edit", "local_file", "-C", "EX", f"--filename={tmp_path / 'f'}")
     db = sqlite_db.connect(cli._state_dir / sqlite_db.DB_FILENAME)
     db.execute(
-        "UPDATE exchange SET config ="
-        " json_remove(config, '$.share_matched', '$.share_uploads')"
+        "UPDATE exchange SET config = json_remove(config"
+        + "".join(f", '$.{field}'" for field in SHARE_SETTINGS)
+        + ")"
     )
     db.commit()
 
     printed = json.loads(cli.cli_call("print", "EX"))
-    assert printed["share_matched"] is False
-    assert printed["share_uploads"] is False
+    assert {field: printed[field] for field in SHARE_SETTINGS} == {
+        field: False for field in SHARE_SETTINGS
+    }
