@@ -23,9 +23,9 @@ class SignalsContent(ContentType):
     """
     A piece of content that is only known by its signals, such as its hashes.
 
-    It holds at most one signal of each type, and only of types whose index is
-    queried with a signal. MatchesStr types are queried with text instead, so
-    for those use the content that has the text, such as TextContent.
+    It holds at most one signal of each type, and any type can be held. A signal
+    only stands for itself: a RawTextSignal isn't the text it was made from, so
+    other types that match text aren't checked against it.
 
     This isn't a type to configure: no signal type lists it in
     get_content_types(), and it isn't one of the CLI's content types.
@@ -36,10 +36,6 @@ class SignalsContent(ContentType):
         for signal in signals:
             signal_type = type(signal)
             name = signal_type.get_name()
-            if issubclass(signal_type, MatchesStr):
-                raise ValueError(
-                    f"{name} is matched against text: use content with the text instead"
-                )
             if signal_type in by_type:
                 raise ValueError(
                     f"More than one {name} signal: pass at most one of each type"

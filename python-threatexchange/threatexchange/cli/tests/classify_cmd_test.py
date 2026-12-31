@@ -316,12 +316,11 @@ def test_classifier_errors(
     assert fails()[1] == f"{error}\n"
 
 
-def test_invalid_input_does_not_stop_others(
+def test_invalid_input_stops_everything(
     te_cli: ThreatExchangeCLIE2eHelper,
     install: TInstall,
     tmp_path: Path,
     photo: str,
-    capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install(EchoClassifier)
@@ -335,11 +334,11 @@ def test_invalid_input_does_not_stop_others(
     monkeypatch.setattr(EchoClassifier, "classify", record)
     text = tmp_path / "text.txt"
     text.write_text("not a photo")
-    with pytest.raises(CommandError, match="Not everything") as exc:
-        te_cli.cli_call("classify", "photo", str(text), photo)
-    assert exc.value.returncode == 1
-    assert classified == [PhotoContent(Path(photo))]
-    assert f"{text}: error: {text} is not an image" in capsys.readouterr().err
+    # Even after a valid one
+    te_cli.assert_cli_usage_error(
+        ("classify", "photo", photo, str(text)), "is not an image"
+    )
+    assert classified == []
 
 
 def test_rejects_signals(

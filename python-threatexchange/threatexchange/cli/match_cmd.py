@@ -7,6 +7,7 @@ Match command for parsing simple data sources against the dataset.
 
 from dataclasses import dataclass, field
 import argparse
+import itertools
 import logging
 import pathlib
 import sys
@@ -22,11 +23,10 @@ from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.match_share import share_matches, shares_matches
 from threatexchange.cli.content_input import (
-    ContentInput,
-    parse_hash_rows,
+    InputSource,
+    TParsedInput,
     resolve_inputs,
     signal_types_for_content,
-    validate_signal,
 )
 from threatexchange.cli.helpers import restore_dashdash
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
@@ -34,13 +34,11 @@ from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
 )
 from threatexchange.content_type.content_base import ContentType, RotationType
 from threatexchange.content_type.photo import PhotoContent
+from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
-from threatexchange.signal_type.signal_base import (
-    SignalType,
-    MatchesStr,
-    FileHasher,
-)
+from threatexchange.signal_type.signal_base import MatchesStr, SignalType
+from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.index import (
     SignalTypeIndex,
     SignalSimilarityInfo,
@@ -51,8 +49,6 @@ from threatexchange.storage.interfaces import (
     SignalQueryHistoryRecord,
     UnsyncedOpinion,
 )
-
-THasIndex = t.Callable[[t.Type[SignalType]], bool]
 
 
 @dataclass
@@ -316,39 +312,19 @@ class MatchCommand(command_base.Command):
             by_content=self.bank_content,
         )
 
-        with settings.history as history:
-            for inp in inputs:
-                queries: t.List[_Query]
-                if inp.path is None:
-                    queries = _history_record_queries(
-                        inp.record, inp.hash_types, matcher.has_index
+        with settings.history:
+            # The rows of one input are matched together, but as separate queries
+            for source, group in itertools.groupby(inputs, key=lambda i: i[1]):
+                queries = [
+                    q
+                    for content, _ in group
+                    for q in self._queries(settings, content, source, matcher)
+                ]
+                if not queries and source.kind == "history":
+                    self.stderr(
+                        f"{source.name} has no signals that apply, "
+                        "so nothing was matched"
                     )
-                elif inp.content_type is None:
-                    queries = _hash_queries(
-                        inp.path,
-                        inp.hash_types,
-                        matcher.has_index,
-                        strip_prefix=inp.strip_prefix,
-                    )
-                else:
-                    signal_types = self._signal_types_for_content(
-                        settings, inp.content_type
-                    )
-                    logging.info(
-                        "Signal types that apply to %s: %s",
-                        inp.path,
-                        ", ".join(s.get_name() for s in signal_types) or "None!",
-                    )
-                    queries = _file_queries(
-                        inp.path,
-                        [s for s in signal_types if matcher.has_index(s)],
-                        inp.record,
-                        rotations=self.rotations,
-                    )
-                    if inp.record.signal_type_name_to_signal:
-                        self.stderr(f"m{inp.record.id}")
-                        inp.record.content_type_name = inp.content_type.get_name()
-                        history.append(inp.record)
 
                 results = [r for q in queries for r in matcher.match(q)]
                 if self.rotations:
@@ -382,12 +358,45 @@ class MatchCommand(command_base.Command):
         sys.stdout.flush()
         _share_matches(settings, sharing, matcher.matched_records)
 
-    def _signal_types_for_content(
-        self, settings: CLISettings, content_type: t.Type[ContentType]
-    ) -> t.List[t.Type[SignalType]]:
-        return signal_types_for_content(settings, content_type, self.only_signal)
+    def _queries(
+        self,
+        settings: CLISettings,
+        content: ContentType,
+        source: InputSource,
+        matcher: "_Matcher",
+    ) -> t.List["_Query"]:
+        """
+        Read the content's signals: one query, or one for each rotation.
 
-    def _resolve_inputs(self, settings: CLISettings) -> t.List[ContentInput]:
+        The hashes of content are recorded in the match history, except for
+        those of rotations.
+        """
+        signal_types = (
+            list(content.signals)
+            if isinstance(content, SignalsContent)
+            else signal_types_for_content(settings, type(content), self.only_signal)
+        )
+        logging.info(
+            "Signal types that apply to %s: %s",
+            source.name,
+            ", ".join(s.get_name() for s in signal_types) or "None!",
+        )
+        signal_types = [s for s in signal_types if matcher.has_index(s)]
+        if self.rotations and isinstance(content, PhotoContent):
+            return _rotation_queries(content, signal_types)
+        signals = _read_signals(content, signal_types)
+        hashes = {
+            s.get_name(): v for s, v in signals.items() if not issubclass(s, MatchesStr)
+        }
+        if hashes and not isinstance(content, SignalsContent):
+            record = SignalQueryHistoryRecord(
+                source.kind, source.content_ref, hashes, content.get_name()
+            )
+            self.stderr(f"m{record.id}")
+            settings.history.append(record)
+        return [_Query(signals)] if signals else []
+
+    def _resolve_inputs(self, settings: CLISettings) -> t.List[TParsedInput]:
         ret = resolve_inputs(
             settings,
             self.inputs,
@@ -395,17 +404,19 @@ class MatchCommand(command_base.Command):
             as_hashes=self.as_hashes,
             verb="match",
         )
-        for inp in ret:
-            if inp.path is None and self.rotations:
-                raise CommandError.user(
-                    "--rotations can't be used with match history ids, "
-                    "since the hashes of rotations are not recorded"
-                )
-            if (
-                self.rotations
-                and inp.content_type is not None
-                and not issubclass(inp.content_type, PhotoContent)
-            ):
+        for content, source in ret:
+            if isinstance(content, SignalsContent):
+                if TrendQuerySignal in content.signals:
+                    raise CommandError.user(
+                        "trend_query signals can't be matched. To match text "
+                        "against trend queries, use `match -S trend_query -- <text>`"
+                    )
+                if self.rotations and source.kind == "history":
+                    raise CommandError.user(
+                        "--rotations can't be used with match history ids, "
+                        "since the hashes of rotations are not recorded"
+                    )
+            elif self.rotations and not isinstance(content, PhotoContent):
                 raise CommandError(
                     "--rotations flag is only available for Photo content type", 2
                 )
@@ -769,99 +780,24 @@ def _share_matches(
         )
 
 
-def _history_record_queries(
-    record: SignalQueryHistoryRecord,
-    hash_types: t.Sequence[t.Type[SignalType]],
-    has_index: THasIndex,
+def _read_signals(
+    content: ContentType, signal_types: t.Iterable[t.Type[SignalType]]
+) -> t.Dict[t.Type[SignalType], str]:
+    """The content's signals, without the types that it has none of"""
+    signals = {s: get_signal(s, content) for s in signal_types}
+    return {s: v for s, v in signals.items() if v}
+
+
+def _rotation_queries(
+    photo: PhotoContent, signal_types: t.Sequence[t.Type[SignalType]]
 ) -> t.List[_Query]:
-    """
-    Match the signals recorded by an earlier match.
-
-    Signals of other types, or without an index, are skipped.
-    """
-    types_by_name = {s_type.get_name(): s_type for s_type in hash_types}
-    signals: t.Dict[t.Type[SignalType], str] = {}
-    for st_name, signal in record.signal_type_name_to_signal.items():
-        s_type = types_by_name.get(st_name)
-        if s_type is None or not has_index(s_type):
-            logging.info(
-                "Skipping %s from m%s, which doesn't apply", st_name, record.id
-            )
-            continue
-        signals[s_type] = validate_signal(s_type, signal, f"m{record.id}")
-    if not signals:
-        MatchCommand.stderr(
-            f"m{record.id} has no signals that apply, so nothing was matched"
-        )
-        return []
-    return [_Query(signals)]
-
-
-def _file_queries(
-    path: pathlib.Path,
-    signal_types: t.Sequence[t.Type[SignalType]],
-    hist_record: SignalQueryHistoryRecord,
-    rotations: bool = False,
-) -> t.List[_Query]:
-    """
-    Hash a file with each signal type.
-
-    The hashes are recorded in hist_record, except for rotations.
-    """
-    if not rotations:
-        signals: t.Dict[t.Type[SignalType], str] = {}
-        for s_type in signal_types:
-            if issubclass(s_type, MatchesStr):
-                signals[s_type] = path.read_text()
-                continue
-            assert issubclass(s_type, FileHasher)
-            hash = s_type.hash_from_file(path)
-            if hash:
-                signals[s_type] = hash
-                hist_record.signal_type_name_to_signal[s_type.get_name()] = hash
-            # Otherwise, e.g. a photo below the PDQ quality threshold has no
-            # hash to match
-        return [_Query(signals)] if signals else []
-
-    # Rotations are only for photos, so every signal type hashes files
-    image_data = path.read_bytes()
-    rotated_images: t.Dict[RotationType, bytes] = PhotoContent.all_simple_rotations(
-        image_data
-    )
     ret = []
-    for rotation_type, rotated_bytes in rotated_images.items():
-        # Create a temporary file to hold the image bytes
-        with tempfile.NamedTemporaryFile() as temp_file:
-            temp_file.write(rotated_bytes)
-            temp_file.flush()
-            temp_file_path = pathlib.Path(temp_file.name)
-            signals = {}
-            for s_type in signal_types:
-                assert issubclass(s_type, FileHasher)
-                hash = s_type.hash_from_file(temp_file_path)
-                if hash:
-                    signals[s_type] = hash
+    for rotation, data in PhotoContent.all_simple_rotations(photo.read_bytes()).items():
+        with tempfile.NamedTemporaryFile() as tmp:
+            tmp.write(data)
+            tmp.flush()
+            rotated = PhotoContent.fromPath(pathlib.Path(tmp.name))
+            signals = _read_signals(rotated, signal_types)
         if signals:
-            ret.append(_Query(signals, rotation_type))
+            ret.append(_Query(signals, rotation))
     return ret
-
-
-def _hash_queries(
-    path: pathlib.Path,
-    hash_types: t.Sequence[t.Type[SignalType]],
-    has_index: THasIndex,
-    *,
-    strip_prefix: bool,
-) -> t.List[_Query]:
-    """
-    Match rows of signal values (see parse_hash_rows), one query per row.
-
-    Known types without an index are skipped, not reinterpreted as another type.
-    Every row is read before matching, so a bad row does not partially print a
-    file.
-    """
-    return [
-        _Query({s_type: validate_signal(s_type, hash, str(path))})
-        for s_type, hash in parse_hash_rows(path, hash_types, strip_prefix=strip_prefix)
-        if has_index(s_type)
-    ]

@@ -12,7 +12,6 @@ from dataclasses import dataclass
 import logging
 import pathlib
 import sys
-import tempfile
 import typing as t
 
 from PIL import Image
@@ -20,32 +19,35 @@ from PIL import Image
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.helpers import parse_match_history_id, read_flex_input
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import (
+    ContentType,
+    FileBackedContent,
+    StrBackedContent,
+)
 from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.photo import PhotoContent
+from threatexchange.content_type.signals import SignalsContent
 from threatexchange.content_type.text import TextContent
 from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 from threatexchange.signal_type.signal_base import FileHasher, MatchesStr, SignalType
-from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 
-@dataclass
-class ContentInput:
+@dataclass(frozen=True, eq=False)
+class InputSource:
     """
-    One input, and how to read signals from it.
+    Where content came from.
 
-    Either content_type is set, and the input is content of that type,
-    or it is None, and the input is rows of signal values (see parse_hash_rows).
-    If path is None, the input is a match history id, and its signals are
-    in record. Only those of hash_types apply.
+    All the content read from one input has the same instance.
     """
 
-    path: t.Optional[pathlib.Path]
-    record: SignalQueryHistoryRecord
-    content_type: t.Optional[t.Type[ContentType]] = None
-    hash_types: t.Sequence[t.Type[SignalType]] = ()
-    strip_prefix: bool = False
+    # As in SignalQueryHistoryRecord, or "history" for a match history id
+    kind: str
+    content_ref: str
+    name: str  # As it was given, for messages
+
+
+TParsedInput = t.Tuple[ContentType, InputSource]
 
 
 def signal_types_for_content(
@@ -67,9 +69,12 @@ def resolve_inputs(
     only_signal: t.Optional[t.Type[SignalType]],
     as_hashes: bool,
     verb: str,
-) -> t.List[ContentInput]:
+) -> t.List[TParsedInput]:
     """
-    Work out what each input is, and how to read its signals.
+    Turn the inputs into content, in order.
+
+    Signal values and match history ids are SignalsContent: one for each row
+    of signal values, or for each id. Everything is validated.
 
     A leading content type or signal type name takes priority over a
     file with the same name, which can be given as ./name instead.
@@ -108,7 +113,7 @@ def resolve_inputs(
     if content_type is not None and not as_hashes:
         value_type = None
 
-    ret: t.List[ContentInput] = []
+    ret: t.List[TParsedInput] = []
     for i, arg in enumerate(args):
         history_id = parse_match_history_id(arg)
         if history_id is not None:
@@ -126,15 +131,8 @@ def resolve_inputs(
             # The URL is the content, as in the hash command. Downloading it,
             # as read_flex_input does, would match the page's body instead,
             # and that never matches a URL signal.
-            with tempfile.NamedTemporaryFile("w", delete=False) as tmp:
-                tmp.write(arg)
-            ret.append(
-                ContentInput(
-                    pathlib.Path(tmp.name),
-                    SignalQueryHistoryRecord("url", arg, {}),
-                    content_type=URLContent,
-                )
-            )
+            source = InputSource("url", arg, arg)
+            ret.append((_validated(source, URLContent.fromStr, arg), source))
             continue
         read = read_flex_input(arg, args[i + 1 :])
         if read is None:
@@ -145,46 +143,63 @@ def resolve_inputs(
                     f"`{verb} -S pdq <value>`. To {verb} text, use `{verb} -- <text>`",
                     2,
                 )
-            with tempfile.NamedTemporaryFile("w", delete=False) as tmp:
-                tmp.write(arg)
-            path = pathlib.Path(tmp.name)
-            ret.append(
-                ContentInput(
-                    path,
-                    SignalQueryHistoryRecord("raw_hash", "", {}),
-                    hash_types=[value_type],
-                    strip_prefix=True,
-                )
-            )
+            source = InputSource("raw_hash", "", arg)
+            rows = _parse_rows(arg, source, [value_type], strip_prefix=True)
+            ret.extend((content, source) for content in rows)
             continue
         path, kind = read
-        record = SignalQueryHistoryRecord(kind, str(path.absolute()), {})
-        ret.append(
-            _classify(
-                settings,
-                path,
-                kind,
-                record,
-                content_type,
-                prefix_signal,
-                only_signal=only_signal,
-                as_hashes=as_hashes,
-                verb=verb,
-            )
+        source = InputSource(kind, str(path.absolute()), arg.strip())
+        contents = _read_contents(
+            settings,
+            path,
+            source,
+            content_type,
+            prefix_signal,
+            only_signal=only_signal,
+            as_hashes=as_hashes,
+            verb=verb,
         )
+        ret.extend((content, source) for content in contents)
         if kind == "raw_text":
             break
 
-    for inp in ret:
-        if inp.content_type is None or only_signal is None:
+    for content, _ in ret:
+        if isinstance(content, SignalsContent) or only_signal is None:
             continue
-        if inp.content_type not in only_signal.get_content_types():
+        if type(content) not in only_signal.get_content_types():
             raise CommandError(
-                f"{only_signal.get_name()} does not "
-                f"apply to {inp.content_type.get_name()}",
+                f"{only_signal.get_name()} does not apply to {content.get_name()}",
                 2,
             )
     return ret
+
+
+def _make_content(
+    content_type: t.Type[ContentType], path: pathlib.Path, source: InputSource
+) -> ContentType:
+    """Make content of this type from a file, or raise CommandError"""
+    if issubclass(content_type, StrBackedContent):
+        make = content_type.fromStr
+        return _validated(source, lambda p: make(p.read_text(encoding="utf-8")), path)
+    if issubclass(content_type, FileBackedContent):
+        return _validated(source, content_type.fromPath, path)
+    raise CommandError(f"{content_type.get_name()} content can't be read", 2)
+
+
+# What making content from a bad file raises. Pillow's error for images that
+# are too large isn't a ValueError.
+_INVALID_CONTENT = (ValueError, OSError, Image.DecompressionBombError)
+
+_T = t.TypeVar("_T")
+
+
+def _validated(
+    source: InputSource, make: t.Callable[[_T], ContentType], value: _T
+) -> ContentType:
+    try:
+        return make(value)
+    except _INVALID_CONTENT as e:
+        raise CommandError(f"{source.name}: {e}", 2) from e
 
 
 def _history_input(
@@ -193,7 +208,7 @@ def _history_input(
     content_type: t.Optional[t.Type[ContentType]],
     prefix_signal: t.Optional[t.Type[SignalType]],
     only_signal: t.Optional[t.Type[SignalType]],
-) -> ContentInput:
+) -> TParsedInput:
     record = settings.history.get(history_id)
     if record is None:
         raise CommandError.user(
@@ -208,30 +223,36 @@ def _history_input(
         hash_types = [prefix_signal]
     else:
         hash_types = settings.get_all_signal_types()
-    return ContentInput(None, record, hash_types=hash_types)
+    by_name = {s.get_name(): s for s in hash_types}
+    source = InputSource("history", "", f"m{record.id}")
+    signals = [
+        _parse_signal(by_name[name], value, source)
+        for name, value in record.signal_type_name_to_signal.items()
+        if name in by_name
+    ]
+    return SignalsContent(signals), source
 
 
-def _classify(
+def _read_contents(
     settings: CLISettings,
     path: pathlib.Path,
-    kind: str,
-    record: SignalQueryHistoryRecord,
+    source: InputSource,
     content_type: t.Optional[t.Type[ContentType]],
     prefix_signal: t.Optional[t.Type[SignalType]],
     *,
     only_signal: t.Optional[t.Type[SignalType]],
     as_hashes: bool,
     verb: str,
-) -> ContentInput:
+) -> t.Sequence[ContentType]:
+    """Read one content from a file, or one for each row of signal values"""
+
     def rows(
         hash_types: t.Sequence[t.Type[SignalType]], strip_prefix: bool
-    ) -> ContentInput:
-        return ContentInput(
-            path, record, hash_types=hash_types, strip_prefix=strip_prefix
-        )
-
-    def content(content_type: t.Type[ContentType]) -> ContentInput:
-        return ContentInput(path, record, content_type=content_type)
+    ) -> t.Sequence[ContentType]:
+        text = read_text(path)
+        if text is None:
+            raise CommandError(f"{source.name}: not text, so not signal values", 2)
+        return _parse_rows(text, source, hash_types, strip_prefix=strip_prefix)
 
     hashers = [s for s in settings.get_all_signal_types() if issubclass(s, FileHasher)]
 
@@ -249,14 +270,17 @@ def _classify(
             ]
         return rows(hashers, strip_prefix=False)
     if content_type is not None:
-        return content(content_type)
+        return [_make_content(content_type, path, source)]
 
     # No type given, so infer one
-    if kind != "raw_text":
+    if source.kind != "raw_text":
         try:
-            return content(FileContent.map_to_content_type(path))
-        except ValueError:
-            pass
+            refined = FileContent.fromPath(path).refine()
+        except _INVALID_CONTENT:
+            pass  # An image extension, but not a readable image
+        else:
+            if not isinstance(refined, FileContent):
+                return [refined]
     text = read_text(path)
     if text is not None:
         if _looks_like_hash_rows(text, {s.get_name() for s in hashers}):
@@ -266,12 +290,12 @@ def _classify(
         ):
             # Not text for this signal type, so it must be its values
             return rows([only_signal], strip_prefix=True)
-        return content(TextContent)
+        return [TextContent.fromStr(text)]
     image_type = _sniff_image_type(path)
     if image_type is not None:
-        return content(image_type)
+        return [_make_content(image_type, path, source)]
     raise CommandError(
-        f"Can't tell what kind of content {record.content_ref} is. "
+        f"Can't tell what kind of content {source.content_ref} is. "
         f"Give its content type first, as in `{verb} photo <file>`",
         2,
     )
@@ -305,7 +329,7 @@ def _sniff_image_type(path: pathlib.Path) -> t.Optional[t.Type[ContentType]]:
             if getattr(img, "is_animated", False):
                 return VideoContent
             return PhotoContent
-    except (OSError, ValueError):
+    except _INVALID_CONTENT:
         return None
 
 
@@ -326,25 +350,26 @@ def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType]) -> str:
     return line
 
 
-def parse_hash_rows(
-    path: pathlib.Path,
+def _parse_rows(
+    text: str,
+    source: InputSource,
     hash_types: t.Sequence[t.Type[SignalType]],
     *,
     strip_prefix: bool,
-) -> t.List[t.Tuple[t.Type[SignalType], str]]:
+) -> t.List[SignalsContent]:
     """
     Read rows of signal values, routing each to its type in input order.
 
     With more than one type, every row must start with its type's name.
-    Otherwise every row is a value of the sole type. Values aren't validated.
+    Otherwise every row is a value of the sole type.
     """
     hash_types_by_name = (
         {s.get_name(): s for s in hash_types} if len(hash_types) > 1 else {}
     )
-    ret: t.List[t.Tuple[t.Type[SignalType], str]] = []
+    ret: t.List[SignalsContent] = []
     if not hash_types:
         return ret
-    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+    for line_number, line in enumerate(text.splitlines(), 1):
         hash = line.strip()
         if not hash:
             continue
@@ -358,30 +383,37 @@ def parse_hash_rows(
             ):
                 choices = ", ".join(hash_types_by_name)
                 raise CommandError(
-                    f"{path}:{line_number}: expected '<signal_type> <signal_value>' "
+                    f"{source.name}:{line_number}: expected '<signal_type> <signal_value>' "
                     f"at the start of the line (one of: {choices}); "
                     "use --only-signal (-S) for bare values",
                     2,
                 )
-            ret.append((hash_types_by_name[parts[0]], parts[1]))
+            s_type, hash = hash_types_by_name[parts[0]], parts[1]
         else:
             (s_type,) = hash_types
             if strip_prefix:
                 hash = _strip_signal_type_prefix(hash, s_type)
-            ret.append((s_type, hash))
+        ret.append(SignalsContent([_parse_signal(s_type, hash, source)]))
     return ret
 
 
-def validate_signal(s_type: t.Type[SignalType], signal: str, source: str) -> str:
-    """Validate a signal from source (for error messages), or raise CommandError"""
+def _parse_signal(
+    s_type: t.Type[SignalType], signal: str, source: InputSource
+) -> SignalType:
     try:
-        return s_type.validate_signal_str(signal)
+        return s_type.fromStr(s_type.validate_signal_str(signal))
+    except NotImplementedError as e:
+        raise CommandError(
+            f"{s_type.get_name()} values can't be read: "
+            f"{s_type.__name__} doesn't implement fromStr()",
+            2,
+        ) from e
     except Exception:
         logging.exception("%s failed verification on %s", s_type.get_name(), signal)
         signal_repr = repr(signal)
         if len(signal_repr) > 50:
             signal_repr = signal_repr[:47] + "..."
         raise CommandError(
-            f"{signal_repr} from {source} is not a valid hash for {s_type.get_name()}",
+            f"{signal_repr} from {source.name} is not a valid hash for {s_type.get_name()}",
             2,
         )

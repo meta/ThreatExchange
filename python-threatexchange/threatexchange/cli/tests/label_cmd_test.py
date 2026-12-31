@@ -19,7 +19,7 @@ from threatexchange.cli.tests.e2e_test_helper import (
 from threatexchange.exchanges.impl.file_api import LocalFileSignalExchangeAPI
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
-from threatexchange.storage.interfaces import BankConfig
+from threatexchange.storage.interfaces import BankConfig, SignalQueryHistoryRecord
 
 PHOTO = str(
     pathlib.Path(__file__).parent.parent.parent / "tests/hashing/resources/sample-b.jpg"
@@ -175,34 +175,39 @@ def test_label_banks_store_what_they_suppress(
     }
 
 
-def test_signal_rows(
-    cli: ThreatExchangeCLIE2eHelper,
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_signal_rows(cli: ThreatExchangeCLIE2eHelper, tmp_path: pathlib.Path) -> None:
     md5 = "d41d8cd98f00b204e9800998ecf8427e"
     rows = tmp_path / "rows.txt"
-    # A repeated signal type starts the next content
+    # Each row is its own content, also when their signal types differ
     rows.write_text(f"pdq {A_PDQ}\nvideo_md5 {md5}\npdq {B_PDQ}\n")
-    cli.assert_cli_output(
-        ("ignore", "-g", str(rows)), ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2"]
-    )
-    assert _bank_content(cli, "1") == f"pdq {A_PDQ}\nvideo_md5 {md5}\n"
-    assert _bank_content(cli, "2") == f"pdq {B_PDQ}\n"
+    ids = ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2", "GLOBAL-IGNORE 3"]
+    cli.assert_cli_output(("ignore", "-g", str(rows)), ids)
+    assert _bank_content(cli, "1") == f"pdq {A_PDQ}\n"
+    assert _bank_content(cli, "2") == f"video_md5 {md5}\n"
+    assert _bank_content(cli, "3") == f"pdq {B_PDQ}\n"
 
+    # They're already in the bank
+    cli.assert_cli_output(("ignore", "-g", str(rows)), ids)
+    cli.assert_cli_output(("ignore", "-g", "-S", "pdq", A_PDQ, B_PDQ), [ids[0], ids[2]])
+
+
+def test_content_with_more_signals_than_banked(
+    cli: ThreatExchangeCLIE2eHelper,
+) -> None:
+    md5 = "d41d8cd98f00b204e9800998ecf8427e"
+
+    def add_history(signals: dict[str, str]) -> str:
+        record = SignalQueryHistoryRecord("file", "a", signals)
+        _settings(cli).history.append(record)
+        return f"m{record.id}"
+
+    cli.assert_cli_output(("ignore", "-g", "pdq", A_PDQ), "GLOBAL-IGNORE 1")
+    both = add_history({"pdq": A_PDQ, "video_md5": md5})
+    cli.assert_cli_output(("ignore", "-g", both), "GLOBAL-IGNORE 2")
+    assert _bank_content(cli, "2") == f"pdq {A_PDQ}\nvideo_md5 {md5}\n"
     # Content with all of the signals is already in the bank
-    cli.assert_cli_output(
-        ("ignore", "-g", "-S", "pdq", A_PDQ, B_PDQ),
-        ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2"],
-    )
-    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 1")
-    # But not content with more signals
-    cli.assert_cli_output(
-        ("ignore", "-g", str(rows)), ["GLOBAL-IGNORE 1", "GLOBAL-IGNORE 2"]
-    )
-    rows.write_text(f"pdq {B_PDQ}\nvideo_md5 {md5}\n")
-    cli.assert_cli_output(("ignore", "-g", str(rows)), "GLOBAL-IGNORE 3")
-    assert _bank_content(cli, "3") == f"pdq {B_PDQ}\nvideo_md5 {md5}\n"
+    cli.assert_cli_output(("ignore", "-g", both), "GLOBAL-IGNORE 2")
+    cli.assert_cli_output(("ignore", "-g", "video_md5", md5), "GLOBAL-IGNORE 2")
 
 
 def test_bad_inputs(cli: ThreatExchangeCLIE2eHelper) -> None:
