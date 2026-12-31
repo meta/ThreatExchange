@@ -94,7 +94,10 @@ class ClassifyCommand(command_base.Command):
             action="append",
             # Not argparse choices, because reading the names here would let
             # a bad classifier config break every other command
-            help="limit to this enabled classifier (can be repeated)",
+            help=(
+                "limit to this classifier, which must not be disabled. It always"
+                " runs, even with a fractional enabled ratio (can be repeated)"
+            ),
         )
         ap.add_argument(
             "--show-all",
@@ -181,14 +184,18 @@ class ClassifyCommand(command_base.Command):
     def _get_classifier_types(
         self, settings: CLISettings
     ) -> t.Mapping[str, t.Type[Classifier]]:
-        """The enabled classifiers, limited to those that were asked for"""
+        """
+        The classifiers that were asked for, or else the enabled ones.
+
+        A fractional enabled ratio only decides whether a classifier runs when
+        it wasn't asked for by name.
+        """
         try:
             configs = settings.classifiers.get_classifier_type_configs()
-            enabled = settings.classifiers.get_enabled_classifier_types()
+            if self.classifier_names is None:
+                return settings.classifiers.get_enabled_classifier_types()
         except ValueError as e:
             raise CommandError.user(str(e)) from e
-        if self.classifier_names is None:
-            return enabled
 
         for name in self.classifier_names:
             if name not in configs:
@@ -201,7 +208,7 @@ class ClassifyCommand(command_base.Command):
                     f"The {name} classifier is disabled. Enable it with "
                     f"`threatexchange config classifier edit {name} --enable`"
                 )
-        return {n: c for n, c in enabled.items() if n in self.classifier_names}
+        return {name: configs[name].classifier_type for name in self.classifier_names}
 
     def _resolve_inputs(
         self, settings: CLISettings
