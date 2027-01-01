@@ -2,6 +2,7 @@
 
 """The CLI's match history, in SQLite."""
 
+from collections.abc import Iterator
 import json
 import sqlite3
 
@@ -9,6 +10,8 @@ from threatexchange.storage.interfaces import (
     SignalQueryHistoryRecord,
     ISignalQueryHistoryStore,
 )
+
+_HISTORY_BATCH_SIZE = 256
 
 _SCHEMA = """
     CREATE TABLE IF NOT EXISTS match_history (
@@ -44,6 +47,44 @@ class SqliteHistoryStore(ISignalQueryHistoryStore):
             "SELECT * FROM match_history ORDER BY rowid DESC LIMIT ?", (limit,)
         )
         return [_to_record(row) for row in rows]
+
+    def iter_recent(
+        self, last_n: int | None = None
+    ) -> Iterator[SignalQueryHistoryRecord]:
+        """
+        Yield recent records newest first without holding a cursor during output.
+
+        New appends are outside the scan once its first batch is read. Older
+        records can still expire under the retention limit before we read them.
+        """
+        remaining = last_n
+        before_rowid: int | None = None
+        while remaining is None or remaining > 0:
+            batch_size = (
+                _HISTORY_BATCH_SIZE
+                if remaining is None
+                else min(remaining, _HISTORY_BATCH_SIZE)
+            )
+            if before_rowid is None:
+                rows = self._db.execute(
+                    "SELECT rowid, * FROM match_history ORDER BY rowid DESC LIMIT ?",
+                    (batch_size,),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT rowid, * FROM match_history WHERE rowid < ?"
+                    " ORDER BY rowid DESC LIMIT ?",
+                    (before_rowid, batch_size),
+                ).fetchall()
+            if not rows:
+                break
+            before_rowid = rows[-1]["rowid"]
+            if remaining is not None:
+                remaining -= len(rows)
+            for row in rows:
+                yield _to_record(row)
+            if len(rows) < batch_size:
+                break
 
     def append(self, record: SignalQueryHistoryRecord) -> str:
         self._db.execute(

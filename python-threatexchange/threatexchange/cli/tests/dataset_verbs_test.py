@@ -13,7 +13,13 @@ from threatexchange.cli import dataset_cmd
 from threatexchange.cli.cli_config import CLiConfig, CLISettings, CliState
 from threatexchange.cli.dataset.selection import DatasetSubcommandsImpl
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.main import _get_settings, execute_command, get_argparse
+from threatexchange.cli.main import (
+    _get_settings,
+    execute_command,
+    get_argparse,
+    inner_main,
+)
+from threatexchange.cli.storage.tests.store_test_helper import open_history_store
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.content_type.text import TextContent
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
@@ -32,7 +38,7 @@ from threatexchange.interface_validation import (
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.url import URLSignal
-from threatexchange.storage.interfaces import BankConfig
+from threatexchange.storage.interfaces import BankConfig, SignalQueryHistoryRecord
 
 SPECIAL_SIGNAL = 'https://example.invalid/a,"quoted"\n雪'
 SECOND_COLLAB = "Second,\n雪"
@@ -44,6 +50,28 @@ def run(settings: CLISettings, *args: str) -> str:
     with patch("sys.stdout", new=StringIO(newline=None)) as out:
         execute_command(settings, namespace)
         return out.getvalue()
+
+
+def test_history_prints_newest_first_and_respects_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inner_main(["dataset", "history"], tmp_path)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "No history." in captured.err
+
+    store = open_history_store(tmp_path)
+    records = [SignalQueryHistoryRecord("file", f"{i}.jpg", {}) for i in range(3)]
+    for record in records:
+        store.append(record)
+
+    inner_main(["dataset", "history", "-n", "2"], tmp_path)
+    assert capsys.readouterr().out.splitlines() == [
+        str(records[-1]),
+        str(records[-2]),
+    ]
+    inner_main(["dataset", "history", f"m{records[0].id}"], tmp_path)
+    assert capsys.readouterr().out == f"{records[0].pretty_str()}\n"
 
 
 def metadata(*tags: str) -> FakeSignalMetadata:

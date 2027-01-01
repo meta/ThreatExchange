@@ -373,12 +373,12 @@ class DatasetHistoryCommand(command_base.Command):
             print(record.pretty_str())
             return
 
-        hist_records = settings.history.list(self.n)
-
-        for hist_record in hist_records:
+        printed = False
+        for hist_record in settings.history.iter_recent(self.n):
             print(hist_record)
+            printed = True
 
-        if not hist_records:
+        if not printed:
             self.stderr("No history. Try calling match on some inputs")
 
 

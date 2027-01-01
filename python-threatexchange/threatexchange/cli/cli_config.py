@@ -236,7 +236,7 @@ class CLISettings:
         return self._state.exchange_and_bank_store
 
     @property
-    def history(self) -> iface.ISignalQueryHistoryStore:
+    def history(self) -> SqliteHistoryStore:
         return self._state.history_store
 
     @property
