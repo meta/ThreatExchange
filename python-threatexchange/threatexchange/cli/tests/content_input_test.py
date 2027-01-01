@@ -8,8 +8,9 @@ from PIL import Image
 import pytest
 
 from threatexchange.cli.cli_config import CLISettings, CliState
-from threatexchange.cli.content_input import TParsedInput, resolve_inputs
+from threatexchange.cli.content_input import ParsedInput, resolve_inputs
 from threatexchange.cli.exceptions import CommandError
+from threatexchange.cli.helpers import InputKind
 from threatexchange.cli.main import _get_settings
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
@@ -40,7 +41,7 @@ def _resolve(
     *args: str,
     only_signal: t.Optional[t.Type[SignalType]] = None,
     as_hashes: bool = False,
-) -> t.List[TParsedInput]:
+) -> t.List[ParsedInput]:
     return resolve_inputs(
         settings, args, only_signal=only_signal, as_hashes=as_hashes, verb="match"
     )
@@ -62,41 +63,42 @@ def test_content(settings: CLISettings, tmp_path: pathlib.Path) -> None:
     parsed = _resolve(
         settings, str(photo), str(no_extension), str(text), "--", "a", "b"
     )
-    assert [c for c, _ in parsed] == [
+    assert [p.content for p in parsed] == [
         PhotoContent(photo),
         PhotoContent(no_extension),
         TextContent("some text"),
         TextContent("a b"),
     ]
-    assert [s.kind for _, s in parsed] == ["file", "file", "file", "raw_text"]
-    assert parsed[0][1].name == parsed[0][1].content_ref == str(photo)
+    assert [p.kind for p in parsed] == [InputKind.FILE] * 3 + [InputKind.RAW_TEXT]
+    assert parsed[0].name == parsed[0].content_ref == str(photo)
 
-    ((content, source),) = _resolve(settings, "url", "example.com")
-    assert content == URLContent("example.com")
-    assert (source.kind, source.content_ref) == ("url", "example.com")
+    (parsed_url,) = _resolve(settings, "url", "example.com")
+    assert parsed_url.content == URLContent("example.com")
+    assert parsed_url.kind is InputKind.URL
+    assert parsed_url.content_ref == "example.com"
 
 
 def test_stdin(settings: CLISettings, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"some text")))
-    ((content, source),) = _resolve(settings)
-    assert content == TextContent("some text")
-    assert source.kind == "stdin"
+    (parsed,) = _resolve(settings)
+    assert parsed.content == TextContent("some text")
+    assert parsed.kind is InputKind.STDIN
 
 
 @pytest.mark.parametrize("signal_type", [PdqSignal, RawTextSignal, TrendQuerySignal])
 def test_signal_value(settings: CLISettings, signal_type: t.Type[SignalType]) -> None:
     value = signal_type.get_examples()[0]
-    ((content, source),) = _resolve(settings, signal_type.get_name(), value)
-    assert _signals(content) == {signal_type: value}
-    assert source.kind == "raw_hash"
-    ((content, _),) = _resolve(settings, value, only_signal=signal_type)
-    assert _signals(content) == {signal_type: value}
+    (parsed,) = _resolve(settings, signal_type.get_name(), value)
+    assert _signals(parsed.content) == {signal_type: value}
+    assert parsed.kind is InputKind.RAW_HASH
+    (parsed,) = _resolve(settings, value, only_signal=signal_type)
+    assert _signals(parsed.content) == {signal_type: value}
 
 
 def test_url_signal_value(settings: CLISettings) -> None:
     # A leading "url" is the content type instead
-    ((content, _),) = _resolve(settings, "example.com", only_signal=URLSignal)
-    assert _signals(content) == {URLSignal: "example.com"}
+    (parsed,) = _resolve(settings, "example.com", only_signal=URLSignal)
+    assert _signals(parsed.content) == {URLSignal: "example.com"}
 
 
 @pytest.mark.parametrize("as_hashes", [False, True])
@@ -105,14 +107,14 @@ def test_each_row_is_its_own_content(
 ) -> None:
     rows = tmp_path / "rows.txt"
     rows.write_text(f"pdq {A_PDQ}\nvideo_md5 {MD5}\n\npdq {B_PDQ}\n")
-    parsed = _resolve(settings, str(rows), as_hashes=as_hashes)
-    assert [_signals(c) for c, _ in parsed] == [
+    parsed = _resolve(settings, str(rows), str(rows), as_hashes=as_hashes)
+    signals: t.List[t.Dict[t.Type[SignalType], str]] = [
         {PdqSignal: A_PDQ},
         {VideoMD5Signal: MD5},
         {PdqSignal: B_PDQ},
     ]
-    # They're from the same input
-    assert len({s for _, s in parsed}) == 1
+    assert [_signals(p.content) for p in parsed] == signals * 2
+    assert [p.arg_index for p in parsed] == [0, 0, 0, 1, 1, 1]
 
 
 def test_history_id(settings: CLISettings) -> None:
@@ -120,13 +122,13 @@ def test_history_id(settings: CLISettings) -> None:
     settings.history.append(record)
     history_id = f"m{record.id}"
 
-    ((content, source),) = _resolve(settings, history_id)
-    assert _signals(content) == {PdqSignal: A_PDQ, VideoMD5Signal: MD5}
-    assert (source.kind, source.name) == ("history", history_id)
+    (parsed,) = _resolve(settings, history_id)
+    assert _signals(parsed.content) == {PdqSignal: A_PDQ, VideoMD5Signal: MD5}
+    assert (parsed.kind, parsed.name) == (InputKind.HISTORY, history_id)
     # Limited by a leading type
     for name in ("photo", "pdq"):
-        ((content, _),) = _resolve(settings, name, history_id)
-        assert _signals(content) == {PdqSignal: A_PDQ}
+        (parsed,) = _resolve(settings, name, history_id)
+        assert _signals(parsed.content) == {PdqSignal: A_PDQ}
 
 
 def test_invalid(settings: CLISettings, tmp_path: pathlib.Path) -> None:

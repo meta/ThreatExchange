@@ -23,12 +23,12 @@ from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
 from threatexchange.cli.match_share import share_matches, shares_matches
 from threatexchange.cli.content_input import (
-    InputSource,
-    TParsedInput,
+    ParsedInput,
+    check_signals_can_match,
     resolve_inputs,
     signal_types_for_content,
 )
-from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.helpers import InputKind, restore_dashdash
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_from_str,
 )
@@ -38,7 +38,6 @@ from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.signal_type.signal_base import MatchesStr, SignalType
-from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.index import (
     SignalTypeIndex,
     SignalSimilarityInfo,
@@ -314,15 +313,12 @@ class MatchCommand(command_base.Command):
 
         with settings.history:
             # The rows of one input are matched together, but as separate queries
-            for source, group in itertools.groupby(inputs, key=lambda i: i[1]):
-                queries = [
-                    q
-                    for content, _ in group
-                    for q in self._queries(settings, content, source, matcher)
-                ]
-                if not queries and source.kind == "history":
+            for _, group in itertools.groupby(inputs, key=lambda i: i.arg_index):
+                rows = list(group)
+                queries = [q for i in rows for q in self._queries(settings, i, matcher)]
+                if not queries and rows[0].kind is InputKind.HISTORY:
                     self.stderr(
-                        f"{source.name} has no signals that apply, "
+                        f"{rows[0].name} has no signals that apply, "
                         "so nothing was matched"
                     )
 
@@ -361,8 +357,7 @@ class MatchCommand(command_base.Command):
     def _queries(
         self,
         settings: CLISettings,
-        content: ContentType,
-        source: InputSource,
+        inp: ParsedInput,
         matcher: "_Matcher",
     ) -> t.List["_Query"]:
         """
@@ -371,6 +366,7 @@ class MatchCommand(command_base.Command):
         The hashes of content are recorded in the match history, except for
         those of rotations.
         """
+        content = inp.content
         signal_types = (
             list(content.signals)
             if isinstance(content, SignalsContent)
@@ -378,7 +374,7 @@ class MatchCommand(command_base.Command):
         )
         logging.info(
             "Signal types that apply to %s: %s",
-            source.name,
+            inp.name,
             ", ".join(s.get_name() for s in signal_types) or "None!",
         )
         signal_types = [s for s in signal_types if matcher.has_index(s)]
@@ -390,13 +386,13 @@ class MatchCommand(command_base.Command):
         }
         if hashes and not isinstance(content, SignalsContent):
             record = SignalQueryHistoryRecord(
-                source.kind, source.content_ref, hashes, content.get_name()
+                inp.kind.value, inp.content_ref, hashes, content.get_name()
             )
             self.stderr(f"m{record.id}")
             settings.history.append(record)
         return [_Query(signals)] if signals else []
 
-    def _resolve_inputs(self, settings: CLISettings) -> t.List[TParsedInput]:
+    def _resolve_inputs(self, settings: CLISettings) -> t.List[ParsedInput]:
         ret = resolve_inputs(
             settings,
             self.inputs,
@@ -404,19 +400,16 @@ class MatchCommand(command_base.Command):
             as_hashes=self.as_hashes,
             verb="match",
         )
-        for content, source in ret:
-            if isinstance(content, SignalsContent):
-                if TrendQuerySignal in content.signals:
-                    raise CommandError.user(
-                        "trend_query signals can't be matched. To match text "
-                        "against trend queries, use `match -S trend_query -- <text>`"
-                    )
-                if self.rotations and source.kind == "history":
-                    raise CommandError.user(
-                        "--rotations can't be used with match history ids, "
-                        "since the hashes of rotations are not recorded"
-                    )
-            elif self.rotations and not isinstance(content, PhotoContent):
+        check_signals_can_match(ret)
+        if not self.rotations:
+            return ret
+        for inp in ret:
+            if inp.kind is InputKind.HISTORY:
+                raise CommandError.user(
+                    "--rotations can't be used with match history ids, "
+                    "since the hashes of rotations are not recorded"
+                )
+            if not isinstance(inp.content, (PhotoContent, SignalsContent)):
                 raise CommandError(
                     "--rotations flag is only available for Photo content type", 2
                 )

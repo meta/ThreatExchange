@@ -15,12 +15,15 @@ from threatexchange.classifier.classifier import ClassificationResult, Classifie
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.content_input import TParsedInput, resolve_inputs
+from threatexchange.cli.content_input import (
+    ParsedInput,
+    check_signals_can_match,
+    resolve_inputs,
+)
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.helpers import InputKind, restore_dashdash
 from threatexchange.content_type.content_base import ContentType
-from threatexchange.content_type.signals import SignalsContent
 
 
 class ClassifyCommand(command_base.Command):
@@ -60,10 +63,12 @@ class ClassifyCommand(command_base.Command):
     URLs are downloaded and their contents classified, except with the url
     content type, where each input is the URL to classify.
 
-    Signal values and match history ids aren't content, so they can't be
-    classified: use `threatexchange match`. Text that looks like the output of
-    the hash command is read as signal values, unless you give its content
-    type, as in `threatexchange classify text -- pdq is an algorithm`.
+    Signal values, as in `threatexchange classify pdq <hash>`, are classified by
+    signal_type_match. Each one is its own input, also if a file has several.
+    Text that looks like the output of the hash command is read as signal
+    values, unless you give its content type, as in
+    `threatexchange classify text -- pdq is an algorithm`. Match history ids
+    can't be classified: use `threatexchange match`.
 
     # Output
     Each input, as it was given, followed by a line for each classifier:
@@ -146,7 +151,8 @@ class ClassifyCommand(command_base.Command):
         ):
             self._fetch_if_unindexed(settings)
 
-        for content, source in inputs:
+        for inp in inputs:
+            content = inp.content
             applicable = {
                 name: classifier
                 for name, (classifier, supported) in classifiers.items()
@@ -154,10 +160,10 @@ class ClassifyCommand(command_base.Command):
                 if type(content) in supported or ContentType in supported
             }
             if not applicable:
-                self._print_none_applicable(source.name, type(content))
+                self._print_none_applicable(inp.name, type(content))
                 continue
 
-            print(source.name)
+            print(inp.name)
             width = max(len(name) for name in applicable)
             for name, classifier in applicable.items():
                 try:
@@ -200,8 +206,8 @@ class ClassifyCommand(command_base.Command):
                 )
         return {name: configs[name].classifier_type for name in self.classifier_names}
 
-    def _resolve_inputs(self, settings: CLISettings) -> t.List[TParsedInput]:
-        """Return the inputs, all of which are content."""
+    def _resolve_inputs(self, settings: CLISettings) -> t.List[ParsedInput]:
+        """Return the inputs, none of which are match history ids."""
         try:
             ret = resolve_inputs(
                 settings,
@@ -213,18 +219,13 @@ class ClassifyCommand(command_base.Command):
         except requests.RequestException as e:
             raise CommandError.external_dependency(f"Download failed: {e}") from e
 
-        for content, source in ret:
-            if source.kind == "history":
+        for inp in ret:
+            if inp.kind is InputKind.HISTORY:
                 raise CommandError.user(
-                    f"{source.name} is a match history id, which can't be classified. "
-                    f"Use `threatexchange match {source.name}`"
+                    f"{inp.name} is a match history id, which can't be classified. "
+                    f"Use `threatexchange match {inp.name}`"
                 )
-            if isinstance(content, SignalsContent):
-                raise CommandError.user(
-                    f"{source.name} was read as signal values, which can't be "
-                    "classified. Use `threatexchange match` for those, or give the "
-                    "content type first, as in `threatexchange classify text -- <text>`"
-                )
+        check_signals_can_match(ret)
         return ret
 
     def _fetch_if_unindexed(self, settings: CLISettings) -> None:

@@ -13,12 +13,12 @@ from threatexchange import common
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.content_input import (
-    TParsedInput,
+    ParsedInput,
     resolve_inputs,
     signal_types_for_content,
 )
 from threatexchange.cli.exceptions import CommandError
-from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.helpers import InputKind, restore_dashdash
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
 )
@@ -198,7 +198,7 @@ class _LabelCommandBase(command_base.Command):
             print(bank.name, content_id)
 
     def _read_contents(
-        self, settings: CLISettings, inputs: t.Sequence[TParsedInput]
+        self, settings: CLISettings, inputs: t.Sequence[ParsedInput]
     ) -> t.List[t.Tuple[str, TSignals]]:
         """
         Read the signals of each input's content, as (source, signals).
@@ -206,7 +206,8 @@ class _LabelCommandBase(command_base.Command):
         Content is hashed by the same signal types as the hash command.
         """
         ret: t.List[t.Tuple[str, TSignals]] = []
-        for content, source in inputs:
+        for inp in inputs:
+            content = inp.content
             signal_types: t.Iterable[t.Type[SignalType]]
             if isinstance(content, SignalsContent):
                 signal_types = content.signals
@@ -220,7 +221,7 @@ class _LabelCommandBase(command_base.Command):
                 ]
             read = {s: get_signal(s, content) for s in signal_types}
             signals = {s: value for s, value in read.items() if value}
-            name = _NAME_BY_KIND.get(source.kind, source.name)
+            name = _NAME_BY_KIND.get(inp.kind, inp.name)
             if not signals:
                 raise CommandError(f"No signals could be read from {name}", 2)
             ret.append((name, signals))
@@ -228,7 +229,11 @@ class _LabelCommandBase(command_base.Command):
 
 
 # Names for inputs that aren't named by their argument
-_NAME_BY_KIND = {"stdin": "stdin", "raw_text": "text", "raw_hash": "signal value"}
+_NAME_BY_KIND = {
+    InputKind.STDIN: "stdin",
+    InputKind.RAW_TEXT: "text",
+    InputKind.RAW_HASH: "signal value",
+}
 
 
 @dataclass
