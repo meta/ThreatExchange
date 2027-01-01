@@ -107,7 +107,7 @@ def test_content_it_cannot_read(
         signal_type.fromContent(content)
 
 
-def test_compare_signal_uses_the_known_signals_threshold() -> None:
+def test_compare_signal_uses_the_banked_signals_threshold() -> None:
     # 1 character is over 5% of 19 characters, but not of 20
     short = RawTextSignal("abcdefghijklmnopqrs")
     long = RawTextSignal("abcdefghijklmnopqrst")

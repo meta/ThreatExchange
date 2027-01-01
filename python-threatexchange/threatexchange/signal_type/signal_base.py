@@ -179,7 +179,10 @@ class SignalType(abc.ABC):
         self, content: content_base.ContentType
     ) -> SignalComparisonResult:
         """
-        [EXPERIMENTAL] Compare this known signal to a candidate piece of content.
+        [EXPERIMENTAL] Compare this signal to a piece of content.
+
+        This instance is the signal that would be banked or indexed, and the
+        content is what would be looked up in that index.
 
         Planned to replace MatchesStr.matches_str().
 
@@ -203,12 +206,21 @@ class DerivedFromContent(metaclass=abc.ABCMeta):
     """
     A mixin for SignalTypes that are computed from a single piece of content.
 
-    The signal can then stand in for that content when matching. Content has
-    at most one signal of each such type. For example, a photo has one PDQ
-    hash, and the signal for a URL is the URL itself.
+    For its type, the signal is equivalent to the content: matching the signal
+    gives the same result as matching the content. Content has at most one
+    signal of each such type. For example, a photo has one PDQ hash, and the
+    signal for a URL is the URL itself.
+
+    This means that a signal can be stored instead of the content, which is
+    usually much larger, and used later in its place. For example, to:
+      * Match content from history, without having kept the content
+      * Replay past matches, such as against newly banked signals or with a
+        different threshold
+      * Bank the signal of content that turns out to be harmful
 
     Signals that are authored instead don't have this property. For example, a
-    trend query matches text, but can't be computed from the text it matches.
+    trend query matches text, but can't be computed from the text it matches,
+    so matching that text again needs the text itself.
     """
 
     # Not a subclass of SignalType: existing signal types list SignalType before
@@ -234,15 +246,26 @@ class DerivedFromContent(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def compare_signal(self, other: t.Self) -> SignalComparisonResult:
+    def compare_signal(self, query_signal: t.Self) -> SignalComparisonResult:
         """
-        [EXPERIMENTAL] Compare this known signal to the signal of a candidate.
+        [EXPERIMENTAL] Compare this signal to the signal of a piece of content.
 
-        Planned to replace FileHasher.compare_hash(). The order can matter: for
-        example, how far apart raw_text signals can be depends on the length of
-        the known one.
+        A signal of this kind is equivalent to its content, so this is a more
+        compact form of SignalType.compare_content(): it gives the same result
+        without needing the content. That allows, for example, replaying matches
+        from stored signals.
 
-        Only compare signals of the same type. That isn't checked at runtime.
+        The order matters. This instance (self) is the signal that would be
+        banked or indexed, and query_signal is the one that would be looked up
+        in that index. Some types aren't symmetric: for example, how far apart
+        raw_text signals can be depends on the length of the banked one.
+
+        Implementations define what a match is for the signal type, at its
+        default threshold. The index class should return the same matches, and
+        can use a faster algorithm. Both signals must be of the same type, which
+        callers ensure: it isn't checked at runtime.
+
+        Planned to replace FileHasher.compare_hash().
         """
 
 
@@ -290,9 +313,15 @@ class FileHasher(DerivedFromContent):
             )
         return cls._from_hash(cls.hash_from_file(content.path))
 
-    def compare_signal(self, other: t.Self) -> SignalComparisonResult:
-        """Compare the string forms with compare_hash()"""
-        return self.compare_hash(str(self), str(other))
+    def compare_signal(self, query_signal: t.Self) -> SignalComparisonResult:
+        """
+        Lets existing hashers be compared as instances, with no changes.
+
+        While compare_hash() is still required, put the comparison there, so that
+        both give the same result. Override this only to get that result faster,
+        such as by using parsed fields instead of parsing the strings again.
+        """
+        return self.compare_hash(str(self), str(query_signal))
 
     @classmethod
     def _from_hash(cls, hash_str: str) -> t.Self | None:

@@ -383,8 +383,8 @@ class SignalTypeAutoTest(SignalTypeHashTest):
             ]
             assert cases, "no matches_str() case has two valid signals"
         for case in cases:
-            known, other = self._from_str(case[0]), self._from_str(case[1])
-            self._assert_comparison(known.compare_signal(other), case)
+            banked, query = self._from_str(case[0]), self._from_str(case[1])
+            self._assert_comparison(banked.compare_signal(query), case)
 
     def test_compare_content_str(self):
         """compare_content() agrees with matches_str()"""
