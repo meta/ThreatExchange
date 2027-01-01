@@ -1,5 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import io
 import pathlib
 import tempfile
 import os
@@ -271,6 +272,24 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                     self.assert_cli_output(
                         args, "pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"
                     )
+
+    def test_piped_file_names(self):
+        for args in ((), ("photo",)):
+            with (
+                self.subTest(args=args),
+                patch("sys.stdin", io.StringIO(f"{self.PHOTO}\n" * 2)),
+            ):
+                self.assert_cli_output(
+                    args, ["pdq 16 (SAMPLE_SIGNALS) INVESTIGATION_SEED"] * 2
+                )
+
+    def test_only_signal_filters_piped_rows(self):
+        md5, sha256 = (s.get_examples()[0] for s in (VideoMD5Signal, VideoSHA256Signal))
+        rows = f"video_md5 {md5}\nvideo_sha256 {sha256}\n"
+        with patch("sys.stdin", io.StringIO(rows)):
+            self.assert_cli_output(
+                ("-S", "video_md5"), "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED"
+            )
 
     def test_no_input_on_terminal(self):
         with patch("sys.stdin.isatty", return_value=True):

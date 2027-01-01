@@ -191,7 +191,12 @@ def test_input_kinds(
     assert te_cli.cli_call("classify", "photo", photo, photo) == (
         f"{photo}\n  echo  photo=.png\n" * 2
     )
-    for args in ([], ["-"], ["text"], ["text", "-"]):
+    for args in ([], ["text"]):
+        _set_stdin(monkeypatch, f"-- piped\n{text}\n")
+        assert te_cli.cli_call("classify", *args) == (
+            f"--\n  echo  text='piped'\n{text}\n  echo  text='in a file\\n'\n"
+        )
+    for args in (["-"], ["text", "-"]):
         _set_stdin(monkeypatch, "piped")
         assert te_cli.cli_call("classify", *args) == "-\n  echo  text='piped'\n"
 

@@ -53,8 +53,12 @@ class ClassifyCommand(command_base.Command):
     # Inline text
     $ threatexchange classify -- This is my cool text
 
-    # As stdin
-    $ echo This is my cool text | threatexchange classify
+    # No inputs: read stdin, one input per line, each optionally starting
+    # with a type
+    $ ls *.jpg | threatexchange classify
+
+    # All of stdin as one input
+    $ echo This is my cool text | threatexchange classify -
 
     # Only one of the enabled classifiers
     $ threatexchange classify --classifier dummy_text -- This is my cool text
@@ -114,7 +118,7 @@ class ClassifyCommand(command_base.Command):
             help=(
                 f"optional content type ({', '.join(content_types)}),"
                 " then files, URLs, - for stdin, or -- to interpret the remainder"
-                " as text. With no inputs, reads stdin."
+                " as text. With no inputs, reads one input per line from stdin."
             ),
         )
 

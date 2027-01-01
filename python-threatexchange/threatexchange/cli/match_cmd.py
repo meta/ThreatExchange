@@ -106,9 +106,13 @@ class MatchCommand(command_base.Command):
     # Inline text
     $ threatexchange match -- This is my cool text
 
-    # As stdin, which can also be the output of the hash command
-    $ echo This is my cool text | threatexchange match text -
+    # No inputs: read stdin, one input per line, each optionally starting
+    # with a type. That can also be the output of the hash command
+    $ ls *.jpg | threatexchange match
     $ threatexchange hash photo my_photo.jpg | threatexchange match
+
+    # All of stdin as one input
+    $ echo This is my cool text | threatexchange match text -
 
     # Signal values, by naming the signal type
     $ threatexchange match pdq <hash>
@@ -228,7 +232,7 @@ class MatchCommand(command_base.Command):
                 f"optional content type ({', '.join(content_types)}) or signal type,"
                 " then files, URLs, - for stdin, -- to interpret the remainder as"
                 " text, match history ids (m<uuid>), or signal values."
-                " With no inputs, reads stdin."
+                " With no inputs, reads one input per line from stdin."
             ),
         )
 
