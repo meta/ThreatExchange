@@ -75,6 +75,16 @@ class TrendQuerySignal(
         # text. Keeping a second parsed copy here would not speed up that lookup.
         self._signal_str = signal_str
 
+    def compare_content(
+        self, content: ContentType
+    ) -> signal_base.SignalComparisonResult:
+        """Run the query on the text"""
+        if not isinstance(content, TextContent):
+            raise ValueError(
+                f"Can't compare {type(self).__name__} to {content.get_name()} content"
+            )
+        return self.matches_str(str(self), content.value)
+
     def __str__(self) -> str:
         return self._signal_str
 

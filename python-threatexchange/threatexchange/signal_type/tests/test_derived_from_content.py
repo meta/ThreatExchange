@@ -42,11 +42,11 @@ def test_trend_query_is_not_derived() -> None:
     assert not issubclass(TrendQuerySignal, DerivedFromContent)
 
 
-def test_from_content_is_required() -> None:
+def test_methods_are_required() -> None:
     class Incomplete(DerivedFromContent):
         pass
 
-    with pytest.raises(TypeError, match="fromContent"):
+    with pytest.raises(TypeError, match="compare_signal.*fromContent"):
         Incomplete()  # type: ignore[abstract]
 
 
@@ -105,3 +105,45 @@ def test_content_it_cannot_read(
 ) -> None:
     with pytest.raises(ValueError, match=f"Can't read {signal_type.__name__} from"):
         signal_type.fromContent(content)
+
+
+def test_compare_signal_uses_the_banked_signals_threshold() -> None:
+    # 1 character is over 5% of 19 characters, but not of 20
+    short = RawTextSignal("abcdefghijklmnopqrs")
+    long = RawTextSignal("abcdefghijklmnopqrst")
+    assert not short.compare_signal(long).match
+    assert long.compare_signal(short).match
+
+
+def test_compare_signal_is_not_string_equality() -> None:
+    signal = URLSignal("example.com/a")
+    assert signal.compare_signal(URLSignal("https://www.example.com/a/")).match
+    assert not signal.compare_signal(URLSignal("https://example.com/b")).match
+
+
+def test_compare_content_without_a_signal(tmp_path: Path) -> None:
+    text = RawTextSignal("Some text")
+    assert not text.compare_content(TextContent.fromStr(" \n")).match
+
+    blank = tmp_path / "blank.png"
+    Image.new("RGB", (256, 256)).save(blank)
+    pdq = PdqSignal.fromStr(PdqSignal.get_examples()[0])
+    assert not pdq.compare_content(PhotoContent.fromPath(blank)).match
+
+
+@pytest.mark.parametrize("signal_type", [PdqSignal, URLSignal, TrendQuerySignal])
+def test_compare_content_it_cannot_read(signal_type: type[SignalType]) -> None:
+    signal = signal_type.fromStr(signal_type.get_examples()[0])
+    with pytest.raises(ValueError, match=f"Can't .* {signal_type.__name__} "):
+        signal.compare_content(ContentType())
+
+
+def test_compare_content_not_implemented() -> None:
+    class AuthoredSignal(TrendQuerySignal):
+        """Like a third-party type from before compare_content()"""
+
+        compare_content = SignalType.compare_content
+
+    signal = AuthoredSignal(TrendQuerySignal.get_examples()[0])
+    with pytest.raises(NotImplementedError):
+        signal.compare_content(TextContent.fromStr("Some text"))

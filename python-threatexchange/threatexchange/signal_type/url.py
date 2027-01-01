@@ -56,6 +56,12 @@ class URLSignal(
             )
         return cls.fromStr(content.value)
 
+    def compare_signal(
+        self, query_signal: t.Self
+    ) -> signal_base.SignalComparisonResult:
+        # Not compare_hash(), which SimpleSignalType defines as string equality
+        return self.matches_str(str(self), str(query_signal))
+
     def __str__(self) -> str:
         return self.url
 
