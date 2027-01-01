@@ -31,9 +31,11 @@ MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 
 
 @pytest.fixture
-def settings(tmp_path: pathlib.Path) -> CLISettings:
+def settings(tmp_path: pathlib.Path) -> t.Iterator[CLISettings]:
     state = tmp_path / "state"
-    return _get_settings(CliState([], state).get_persistent_config(), state)[0]
+    ret = _get_settings(CliState([], state).get_persistent_config(), state)[0]
+    yield ret
+    ret.close()
 
 
 def _resolve(

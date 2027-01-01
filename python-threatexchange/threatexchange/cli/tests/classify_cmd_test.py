@@ -19,7 +19,7 @@ from threatexchange.classifier.openai_moderation import OpenAIModerationClassifi
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import main
 from threatexchange.cli.exceptions import CommandError
-from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.tests.store_test_helper import open_history_store
 from threatexchange.cli.tests.e2e_test_helper import ThreatExchangeCLIE2eHelper, te_cli
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
@@ -386,14 +386,13 @@ def test_rejects_history_ids_and_records_none(
     tmp_path: Path,
 ) -> None:
     install(EchoClassifier)
-    history = tmp_path / "history.json"
     te_cli.cli_call("classify", photo)
-    assert not history.exists()
+    history = open_history_store(tmp_path)
+    assert history.list() == []
 
     # From stdin, which names inputs differently
     record = SignalQueryHistoryRecord("stdin", "/tmp/x", {"pdq": "0" * 64}, "photo")
-    with FileHistoryStore(history, 1024) as store:
-        store.append(record)
+    history.append(record)
     te_cli.assert_cli_usage_error(
         ["classify", f"m{record.id}"],
         f"^m{record.id} is a match history id, which can't be classified",

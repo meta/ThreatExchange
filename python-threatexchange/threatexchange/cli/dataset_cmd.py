@@ -365,9 +365,7 @@ class DatasetHistoryCommand(command_base.Command):
                     "".join(
                         [
                             f"No such ID {self.match_id}",
-                            " - a limited number of IDs are retained by default, ",
-                            "and its possible to lose IDs if you are running the ",
-                            "multiple instances of the process in parallel.",
+                            " - a limited number of IDs are retained by default",
                         ]
                     )
                 )

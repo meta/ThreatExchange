@@ -7,7 +7,10 @@ import pytest
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli.cli_config import CLISettings, CliState
 from threatexchange.cli.main import _get_settings
-from threatexchange.cli.storage.tests.store_test_helper import open_store
+from threatexchange.cli.storage.tests.store_test_helper import (
+    open_history_store,
+    open_store,
+)
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     SqliteExchangeAndBankStore,
     RecordOpinion,
@@ -198,7 +201,7 @@ def test_content_with_more_signals_than_banked(
 
     def add_history(signals: dict[str, str]) -> str:
         record = SignalQueryHistoryRecord("file", "a", signals)
-        _settings(cli).history.append(record)
+        open_history_store(cli._state_dir).append(record)
         return f"m{record.id}"
 
     cli.assert_cli_output(("ignore", "-g", "pdq", A_PDQ), "GLOBAL-IGNORE 1")
