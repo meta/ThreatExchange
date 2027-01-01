@@ -115,6 +115,8 @@ This library can make use of extensions provided by any party, public or private
 
 The `threatexchange` cli is designed to rapidly demonstrate the value of the library, and if you were in a pinch, could be the basis for an end-to-end solution if needed.
 
+**The CLI is unstable.** Its arguments and output may change without warning in any version. If you need stable behavior, use the library. See [General Expectation for Compatibility and Versioning](#general-expectation-for-compatibility-and-versioning).
+
 ## Usage
 
 While the CLI was designed for use with signal exchanges. The normal flow is roughly:
@@ -293,34 +295,38 @@ $ threatexchange dataset stats
 
 The CLI stores state in `~/.threatexchange`. There are a few commands which will manipulate this directory, but if you need to factory reset, do `rm -r ~/.threatexchange`
 
+State from older versions is kept working on a best-effort basis, so an upgrade may need a factory reset.
+
 ## General Expectation for Compatibility and Versioning
 
 We strive to provide a stable library for use in production systems. To that end, we will use version numbers to help platforms which are using the threatexchange libraries in their own codebase.
+
+**The library is the stable interface, and the CLI is not.** The version number rules below don't cover the CLI, which is everything under `threatexchange/cli/`, including the `threatexchange` and `tx` commands. In any version:
+
+- CLI arguments and output may change without warning, including output that a pipeline might read, such as `threatexchange match` stdout.
+- CLI state from older versions is kept working on a best-effort basis.
+
+If you need stable behavior, use the library.
 
 Public Interfaces:
 
 - Any API used in extensions (SignalType, ContentType, etc), including their names and paths.
   - Implementations of those APIs in the library (i.e. PDQSignal), (though excluding internal details of those implementations)
-- CLI commands and flags
-  - CLI output format that might be part of a pipeline (ex: `threatexchange dataset print`, `threatexchange dataset csv` and `threatexchange match` stdout)
-- CLI state
 
 Private Interfaces/Internal Details:
 
-- CLI command implementations
-- CLI Logging/stderr
-- Any CLI behavior marked as unstable, prototype, or draft in its --help
+- Everything under `threatexchange/cli/`: commands, flags, output, logging and state
+
+Version numbers:
 
 1. Major versions (1.X.X => 2.0.0) Will have breaking changes
    1. Extensions (SignalType, ContentType, SignalExchangeAPI) may not be backwards compatible
-   2. State (FetchedSignalMetadata, file formats): May not be compatible, but libraries or the CLI may attempt to automatically migrate if possible. Tooling to migrate state may also be available.
-   3. CLI: Storage formats, commands, may all have changed.
-   4. Library: Files may be moved or renamed
+   2. State (FetchedSignalMetadata, file formats): May not be compatible, but libraries may attempt to automatically migrate if possible. Tooling to migrate state may also be available.
+   3. Library: Files may be moved or renamed
 2. Minor versions (1.0.X => 1.1.X) May change public interfaces, but only in ways that are backwards compatible
    1. Extensions: May gain new methods, or have signatures with new arguments with defaults
-   2. State: May be changed only if automatic migration is possible with how the CLI uses it (`__setstate__` with pickle, TBD with dacite)
-   3. CLI: Flags may change behavior or move only if previous invocations will do the same thing (i.e. nargs could go from 1 to '\*' or '+', or the flag can be renamed if a hidden alias is maintained)
-   4. Library: Files not in the public interface may be moved or renamed.
+   2. State: May be changed only if automatic migration is possible (`__setstate__` with pickle, TBD with dacite)
+   3. Library: Files not in the public interface may be moved or renamed.
 3. Revision numbers (1.0.0 => 1.0.1) will be fully backwards compatible.
 
 ### The CLI as an E2E Solution
@@ -336,3 +342,5 @@ In order to do that, you'll need to solve a few problems:
 5. Routing matches to your own tooling and infrastructure.
 
 Unless you are doing the above on a single machine, your favorite distributed filesystem may handle most of these problems (for example, syncing a single shared ~/.threatexchange directory).
+
+The CLI is unstable, so pin the version you use and check your pipeline before upgrading. If you need stable interfaces, build on the library instead.
