@@ -35,7 +35,6 @@ from os import getpid
 from random import Random
 import uuid
 import time
-from types import TracebackType
 import typing as t
 
 
@@ -904,15 +903,6 @@ class ISignalQueryHistoryStore(abc.ABC):
     only in-memory).
     """
 
-    @classmethod
-    @abc.abstractmethod
-    def init(cls, limit: int | None = 1000) -> t.Self:
-        """
-        Access a store that retains the newest `limit` records on append.
-
-        Use limit = None to store as much as the implementation allows.
-        """
-
     @abc.abstractmethod
     def list(self, last_n: int | None = None) -> list[SignalQueryHistoryRecord]:
         """
@@ -933,24 +923,3 @@ class ISignalQueryHistoryStore(abc.ABC):
     @abc.abstractmethod
     def get(self, id: str) -> SignalQueryHistoryRecord | None:
         """Return the record with this ID, or None if it isn't retained."""
-
-    def __enter__(self) -> t.Self:
-        """
-        If flushing history is slow, defer flushing history until exit.
-
-        If the implementation supports it, it will hold persisting history
-        until the final __exit__ is called.
-
-        This is primarily meant as an optimization for the CLI, and most
-        implementations don't need it.
-        """
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ):
-        """Flush history if the implementation supports it"""
-        pass

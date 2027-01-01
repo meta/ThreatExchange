@@ -311,32 +311,31 @@ class MatchCommand(command_base.Command):
             by_content=self.bank_content,
         )
 
-        with settings.history:
-            for inp in inputs:
-                queries = self._queries(settings, inp, matcher)
-                if not queries and inp.kind is InputKind.HISTORY:
-                    self.stderr(
-                        f"{inp.name} has no signals that apply, "
-                        "so nothing was matched"
-                    )
+        to_record: t.List[SignalQueryHistoryRecord] = []
+        for inp in inputs:
+            queries = self._queries(settings, inp, matcher, to_record)
+            if not queries and inp.kind is InputKind.HISTORY:
+                self.stderr(
+                    f"{inp.name} has no signals that apply, so nothing was matched"
+                )
 
-                results = [r for q in queries for r in matcher.match(q)]
-                if self.rotations:
-                    # By signal type, then rotation, as before
-                    type_order = list(
-                        dict.fromkeys(s for q in queries for s in q.signals)
-                    )
-                    results.sort(key=lambda r: type_order.index(r.signal_type))
+            results = [r for q in queries for r in matcher.match(q)]
+            if self.rotations:
+                # By signal type, then rotation, as before
+                type_order = list(dict.fromkeys(s for q in queries for s in q.signals))
+                results.sort(key=lambda r: type_order.index(r.signal_type))
 
-                seen = set()  # TODO - maybe take the highest certainty?
-                for r in results:
-                    key = (r.signal_type, r.bank_name)
-                    if not self.all and key in seen:
-                        continue
-                    seen.add(key)
-                    print(
-                        r.bank_content_str() if self.bank_content else r.default_str()
-                    )
+            seen = set()  # TODO - maybe take the highest certainty?
+            for r in results:
+                key = (r.signal_type, r.bank_name)
+                if not self.all and key in seen:
+                    continue
+                seen.add(key)
+                print(r.bank_content_str() if self.bank_content else r.default_str())
+
+        # After matching, which can be slow, as writing locks the db until the commit
+        for record in to_record:
+            settings.history.append(record)
 
         if not matcher.had_any_index:
             if matcher.disabled:
@@ -357,12 +356,13 @@ class MatchCommand(command_base.Command):
         settings: CLISettings,
         inp: ParsedInput,
         matcher: "_Matcher",
+        to_record: t.List[SignalQueryHistoryRecord],
     ) -> t.List["_Query"]:
         """
         Read the content's signals: one query, or one for each rotation.
 
-        The hashes of content are recorded in the match history, except for
-        those of rotations.
+        The hashes of content are added to to_record, for the match history,
+        except for those of rotations.
         """
         content = inp.content
         signal_types = (
@@ -387,7 +387,7 @@ class MatchCommand(command_base.Command):
                 inp.kind.value, inp.content_ref, hashes, content.get_name()
             )
             self.stderr(f"m{record.id}")
-            settings.history.append(record)
+            to_record.append(record)
         return [_Query(signals)] if signals else []
 
     def _resolve_inputs(self, settings: CLISettings) -> t.List[ParsedInput]:

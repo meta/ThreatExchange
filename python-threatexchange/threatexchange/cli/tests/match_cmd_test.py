@@ -9,7 +9,8 @@ from PIL import Image
 import pytest
 
 from threatexchange.cli.helpers import parse_match_history_id
-from threatexchange.cli.history_store import FileHistoryStore
+from threatexchange.cli.storage.sqlite_history_store import SqliteHistoryStore
+from threatexchange.cli.storage.tests.store_test_helper import open_history_store
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     ThreatExchangeCLIE2eTest,
@@ -47,7 +48,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
                 ],
             )
 
-            (record,) = FileHistoryStore(self._state_dir / "history.json", None).list()
+            (record,) = open_history_store(self._state_dir).list()
             assert record.content_type_name == "video"
             assert record.content_ref == str(pathlib.Path(fp.name).absolute())
             assert record.signal_type_name_to_signal == {
@@ -63,7 +64,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             ("-H", "--only-signal", "video_md5", "video", "--", hash),
             "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
-        assert not (self._state_dir / "history.json").exists()
+        assert open_history_store(self._state_dir).list() == []
 
     def test_invalid_hash(self):
         not_hash = "this is not an md5"
@@ -335,7 +336,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             self.assert_cli_output(("url", "--", url), expected)
             get.assert_not_called()
 
-        records = FileHistoryStore(self._state_dir / "history.json", None).list()
+        records = open_history_store(self._state_dir).list()
         record = next(r for r in records if r.content_ref == url)
         assert record.kind == "url"
         assert record.content_type_name == "url"
@@ -458,8 +459,8 @@ def test_parse_match_history_id(arg: str, expected: t.Optional[str]) -> None:
 class MatchHistoryInputTest(ThreatExchangeCLIE2eTest):
     COMMON_CALL_ARGS = ("match",)
 
-    def history(self) -> FileHistoryStore:
-        return FileHistoryStore(self._state_dir / "history.json", 1024)
+    def history(self) -> SqliteHistoryStore:
+        return open_history_store(self._state_dir)
 
     def add_record(self, signals: t.Dict[str, str]) -> str:
         return "m" + self.history().append(
@@ -490,10 +491,12 @@ class MatchHistoryInputTest(ThreatExchangeCLIE2eTest):
         )
 
     def test_unknown_id_fails_before_matching_other_inputs(self):
-        with tempfile.NamedTemporaryFile() as fp:
+        with (
+            tempfile.NamedTemporaryFile() as fp,
+            patch.object(VideoMD5Signal, "hash_from_file") as hash_from_file,
+        ):
             self.assert_cli_usage_error(("video", fp.name, _UNKNOWN_ID))
-        # History is flushed even on error, so the file was never matched
-        assert self.history().list() == []
+        hash_from_file.assert_not_called()
 
     def test_match_history_id_wins_over_file(self):
         match_id = self.match_empty_video_file()

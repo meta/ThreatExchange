@@ -31,7 +31,6 @@ from threatexchange.cli.demo_mode import (
     is_demo_collab,
     make_demo_collab,
 )
-from threatexchange.cli.history_store import FileHistoryStore
 from threatexchange.cli.storage.core_iface_configs import CoreIfaceConfigs
 from threatexchange.cli.storage.deprecated.legacy_fetch_store_accessor import (
     FetchStoreAccessor,
@@ -44,6 +43,7 @@ from threatexchange.cli.storage.deprecated.legacy_migration import (
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     SqliteExchangeAndBankStore,
 )
+from threatexchange.cli.storage.sqlite_history_store import SqliteHistoryStore
 from threatexchange.cli.storage.signal_type_index_store import (
     FileSignalTypeIndexStore,
 )
@@ -115,6 +115,10 @@ class CliState:
         import_legacy_collab_configs(self.db, store, self._dir / "collab_configs")
         return store
 
+    @cached_property
+    def history_store(self) -> SqliteHistoryStore:
+        return SqliteHistoryStore(self.db)
+
     def commit(self) -> None:
         if "db" in self.__dict__:
             self.db.commit()
@@ -131,10 +135,6 @@ class CliState:
     @property
     def index_dir(self) -> pathlib.Path:
         return self._dir / "index/"
-
-    @property
-    def history_file(self) -> pathlib.Path:
-        return self._dir / "history.json"
 
     @property
     def config_file(self) -> pathlib.Path:
@@ -201,9 +201,6 @@ class CLISettings:
             content_types=mapping.signal_and_content.content_by_name.values(),
             classifier_types=classifier_types,
         )
-        self.history: iface.ISignalQueryHistoryStore = FileHistoryStore(
-            cli_state.history_file, 1024
-        )
 
     def commit(self) -> None:
         """
@@ -237,6 +234,10 @@ class CLISettings:
     @property
     def banks(self) -> iface.IBankStore:
         return self._state.exchange_and_bank_store
+
+    @property
+    def history(self) -> iface.ISignalQueryHistoryStore:
+        return self._state.history_store
 
     @property
     def signal_types(self) -> iface.ISignalTypeConfigStore:

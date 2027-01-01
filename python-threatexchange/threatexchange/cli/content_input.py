@@ -234,8 +234,7 @@ def _read_history(
     if record is None:
         raise CommandError.user(
             f"No such match history id m{history_id}"
-            " - a limited number of ids are retained, and ids can be lost"
-            " when running multiple instances of the process in parallel."
+            " - a limited number of ids are retained"
         )
     hash_types: t.Sequence[t.Type[SignalType]]
     if content_type is not None:
