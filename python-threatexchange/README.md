@@ -115,6 +115,8 @@ This library can make use of extensions provided by any party, public or private
 
 The `threatexchange` cli is designed to rapidly demonstrate the value of the library, and if you were in a pinch, could be the basis for an end-to-end solution if needed.
 
+We try to keep the CLI working the same way from version to version, but its flags and output may sometimes change without warning. If you're planning to rely on it, see [what to expect when you upgrade](#the-cli), including how to ask us to keep something you use stable.
+
 ## Usage
 
 While the CLI was designed for use with signal exchanges. The normal flow is roughly:
@@ -293,34 +295,43 @@ $ threatexchange dataset stats
 
 The CLI stores state in `~/.threatexchange`. There are a few commands which will manipulate this directory, but if you need to factory reset, do `rm -r ~/.threatexchange`
 
+We do our best to keep state from older versions working when you upgrade, but occasionally you may need a factory reset.
+
 ## General Expectation for Compatibility and Versioning
 
 We strive to provide a stable library for use in production systems. To that end, we will use version numbers to help platforms which are using the threatexchange libraries in their own codebase.
+
+### The CLI
+
+We want the CLI to be something you can count on. We aim to keep it stable, and choose backwards-compatible approaches by default. We're also still improving it, so flags and output may sometimes change without warning, in any version. We do our best to keep your saved CLI state working when you upgrade.
+
+If you're building something that you'll depend on, we recommend importing the library and using its core interfaces, such as SignalType, ContentType and SignalExchangeAPI. Try to avoid importing code from `threatexchange/cli/`, since it may change at any time.
+
+**Does the CLI already do what you need?** That's great, and we'd love to hear about it! [Open an issue](https://github.com/meta/ThreatExchange/issues) telling us which commands, flags or output you use and how you use them in production, and we'll aim to preserve the behavior you rely on.
+
+### The Library
+
+Version numbers tell you what to expect when you upgrade the library.
 
 Public Interfaces:
 
 - Any API used in extensions (SignalType, ContentType, etc), including their names and paths.
   - Implementations of those APIs in the library (i.e. PDQSignal), (though excluding internal details of those implementations)
-- CLI commands and flags
-  - CLI output format that might be part of a pipeline (ex: `threatexchange dataset print`, `threatexchange dataset csv` and `threatexchange match` stdout)
-- CLI state
 
 Private Interfaces/Internal Details:
 
-- CLI command implementations
-- CLI Logging/stderr
-- Any CLI behavior marked as unstable, prototype, or draft in its --help
+- Everything under `threatexchange/cli/`, as described in [The CLI](#the-cli)
+
+Version numbers:
 
 1. Major versions (1.X.X => 2.0.0) Will have breaking changes
    1. Extensions (SignalType, ContentType, SignalExchangeAPI) may not be backwards compatible
-   2. State (FetchedSignalMetadata, file formats): May not be compatible, but libraries or the CLI may attempt to automatically migrate if possible. Tooling to migrate state may also be available.
-   3. CLI: Storage formats, commands, may all have changed.
-   4. Library: Files may be moved or renamed
+   2. State (FetchedSignalMetadata, file formats): May not be compatible, but libraries may attempt to automatically migrate if possible. Tooling to migrate state may also be available.
+   3. Library: Files may be moved or renamed
 2. Minor versions (1.0.X => 1.1.X) May change public interfaces, but only in ways that are backwards compatible
    1. Extensions: May gain new methods, or have signatures with new arguments with defaults
-   2. State: May be changed only if automatic migration is possible with how the CLI uses it (`__setstate__` with pickle, TBD with dacite)
-   3. CLI: Flags may change behavior or move only if previous invocations will do the same thing (i.e. nargs could go from 1 to '\*' or '+', or the flag can be renamed if a hidden alias is maintained)
-   4. Library: Files not in the public interface may be moved or renamed.
+   2. State: May be changed only if automatic migration is possible (`__setstate__` with pickle, TBD with dacite)
+   3. Library: Files not in the public interface may be moved or renamed.
 3. Revision numbers (1.0.0 => 1.0.1) will be fully backwards compatible.
 
 ### The CLI as an E2E Solution
@@ -336,3 +347,5 @@ In order to do that, you'll need to solve a few problems:
 5. Routing matches to your own tooling and infrastructure.
 
 Unless you are doing the above on a single machine, your favorite distributed filesystem may handle most of these problems (for example, syncing a single shared ~/.threatexchange directory).
+
+Since the CLI may change between versions, we suggest pinning the version you use and trying out upgrades before rolling them out. You can also [let us know](https://github.com/meta/ThreatExchange/issues) which behavior you rely on, so we can aim to keep it stable.
