@@ -175,6 +175,29 @@ class SignalType(abc.ABC):
         """
         raise NotImplementedError()
 
+    def compare_content(
+        self, content: content_base.ContentType
+    ) -> SignalComparisonResult:
+        """
+        [EXPERIMENTAL] Compare this known signal to a candidate piece of content.
+
+        Planned to replace MatchesStr.matches_str().
+
+        By default, types with the DerivedFromContent mixin compare to the
+        content's own signal, and content without one doesn't match. Other types
+        need to override this, and raise NotImplementedError until they do.
+
+        Raises ValueError for a kind of content this can't read at all.
+        """
+        # This default can't be on DerivedFromContent: signal types list
+        # SignalType first in their bases, so this method would hide it.
+        if not isinstance(self, DerivedFromContent):
+            raise NotImplementedError()
+        signal = self.fromContent(content)
+        if signal is None:
+            return SignalComparisonResult.from_no_match_only()
+        return self.compare_signal(signal)
+
 
 class DerivedFromContent(metaclass=abc.ABCMeta):
     """
@@ -210,13 +233,25 @@ class DerivedFromContent(metaclass=abc.ABCMeta):
         not every mismatch is detected.
         """
 
+    @abc.abstractmethod
+    def compare_signal(self, other: t.Self) -> SignalComparisonResult:
+        """
+        [EXPERIMENTAL] Compare this known signal to the signal of a candidate.
+
+        Planned to replace FileHasher.compare_hash(). The order can matter: for
+        example, how far apart raw_text signals can be depends on the length of
+        the known one.
+
+        Only compare signals of the same type. That isn't checked at runtime.
+        """
+
 
 class FileHasher(DerivedFromContent):
     """
     This class can hash files.
 
     Planned to be deprecated in 2.x.x: new signal types should extend
-    DerivedFromContent and implement fromContent() instead.
+    DerivedFromContent and implement its methods instead.
     """
 
     __slots__ = ()
@@ -254,6 +289,10 @@ class FileHasher(DerivedFromContent):
                 f"Can't read {cls.__name__} from {content.get_name()} content"
             )
         return cls._from_hash(cls.hash_from_file(content.path))
+
+    def compare_signal(self, other: t.Self) -> SignalComparisonResult:
+        """Compare the string forms with compare_hash()"""
+        return self.compare_hash(str(self), str(other))
 
     @classmethod
     def _from_hash(cls, hash_str: str) -> t.Self | None:
@@ -309,7 +348,7 @@ class BytesHasher(FileHasher):
     This class can hash bytes.
 
     Planned to be deprecated in 2.x.x: new signal types should extend
-    DerivedFromContent and implement fromContent() instead.
+    DerivedFromContent and implement its methods instead.
     """
 
     __slots__ = ()

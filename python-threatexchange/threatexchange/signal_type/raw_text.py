@@ -97,6 +97,10 @@ class RawTextSignal(
             )
         return cls.fromStr(content.value) if content.value.strip() else None
 
+    def compare_signal(self, other: t.Self) -> signal_base.SignalComparisonResult:
+        # Not compare_hash(), which SimpleSignalType defines as string equality
+        return self.matches_str(str(self), str(other))
+
     def __str__(self) -> str:
         return self.text
 

@@ -9,7 +9,7 @@ that apply to your type. See test_md5_hash.py in this directory for an example.
 A test is skipped, not failed, when:
   * TYPE doesn't implement the interface it covers (e.g. compare_hash() tests
     on a type that isn't a FileHasher)
-  * TYPE.fromStr() raises NotImplementedError
+  * TYPE.fromStr() or compare_content() raises NotImplementedError
   * the hook it reads its cases from returns nothing
 """
 
@@ -22,10 +22,12 @@ import typing as t
 
 import pytest
 
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import ContentType, StrBackedContent
+from threatexchange.content_type.file import FileContent
 from threatexchange.signal_type.index import SignalSimilarityInfo
 from threatexchange.signal_type.signal_base import (
     BytesHasher,
+    DerivedFromContent,
     FileHasher,
     MatchesStr,
     SignalComparisonResult,
@@ -107,11 +109,15 @@ class SignalTypeAutoTest(SignalTypeHashTest):
         return ()
 
     def get_compare_hash_cases(self) -> t.Iterable[THashCompareCase]:
-        """FileHasher only: inputs to compare_hash()"""
+        """FileHasher only: inputs to compare_hash(), and compare_signal()"""
         return ()
 
     def get_matches_str_cases(self) -> t.Iterable[TMatchesStrCase]:
-        """MatchesStr only: inputs to matches_str()"""
+        """
+        MatchesStr only: inputs to matches_str().
+
+        Also checks compare_content(), and compare_signal() for DerivedFromContent.
+        """
         return ()
 
     def get_hashes_from_str_cases(self) -> t.Iterable[t.Tuple[str, str]]:
@@ -123,7 +129,7 @@ class SignalTypeAutoTest(SignalTypeHashTest):
         FileHasher only: (path, expected hash).
 
         Also checks hash_from_bytes() for BytesHasher and hash_from_str() for
-        TextHasher on the file's contents.
+        TextHasher on the file's contents, and compare_content() on the file.
         """
         return ()
 
@@ -145,6 +151,14 @@ class SignalTypeAutoTest(SignalTypeHashTest):
             return self.TYPE.fromStr(signal_str)
         except NotImplementedError:
             pytest.skip(f"{self.TYPE.__name__}.fromStr() is not implemented")
+
+    def _is_signal(self, s: str) -> bool:
+        """matches_str() can accept strings that aren't signals, like blank text"""
+        try:
+            self._from_str(s)
+        except ValueError:
+            return False
+        return True
 
     def _random_signals(self, seed: int = 0) -> t.List[str]:
         rng = random.Random(seed)
@@ -354,6 +368,53 @@ class SignalTypeAutoTest(SignalTypeHashTest):
         assert issubclass(self.TYPE, MatchesStr)  # For typing
         for case in self._cases(self.get_matches_str_cases(), "get_matches_str_cases"):
             self._assert_comparison(self.TYPE.matches_str(*case[:2]), case)
+
+    def test_compare_signal(self):
+        """compare_signal() agrees with compare_hash() or matches_str()"""
+        self._require(DerivedFromContent)
+        for s in self._sample_signals():
+            assert self._from_str(s).compare_signal(self._from_str(s)).match, s
+        if issubclass(self.TYPE, FileHasher):
+            cases = self._cases(self.get_compare_hash_cases(), "get_compare_hash_cases")
+        else:
+            cases = self._cases(self.get_matches_str_cases(), "get_matches_str_cases")
+            cases = [
+                c for c in cases if self._is_signal(c[0]) and self._is_signal(c[1])
+            ]
+            assert cases, "no matches_str() case has two valid signals"
+        for case in cases:
+            known, other = self._from_str(case[0]), self._from_str(case[1])
+            self._assert_comparison(known.compare_signal(other), case)
+
+    def test_compare_content_str(self):
+        """compare_content() agrees with matches_str()"""
+        self._require(MatchesStr)
+        content_types = [
+            c for c in self.TYPE.get_content_types() if issubclass(c, StrBackedContent)
+        ]
+        cases = self._cases(self.get_matches_str_cases(), "get_matches_str_cases")
+        cases = [c for c in cases if self._is_signal(c[0])]
+        assert cases, "no matches_str() case has a valid signal"
+        for case in cases:
+            signal = self._from_str(case[0])
+            for content_type in content_types:
+                content = content_type.fromStr(case[1])
+                try:
+                    result = signal.compare_content(content)
+                except NotImplementedError:
+                    pytest.skip(
+                        f"{self.TYPE.__name__}.compare_content() is not implemented"
+                    )
+                self._assert_comparison(result, case)
+
+    def test_compare_content_file(self):
+        """A file matches its own signal"""
+        self._require(FileHasher)
+        for path, expected in self._cases(
+            self.get_hash_from_file_cases(), "get_hash_from_file_cases"
+        ):
+            content = FileContent.fromPath(path)
+            assert self._from_str(expected).compare_content(content).match, path
 
     def test_hash_from_str(self):
         self._require(TextHasher)
