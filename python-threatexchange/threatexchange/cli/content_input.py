@@ -21,6 +21,7 @@ from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.helpers import (
     InputKind,
+    line_tokens,
     parse_match_history_id,
     read_flex_input,
 )
@@ -83,15 +84,20 @@ def resolve_inputs(
     Signal values and match history ids are SignalsContent: one for each row
     of signal values, or for each id. Everything is validated.
 
+    With no inputs, each line of stdin is read as if it was the arguments,
+    after the leading type if there is one.
+
     A leading content type or signal type name takes priority over a
     file with the same name, which can be given as ./name instead.
     verb is the command name, for error messages.
     """
     args = list(args)
+    leading_type = args[:1]  # If it turns out that there are no inputs
     content_type: t.Optional[t.Type[ContentType]] = None
     prefix_signal: t.Optional[t.Type[SignalType]] = None
     signal_names = {s.get_name() for s in settings.get_all_signal_types()}
-    if args and args[0] in settings.content_types.get_content_type_configs():
+    content_names = settings.content_types.get_content_type_configs().keys()
+    if args and args[0] in content_names:
         content_type = settings.get_content_type(args.pop(0))
     elif args and args[0] in signal_names:
         prefix_signal = settings.get_signal_type(args.pop(0))
@@ -113,7 +119,25 @@ def resolve_inputs(
                 "-- followed by text, or pipe in input",
                 2,
             )
-        args = ["-"]
+        if not as_hashes:
+            names = set() if leading_type else content_names | signal_names
+            from_lines: t.List[ParsedInput] = []
+            for line in _read_stdin_lines(leading_type):
+                tokens = leading_type + line_tokens(line, names)
+                if tokens[-1] == "-" and "--" not in tokens:
+                    raise CommandError.user("- can't be used in a line of stdin")
+                # --only-signal skips rows of other signals, as in a file of
+                # rows, rather than conflicting with them
+                is_row = tokens[0] in signal_names - content_names
+                from_lines += resolve_inputs(
+                    settings,
+                    tokens,
+                    only_signal=None if is_row else only_signal,
+                    as_hashes=False,
+                    verb=verb,
+                )
+            return from_lines
+        args = ["-"]  # --hashes already reads one signal per line
 
     # A bare value is a signal value, if we know what type to read it as
     value_type = prefix_signal or only_signal
@@ -147,7 +171,8 @@ def resolve_inputs(
                 raise CommandError(
                     f"No such file {arg!r}. To {verb} a signal value, name "
                     f"its type, as in `{verb} pdq <value>` or "
-                    f"`{verb} -S pdq <value>`. To {verb} text, use `{verb} -- <text>`",
+                    f"`{verb} -S pdq <value>`. To {verb} text, use `{verb} -- <text>`, "
+                    f"or pipe it to `{verb} -`",
                     2,
                 )
             rows = _parse_rows(arg, arg, [value_type], strip_prefix=True)
@@ -180,6 +205,24 @@ def resolve_inputs(
                 2,
             )
     return ret
+
+
+def _read_stdin_lines(leading_type: t.Sequence[str]) -> t.List[str]:
+    """All the lines of stdin that aren't blank, or CommandError if none"""
+    try:
+        lines = [line for line in sys.stdin if line.strip()]
+        if any("\0" in line for line in lines):
+            # Some locales decode any bytes, but no file name or URL has these
+            raise ValueError("null character in stdin")
+    except ValueError as e:  # Includes UnicodeDecodeError
+        raise CommandError.user(
+            "stdin isn't text. It's read as one input per line, such as file "
+            "names. Use - to read all of it as one input"
+        ) from e
+    if not lines:
+        # Also for a line that's only a type, as stdin has been read by then
+        raise CommandError.user(" after ".join(["No inputs given", *leading_type]))
+    return lines
 
 
 def check_signals_can_match(inputs: t.Iterable[ParsedInput]) -> None:

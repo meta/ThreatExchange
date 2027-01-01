@@ -47,6 +47,24 @@ def restore_dashdash(args: t.Sequence[str]) -> list[str]:
     return ret
 
 
+def line_tokens(line: str, names: t.Collection[str]) -> t.List[str]:
+    """
+    Turn one stdin line, "[type] <input or -- text>", into tokens.
+
+    names are the types a line can start with. The input is the rest of the
+    line, so it may contain spaces.
+    """
+    line = line.strip()
+    tokens = []
+    parts = line.split(None, 1)
+    if len(parts) == 2 and parts[0] in names:
+        tokens.append(parts[0])
+        line = parts[1]
+    if line == "--" or line.startswith("-- "):
+        return tokens + ["--", line[2:].strip()]
+    return tokens + [line] if line else tokens
+
+
 class InputKind(enum.Enum):
     """
     Where a command line input came from.

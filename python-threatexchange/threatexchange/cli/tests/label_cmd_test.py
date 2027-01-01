@@ -1,5 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import io
 import pathlib
 
 import pytest
@@ -105,6 +106,20 @@ def test_bank_to_exchange_without_matches(
         f"1 EX-CONFIRMED pdq {PHOTO_PDQ}\n2 EX-IGNORE pdq {PHOTO_PDQ}\n"
     )
     assert _bank_content(cli, "1") == f"pdq {PHOTO_PDQ}\n"
+
+
+def test_each_piped_line_is_an_item(
+    cli: ThreatExchangeCLIE2eHelper,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_exchange(cli, tmp_path, "EX")
+    lines = f"pdq {A_PDQ}\npdq {B_PDQ}\n{PHOTO}\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    cli.assert_cli_output(
+        ("confirmed", "--bank", "--exchange=EX"),
+        ["EX-CONFIRMED 1", "EX-CONFIRMED 2", "EX-CONFIRMED 3"],
+    )
 
 
 def test_unknown_exchange(cli: ThreatExchangeCLIE2eHelper) -> None:

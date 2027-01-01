@@ -20,7 +20,7 @@ import requests
 from threatexchange import common
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.exceptions import CommandError
-from threatexchange.cli.helpers import is_file
+from threatexchange.cli.helpers import is_file, line_tokens
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.file import FileContent
@@ -157,7 +157,7 @@ class HashCommand(command_base.Command):
         elif sys.stdin.isatty():
             raise CommandError.user("no inputs given")
         else:
-            token_lists = [_line_tokens(line, names) for line in sys.stdin]
+            token_lists = [line_tokens(line, names) for line in sys.stdin]
         items = [
             item
             for tokens in token_lists
@@ -298,23 +298,6 @@ def _restore_dashdash(inputs: t.List[str]) -> t.List[str]:
     if len(rest) > len(inputs) or inputs[len(inputs) - len(rest) :] != rest:
         return inputs
     return inputs[: len(inputs) - len(rest)] + ["--"] + rest
-
-
-def _line_tokens(line: str, names: t.Collection[str]) -> t.List[str]:
-    """
-    Turn one stdin line, "[content_type] <path, URL, or -- text>", into tokens.
-
-    The input is the rest of the line, so it may contain spaces.
-    """
-    line = line.strip()
-    tokens = []
-    parts = line.split(None, 1)
-    if len(parts) == 2 and parts[0] in names:
-        tokens.append(parts[0])
-        line = parts[1]
-    if line == "--" or line.startswith("-- "):
-        return tokens + ["--", line[2:].strip()]
-    return tokens + [line] if line else tokens
 
 
 def _resolve(

@@ -80,11 +80,89 @@ def test_content(settings: CLISettings, tmp_path: pathlib.Path) -> None:
     assert parsed_url.content_ref == "example.com"
 
 
-def test_stdin(settings: CLISettings, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"some text")))
-    (parsed,) = _resolve(settings)
-    assert parsed.content == TextContent("some text")
-    assert parsed.kind is InputKind.STDIN
+def _pipe(monkeypatch: pytest.MonkeyPatch, stdin: t.Union[str, bytes]) -> None:
+    data = stdin.encode() if isinstance(stdin, str) else stdin
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), "utf-8"))
+
+
+def test_dash_is_all_of_stdin(
+    settings: CLISettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for args in (["-"], ["text", "-"]):
+        _pipe(monkeypatch, "some text\nand more")
+        (parsed,) = _resolve(settings, *args)
+        assert parsed.content == TextContent("some text\nand more")
+        assert parsed.kind is InputKind.STDIN
+
+
+def test_stdin_lines(
+    settings: CLISettings, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    photo = tmp_path / "with a space.png"
+    Image.new("RGB", (8, 8)).save(photo)
+    text = tmp_path / "a.txt"
+    text.write_text("some text")
+
+    _pipe(
+        monkeypatch,
+        f"{photo}\n\n{text}\ntext {text}\n-- a  b\nurl example.com\npdq {A_PDQ}\n",
+    )
+    parsed = _resolve(settings)
+    assert [p.content for p in parsed[:-1]] == [
+        PhotoContent(photo),
+        TextContent("some text"),
+        TextContent("some text"),
+        TextContent("a  b"),
+        URLContent("example.com"),
+    ]
+    assert _signals(parsed[-1].content) == {PdqSignal: A_PDQ}
+    assert parsed[0].kind is InputKind.FILE
+    assert parsed[0].name == parsed[0].content_ref == str(photo)
+
+
+def test_stdin_lines_after_type(
+    settings: CLISettings, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    photos = [tmp_path / "a", tmp_path / "b"]
+    for photo in photos:
+        Image.new("RGB", (8, 8)).save(photo, format="png")
+    _pipe(monkeypatch, "".join(f"{p}\n" for p in photos))
+    assert [p.content for p in _resolve(settings, "photo")] == [
+        PhotoContent(p) for p in photos
+    ]
+
+    # With or without the type on each line
+    _pipe(monkeypatch, f"{A_PDQ}\npdq {B_PDQ}\n")
+    assert [_signals(p.content) for p in _resolve(settings, "pdq")] == [
+        {PdqSignal: A_PDQ},
+        {PdqSignal: B_PDQ},
+    ]
+
+
+@pytest.mark.parametrize(
+    "args, stdin, error",
+    [
+        ([], "", "No inputs given"),
+        (["photo"], "\n", "No inputs given after photo"),
+        # Only a type, so not a file with that name
+        ([], "photo\n", "No inputs given after photo"),
+        ([], "-\n", "- can't be used"),
+        ([], "photo -\n", "- can't be used"),
+        ([], "some text\n", "No such file 'some text'.* -- <text>.*`match -`"),
+        (["photo"], b"\x89PNG\r\n", "stdin isn't text.*Use -"),
+        (["photo"], b"JFIF\0", "stdin isn't text.*Use -"),
+    ],
+)
+def test_bad_stdin(
+    settings: CLISettings,
+    monkeypatch: pytest.MonkeyPatch,
+    args: t.List[str],
+    stdin: t.Union[str, bytes],
+    error: str,
+) -> None:
+    _pipe(monkeypatch, stdin)
+    with pytest.raises(CommandError, match=error):
+        _resolve(settings, *args)
 
 
 @pytest.mark.parametrize("signal_type", [PdqSignal, RawTextSignal, TrendQuerySignal])
