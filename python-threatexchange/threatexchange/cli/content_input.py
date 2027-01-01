@@ -55,7 +55,6 @@ class ParsedInput:
     kind: InputKind
     content_ref: str  # As in SignalQueryHistoryRecord
     name: str  # As it was given, for messages
-    arg_index: int  # Which input it's from, since one can have many rows
 
 
 def signal_types_for_content(
@@ -128,7 +127,7 @@ def resolve_inputs(
             signals = _read_history(
                 settings, history_id, content_type, prefix_signal, only_signal
             )
-            ret.append(ParsedInput(signals, InputKind.HISTORY, "", f"m{history_id}", i))
+            ret.append(ParsedInput(signals, InputKind.HISTORY, "", f"m{history_id}"))
             continue
         if (
             content_type is URLContent
@@ -140,7 +139,7 @@ def resolve_inputs(
             # and that never matches a URL signal.
             with _invalid_content_error(arg):
                 url = URLContent.fromStr(arg)
-            ret.append(ParsedInput(url, InputKind.URL, arg, arg, i))
+            ret.append(ParsedInput(url, InputKind.URL, arg, arg))
             continue
         read = read_flex_input(arg, args[i + 1 :])
         if read is None:
@@ -152,7 +151,7 @@ def resolve_inputs(
                     2,
                 )
             rows = _parse_rows(arg, arg, [value_type], strip_prefix=True)
-            ret.extend(ParsedInput(c, InputKind.RAW_HASH, "", arg, i) for c in rows)
+            ret.extend(ParsedInput(c, InputKind.RAW_HASH, "", arg) for c in rows)
             continue
         path, kind = read
         name = arg.strip()
@@ -168,7 +167,7 @@ def resolve_inputs(
             verb=verb,
         )
         ref = str(path.absolute())
-        ret.extend(ParsedInput(c, kind, ref, name, i) for c in contents)
+        ret.extend(ParsedInput(c, kind, ref, name) for c in contents)
         if kind is InputKind.RAW_TEXT:
             break
 

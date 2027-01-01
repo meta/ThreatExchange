@@ -7,7 +7,6 @@ Match command for parsing simple data sources against the dataset.
 
 from dataclasses import dataclass, field
 import argparse
-import itertools
 import logging
 import pathlib
 import sys
@@ -141,7 +140,8 @@ class MatchCommand(command_base.Command):
 
     The distance is - for signal types without one. The signals fetched from
     a collaboration are in the bank with its name. Only the first match in
-    each bank is printed for each signal type, unless --all is given.
+    each bank is printed for each signal type, unless --all is given. With rows
+    of signal values, that's for each row.
 
     The category is key to understanding what you might want to do with a match.
     Here's an explanation of the categories. Opinion categories:
@@ -312,13 +312,11 @@ class MatchCommand(command_base.Command):
         )
 
         with settings.history:
-            # The rows of one input are matched together, but as separate queries
-            for _, group in itertools.groupby(inputs, key=lambda i: i.arg_index):
-                rows = list(group)
-                queries = [q for i in rows for q in self._queries(settings, i, matcher)]
-                if not queries and rows[0].kind is InputKind.HISTORY:
+            for inp in inputs:
+                queries = self._queries(settings, inp, matcher)
+                if not queries and inp.kind is InputKind.HISTORY:
                     self.stderr(
-                        f"{rows[0].name} has no signals that apply, "
+                        f"{inp.name} has no signals that apply, "
                         "so nothing was matched"
                     )
 

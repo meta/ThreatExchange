@@ -117,21 +117,23 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             "is not a valid hash for video_sha256",
         )
 
-    def test_mixed_types_from_stdin_keep_order_and_dedup_per_type(self):
+    def test_mixed_types_from_stdin_match_each_row_in_order(self):
         sha256 = VideoSHA256Signal.get_examples()[0]
         md5, other_md5 = VideoMD5Signal.get_examples()[:2]
         rows = f"\nvideo_md5\t{md5}\nvideo_sha256 {sha256}  \nvideo_md5 {other_md5}\n"
         expected = [
             "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            # The same bank and signal type again, for another row
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         ]
         with tempfile.TemporaryFile(mode="w+t") as stdin:
             stdin.write(rows)
-            for args, matches in (((), expected), (("-A",), expected + expected[:1])):
+            for args in ((), ("-A",)):
                 stdin.seek(0)
                 with patch("sys.stdin", stdin):
                     self.assert_cli_output(
-                        ("-H", *args, "video", "-"), "\n".join(matches)
+                        ("-H", *args, "video", "-"), "\n".join(expected)
                     )
 
     def test_inferred_type_receives_whole_signal_value(self):

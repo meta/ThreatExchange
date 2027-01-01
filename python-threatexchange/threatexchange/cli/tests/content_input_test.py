@@ -107,14 +107,13 @@ def test_each_row_is_its_own_content(
 ) -> None:
     rows = tmp_path / "rows.txt"
     rows.write_text(f"pdq {A_PDQ}\nvideo_md5 {MD5}\n\npdq {B_PDQ}\n")
-    parsed = _resolve(settings, str(rows), str(rows), as_hashes=as_hashes)
+    parsed = _resolve(settings, str(rows), as_hashes=as_hashes)
     signals: t.List[t.Dict[t.Type[SignalType], str]] = [
         {PdqSignal: A_PDQ},
         {VideoMD5Signal: MD5},
         {PdqSignal: B_PDQ},
     ]
-    assert [_signals(p.content) for p in parsed] == signals * 2
-    assert [p.arg_index for p in parsed] == [0, 0, 0, 1, 1, 1]
+    assert [_signals(p.content) for p in parsed] == signals
 
 
 def test_history_id(settings: CLISettings) -> None:
