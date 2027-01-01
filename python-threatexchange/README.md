@@ -115,7 +115,7 @@ This library can make use of extensions provided by any party, public or private
 
 The `threatexchange` cli is designed to rapidly demonstrate the value of the library, and if you were in a pinch, could be the basis for an end-to-end solution if needed.
 
-**The CLI is unstable.** Its arguments and output may change without warning in any version. If you need stable behavior, use the library. See [General Expectation for Compatibility and Versioning](#general-expectation-for-compatibility-and-versioning).
+We try to keep the CLI working the same way from version to version, but its flags and output may sometimes change without warning. If you're planning to rely on it, see [what to expect when you upgrade](#the-cli), including how to ask us to keep something you use stable.
 
 ## Usage
 
@@ -295,18 +295,23 @@ $ threatexchange dataset stats
 
 The CLI stores state in `~/.threatexchange`. There are a few commands which will manipulate this directory, but if you need to factory reset, do `rm -r ~/.threatexchange`
 
-State from older versions is kept working on a best-effort basis, so an upgrade may need a factory reset.
+We do our best to keep state from older versions working when you upgrade, but occasionally you may need a factory reset.
 
 ## General Expectation for Compatibility and Versioning
 
 We strive to provide a stable library for use in production systems. To that end, we will use version numbers to help platforms which are using the threatexchange libraries in their own codebase.
 
-**The library is the stable interface, and the CLI is not.** The version number rules below don't cover the CLI, which is everything under `threatexchange/cli/`, including the `threatexchange` and `tx` commands. In any version:
+### The CLI
 
-- CLI arguments and output may change without warning, including output that a pipeline might read, such as `threatexchange match` stdout.
-- CLI state from older versions is kept working on a best-effort basis.
+We want the CLI to be something you can count on. We aim to keep it stable, and choose backwards-compatible approaches by default. We're also still improving it, so flags and output may sometimes change without warning, in any version. We do our best to keep your saved CLI state working when you upgrade.
 
-If you need stable behavior, use the library.
+If you're building something that you'll depend on, we recommend importing the library and using its core interfaces, such as SignalType, ContentType and SignalExchangeAPI. Try to avoid importing code from `threatexchange/cli/`, since it may change at any time.
+
+**Does the CLI already do what you need?** That's great, and we'd love to hear about it! [Open an issue](https://github.com/meta/ThreatExchange/issues) telling us which commands, flags or output you use and how you use them in production, and we'll aim to preserve the behavior you rely on.
+
+### The Library
+
+Version numbers tell you what to expect when you upgrade the library.
 
 Public Interfaces:
 
@@ -315,7 +320,7 @@ Public Interfaces:
 
 Private Interfaces/Internal Details:
 
-- Everything under `threatexchange/cli/`: commands, flags, output, logging and state
+- Everything under `threatexchange/cli/`, as described in [The CLI](#the-cli)
 
 Version numbers:
 
@@ -343,4 +348,4 @@ In order to do that, you'll need to solve a few problems:
 
 Unless you are doing the above on a single machine, your favorite distributed filesystem may handle most of these problems (for example, syncing a single shared ~/.threatexchange directory).
 
-The CLI is unstable, so pin the version you use and check your pipeline before upgrading. If you need stable interfaces, build on the library instead.
+Since the CLI may change between versions, we suggest pinning the version you use and trying out upgrades before rolling them out. You can also [let us know](https://github.com/meta/ThreatExchange/issues) which behavior you rely on, so we can aim to keep it stable.
