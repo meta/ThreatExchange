@@ -14,6 +14,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
 )
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.trend_query import TrendQuerySignal
+from threatexchange.signal_type.url import URLSignal
 
 
 def _record(owner: int) -> FBThreatExchangeIndicatorRecord:
@@ -42,6 +43,21 @@ def test_convert_to_normalized_signals() -> None:
         for s_type, signals in converted.items()
     }
     assert owners == {VideoMD5Signal: {"ab" * 16: [1, 2]}}
+
+
+def test_convert_url_indicators() -> None:
+    collab = FBThreatExchangeCollabConfig(name="FB", privacy_group=1)
+    fetched: t.Dict[t.Tuple[str, str], t.Optional[FBThreatExchangeIndicatorRecord]] = {
+        ("URI", "https://example.com/a"): _record(1),
+        ("RAW_URI", "https://example.com/b"): _record(2),
+    }
+    converted = FBThreatExchangeSignalExchangeAPI.naive_convert_to_signal_type(
+        [URLSignal], collab, fetched
+    )
+    assert set(converted[URLSignal]) == {
+        "https://example.com/a",
+        "https://example.com/b",
+    }
 
 
 def _update(reactions: t.List[t.Dict[str, str]]) -> t.Any:
