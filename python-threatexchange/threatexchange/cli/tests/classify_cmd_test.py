@@ -27,6 +27,7 @@ from threatexchange.content_type.text import TextContent
 from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 from threatexchange.signal_type.pdq.signal import PdqSignal
+from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
 
@@ -316,12 +317,11 @@ def test_classifier_errors(
     assert fails()[1] == f"{error}\n"
 
 
-def test_invalid_input_does_not_stop_others(
+def test_invalid_input_stops_everything(
     te_cli: ThreatExchangeCLIE2eHelper,
     install: TInstall,
     tmp_path: Path,
     photo: str,
-    capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install(EchoClassifier)
@@ -335,22 +335,44 @@ def test_invalid_input_does_not_stop_others(
     monkeypatch.setattr(EchoClassifier, "classify", record)
     text = tmp_path / "text.txt"
     text.write_text("not a photo")
-    with pytest.raises(CommandError, match="Not everything") as exc:
-        te_cli.cli_call("classify", "photo", str(text), photo)
-    assert exc.value.returncode == 1
-    assert classified == [PhotoContent(Path(photo))]
-    assert f"{text}: error: {text} is not an image" in capsys.readouterr().err
+    # Even after a valid one
+    te_cli.assert_cli_usage_error(
+        ("classify", "photo", photo, str(text)), "is not an image"
+    )
+    assert classified == []
 
 
-def test_rejects_signals(
-    te_cli: ThreatExchangeCLIE2eHelper, install: TInstall, photo: str
+def test_signal_values(te_cli: ThreatExchangeCLIE2eHelper, tmp_path: Path) -> None:
+    te_cli.cli_call("fetch")
+    pdq = PdqSignal.get_examples()[0]
+    labels = "  signal_type_match  SAMPLE_SIGNALS(pdq:0)\n"
+    assert te_cli.cli_call("classify", "pdq", pdq) == f"{pdq}\n{labels}"
+    # Read as the output of the hash command
+    assert te_cli.cli_call("classify", "--", "pdq", pdq) == f"--\n{labels}"
+    # Each row is its own input
+    rows = tmp_path / "rows.txt"
+    rows.write_text(f"pdq {pdq}\nvideo_md5 {'a' * 32}\n")
+    assert te_cli.cli_call("classify", str(rows)) == (
+        f"{rows}\n{labels}{rows}\n  signal_type_match  None\n"
+    )
+    # Its index looks for queries in text, so its own JSON isn't a match
+    te_cli.assert_cli_usage_error(
+        ["classify", "trend_query", TrendQuerySignal.get_examples()[0]],
+        "trend_query signals can't be matched",
+    )
+
+
+def test_signal_values_without_signal_type_match(
+    te_cli: ThreatExchangeCLIE2eHelper,
+    install: TInstall,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     install(EchoClassifier)
-    pdq = PdqSignal.get_examples()[0]
-    te_cli.assert_cli_usage_error(["classify", "pdq", pdq], "read as signal values")
-    te_cli.assert_cli_usage_error(
-        ["classify", "--", "pdq", pdq], "^-- was read as signal values"
-    )
+    assert te_cli.cli_call("classify", "pdq", PdqSignal.get_examples()[0]) == ""
+    assert "no classifier to run on signals content" in capsys.readouterr().err
+
+
+def test_unknown_history_id(te_cli: ThreatExchangeCLIE2eHelper) -> None:
     te_cli.assert_cli_usage_error(
         ["classify", "m244083ed-f3e3-4468-8104-cc0b9add7f36"],
         "No such match history id",

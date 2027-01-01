@@ -20,6 +20,7 @@ from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.raw_text import RawTextSignal
 from threatexchange.signal_type.sha256 import VideoSHA256Signal
 from threatexchange.signal_type.url import URLSignal
+from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.url_md5 import UrlMD5Signal
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
 
@@ -116,21 +117,23 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
             "is not a valid hash for video_sha256",
         )
 
-    def test_mixed_types_from_stdin_keep_order_and_dedup_per_type(self):
+    def test_mixed_types_from_stdin_match_each_row_in_order(self):
         sha256 = VideoSHA256Signal.get_examples()[0]
         md5, other_md5 = VideoMD5Signal.get_examples()[:2]
         rows = f"\nvideo_md5\t{md5}\nvideo_sha256 {sha256}  \nvideo_md5 {other_md5}\n"
         expected = [
             "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
             "video_sha256 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+            # The same bank and signal type again, for another row
+            "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         ]
         with tempfile.TemporaryFile(mode="w+t") as stdin:
             stdin.write(rows)
-            for args, matches in (((), expected), (("-A",), expected + expected[:1])):
+            for args in ((), ("-A",)):
                 stdin.seek(0)
                 with patch("sys.stdin", stdin):
                     self.assert_cli_output(
-                        ("-H", *args, "video", "-"), "\n".join(matches)
+                        ("-H", *args, "video", "-"), "\n".join(expected)
                     )
 
     def test_inferred_type_receives_whole_signal_value(self):
@@ -147,14 +150,26 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         # Then again for the matched record's signal, when converting it
         assert validate.call_args_list[0] == call(value)
 
+    def test_trend_query_signal_is_rejected(self):
+        self.cli_call("tx", "fetch")
+        query = TrendQuerySignal.get_examples()[0]
+        for args in (("trend_query", query), ("-S", "trend_query", query)):
+            self.assert_cli_usage_error(args, "trend_query signals can't be matched")
+        # Text is still matched against trend queries
+        self.assert_cli_output(
+            ("-S", "trend_query", "--", "bball now?"),
+            "trend_query - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
+        )
+
     def test_known_prefix_with_missing_index_is_skipped(self):
         self.cli_call("tx", "fetch")
         self.cli_call(
             "tx", "dataset", "rebuild-indices", "--clear", "-s", "video_sha256"
         )
         md5 = VideoMD5Signal.get_examples()[0]
+        sha256 = VideoSHA256Signal.get_examples()[0]
         self.assert_cli_output(
-            ("-H", "video", "--", f"video_sha256 not-used\nvideo_md5 {md5}"),
+            ("-H", "video", "--", f"video_sha256 {sha256}\nvideo_md5 {md5}"),
             "video_md5 - (SAMPLE_SIGNALS) INVESTIGATION_SEED",
         )
         self.assert_cli_usage_error(
@@ -314,7 +329,7 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
         with patch("threatexchange.cli.helpers.requests.get", return_value=page) as get:
             self.assert_cli_output(("url", url), expected)
             # Also with the same content type and signal type name
-            self.assert_cli_output(("url", "-S", "url", url), expected[:1])
+            self.assert_cli_output(("-S", "url", "url", url), expected[:1])
             # A URL without a scheme isn't a file, but is still a URL
             self.assert_cli_output(("url", "example.invalid/no-match"), "")
             self.assert_cli_output(("url", "--", url), expected)
@@ -364,9 +379,13 @@ class MatchCommandTest(ThreatExchangeCLIE2eTest):
 
     def test_non_photo_match_with_rotations(self):
         with tempfile.NamedTemporaryFile() as f:
-            for content_type in ["url", "text", "video"]:
+            for content_type, value in [
+                ("url", "example.com"),
+                ("text", f.name),
+                ("video", f.name),
+            ]:
                 self.assert_cli_usage_error(
-                    ("--rotations", content_type, f.name),
+                    ("--rotations", content_type, value),
                     msg_regex="--rotations flag is only available for Photo content type",
                 )
 

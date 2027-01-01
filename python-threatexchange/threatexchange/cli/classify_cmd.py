@@ -15,15 +15,15 @@ from threatexchange.classifier.classifier import ClassificationResult, Classifie
 from threatexchange.classifier.signal_type_match import SignalTypeMatchClassifier
 from threatexchange.cli import command_base
 from threatexchange.cli.cli_config import CLISettings
-from threatexchange.cli.content_input import ContentInput, resolve_inputs
+from threatexchange.cli.content_input import (
+    ParsedInput,
+    check_signals_can_match,
+    resolve_inputs,
+)
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.cli.fetch_cmd import FetchCommand
-from threatexchange.cli.helpers import restore_dashdash
-from threatexchange.content_type.content_base import (
-    ContentType,
-    FileBackedContent,
-    StrBackedContent,
-)
+from threatexchange.cli.helpers import InputKind, restore_dashdash
+from threatexchange.content_type.content_base import ContentType
 
 
 class ClassifyCommand(command_base.Command):
@@ -63,10 +63,12 @@ class ClassifyCommand(command_base.Command):
     URLs are downloaded and their contents classified, except with the url
     content type, where each input is the URL to classify.
 
-    Signal values and match history ids aren't content, so they can't be
-    classified: use `threatexchange match`. Text that looks like the output of
-    the hash command is read as signal values, unless you give its content
-    type, as in `threatexchange classify text -- pdq is an algorithm`.
+    Signal values, as in `threatexchange classify pdq <hash>`, are classified by
+    signal_type_match. Each one is its own input, also if a file has several.
+    Text that looks like the output of the hash command is read as signal
+    values, unless you give its content type, as in
+    `threatexchange classify text -- pdq is an algorithm`. Match history ids
+    can't be classified: use `threatexchange match`.
 
     # Output
     Each input, as it was given, followed by a line for each classifier:
@@ -79,8 +81,8 @@ class ClassifyCommand(command_base.Command):
     own line, and those that apply are marked FLAGGED.
 
     The exit code doesn't depend on the labels, only on whether something
-    failed. If a classifier fails, or a file isn't valid content of its type,
-    the rest still run. A missing file or a failed download stops everything.
+    failed. If a classifier fails, the rest still run. An input that can't be
+    read, or isn't valid content of its type, stops everything.
     """
 
     @classmethod
@@ -149,25 +151,19 @@ class ClassifyCommand(command_base.Command):
         ):
             self._fetch_if_unindexed(settings)
 
-        for input_name, inp in inputs:
-            assert inp.content_type is not None  # Checked in _resolve_inputs
+        for inp in inputs:
+            content = inp.content
             applicable = {
                 name: classifier
                 for name, (classifier, supported) in classifiers.items()
                 # ContentType itself means any
-                if inp.content_type in supported or ContentType in supported
+                if type(content) in supported or ContentType in supported
             }
             if not applicable:
-                self._print_none_applicable(input_name, inp.content_type)
-                continue
-            try:
-                content = _to_content(inp)
-            except Exception as e:
-                failed = True
-                self._print_error(input_name, e)
+                self._print_none_applicable(inp.name, type(content))
                 continue
 
-            print(input_name)
+            print(inp.name)
             width = max(len(name) for name in applicable)
             for name, classifier in applicable.items():
                 try:
@@ -210,12 +206,10 @@ class ClassifyCommand(command_base.Command):
                 )
         return {name: configs[name].classifier_type for name in self.classifier_names}
 
-    def _resolve_inputs(
-        self, settings: CLISettings
-    ) -> t.List[t.Tuple[str, ContentInput]]:
-        """Return each input with its display name. All of them are content."""
+    def _resolve_inputs(self, settings: CLISettings) -> t.List[ParsedInput]:
+        """Return the inputs, none of which are match history ids."""
         try:
-            inputs = resolve_inputs(
+            ret = resolve_inputs(
                 settings,
                 self.inputs,
                 only_signal=None,
@@ -225,19 +219,13 @@ class ClassifyCommand(command_base.Command):
         except requests.RequestException as e:
             raise CommandError.external_dependency(f"Download failed: {e}") from e
 
-        ret = list(zip(_input_names(self.inputs, inputs), inputs))
-        for name, inp in ret:
-            if inp.path is None:
+        for inp in ret:
+            if inp.kind is InputKind.HISTORY:
                 raise CommandError.user(
-                    f"{name} is a match history id, which can't be classified. "
-                    f"Use `threatexchange match {name}`"
+                    f"{inp.name} is a match history id, which can't be classified. "
+                    f"Use `threatexchange match {inp.name}`"
                 )
-            if inp.content_type is None:
-                raise CommandError.user(
-                    f"{name} was read as signal values, which can't be classified. "
-                    "Use `threatexchange match` for those, or give the content "
-                    "type first, as in `threatexchange classify text -- <text>`"
-                )
+        check_signals_can_match(ret)
         return ret
 
     def _fetch_if_unindexed(self, settings: CLISettings) -> None:
@@ -289,36 +277,3 @@ class ClassifyCommand(command_base.Command):
                 flag = "FLAGGED" if is_match else ""
                 line = f"{label:<{label_width}}  {weight:>{weight_width}}  {flag}"
                 print(f"    {line.rstrip()}")
-
-
-def _input_names(
-    args: t.Sequence[str], inputs: t.Sequence[ContentInput]
-) -> t.List[str]:
-    """
-    Name each resolved input the way it was given.
-
-    The inputs can't tell us, since they only know the temporary file that
-    stdin, text and URLs were saved to.
-    """
-    stripped = [arg.strip() for arg in args]
-    if "--" in stripped:
-        # Everything after it is a single input
-        stripped = stripped[: stripped.index("--") + 1]
-    last = inputs[-1]
-    # A match history record has the kind of its original input, but no path
-    from_stdin = last.path is not None and last.record.kind == "stdin"
-    if from_stdin and stripped[-1:] != ["-"]:
-        # Reading stdin is the default, so there was no argument for it
-        stripped.append("-")
-    # Skip a leading type
-    return stripped[-len(inputs) :]
-
-
-def _to_content(inp: ContentInput) -> ContentType:
-    """Make the content instance for an input, or raise if it isn't valid"""
-    assert inp.path is not None and inp.content_type is not None
-    if issubclass(inp.content_type, StrBackedContent):
-        return inp.content_type.fromStr(inp.path.read_text(encoding="utf-8"))
-    if issubclass(inp.content_type, FileBackedContent):
-        return inp.content_type.fromPath(inp.path)
-    raise ValueError(f"{inp.content_type.get_name()} content can't be classified")

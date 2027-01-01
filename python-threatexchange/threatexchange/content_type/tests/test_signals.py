@@ -38,12 +38,13 @@ def test_signals_content_rejects_repeated_type() -> None:
 
 
 @pytest.mark.parametrize("signal_type", [RawTextSignal, TrendQuerySignal, URLSignal])
-def test_signals_content_rejects_types_matched_against_text(
+def test_signals_content_holds_types_matched_against_text(
     signal_type: type[SignalType],
 ) -> None:
     signal = signal_type.fromStr(signal_type.get_examples()[0])
-    with pytest.raises(ValueError, match="is matched against text"):
-        SignalsContent([signal])
+    content = SignalsContent([signal])
+    assert content.signals == {signal_type: signal}
+    assert get_signal(signal_type, content) == str(signal)
 
 
 def test_get_signal_from_text() -> None:

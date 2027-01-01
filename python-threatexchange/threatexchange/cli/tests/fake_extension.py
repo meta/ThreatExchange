@@ -22,12 +22,14 @@ from threatexchange.signal_type.signal_base import (
     SignalType,
     TrivialSignalTypeIndex,
 )
-from threatexchange.content_type.content_base import ContentType
+from threatexchange.content_type.content_base import ContentType, FileBackedContent
 from threatexchange.exchanges.signal_exchange_api import SignalExchangeAPI
 
 
-class FakeContent(ContentType):
-    pass
+class FakeContent(FileBackedContent):
+    @classmethod
+    def fromPath(cls, path: pathlib.Path) -> t.Self:
+        return cls(path)
 
 
 class FakeEnum(enum.Enum):

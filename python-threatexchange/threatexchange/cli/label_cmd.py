@@ -13,14 +13,12 @@ from threatexchange import common
 from threatexchange.cli import bank_names, command_base
 from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.content_input import (
-    ContentInput,
-    parse_hash_rows,
+    ParsedInput,
     resolve_inputs,
     signal_types_for_content,
-    validate_signal,
 )
 from threatexchange.cli.exceptions import CommandError
-from threatexchange.cli.helpers import restore_dashdash
+from threatexchange.cli.helpers import InputKind, restore_dashdash
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
 )
@@ -29,6 +27,7 @@ from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
 )
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
+from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.signal_type.signal_base import FileHasher, SignalType
 from threatexchange.storage.interfaces import BankConfig
 
@@ -120,7 +119,7 @@ class _LabelCommandBase(command_base.Command):
             as_hashes=self.as_hashes,
             verb="label",
         )
-        contents = [c for inp in inputs for c in self._read_contents(settings, inp)]
+        contents = self._read_contents(settings, inputs)
 
         # Match everything first, so nothing is stored if any input fails
         matches = [self._get_matches(settings, *c) for c in contents]
@@ -199,56 +198,42 @@ class _LabelCommandBase(command_base.Command):
             print(bank.name, content_id)
 
     def _read_contents(
-        self, settings: CLISettings, inp: ContentInput
+        self, settings: CLISettings, inputs: t.Sequence[ParsedInput]
     ) -> t.List[t.Tuple[str, TSignals]]:
         """
-        Read the content items of one input, as (source, signals).
+        Read the signals of each input's content, as (source, signals).
 
         Content is hashed by the same signal types as the hash command.
-        Rows of signals are one item, unless a signal type repeats, which
-        starts the next item, so a list of hashes is one item per hash.
         """
-        source = _SOURCE_BY_KIND.get(inp.record.kind, inp.record.content_ref)
         ret: t.List[t.Tuple[str, TSignals]] = []
-        if inp.path is None:
-            source = f"m{inp.record.id}"
-            recorded = inp.record.signal_type_name_to_signal
-            ret.append(
-                (
-                    source,
-                    {
-                        s: validate_signal(s, recorded[s.get_name()], source)
-                        for s in inp.hash_types
-                        if s.get_name() in recorded
-                    },
-                )
-            )
-        elif inp.content_type is None:
-            rows = parse_hash_rows(
-                inp.path, inp.hash_types, strip_prefix=inp.strip_prefix
-            )
-            for s_type, val in rows:
-                if not ret or s_type in ret[-1][1]:
-                    ret.append((source, {}))
-                ret[-1][1][s_type] = validate_signal(s_type, val, source)
-        else:
-            signals: TSignals = {}
-            for s_type in signal_types_for_content(
-                settings, inp.content_type, self.only_signal
-            ):
-                if issubclass(s_type, FileHasher):
-                    hash = s_type.hash_from_file(inp.path)
-                    if hash:
-                        signals[s_type] = hash
-            ret.append((source, signals))
-        for source, signals in ret:
+        for inp in inputs:
+            content = inp.content
+            signal_types: t.Iterable[t.Type[SignalType]]
+            if isinstance(content, SignalsContent):
+                signal_types = content.signals
+            else:
+                signal_types = [
+                    s
+                    for s in signal_types_for_content(
+                        settings, type(content), self.only_signal
+                    )
+                    if issubclass(s, FileHasher)
+                ]
+            read = {s: get_signal(s, content) for s in signal_types}
+            signals = {s: value for s, value in read.items() if value}
+            name = _NAME_BY_KIND.get(inp.kind, inp.name)
             if not signals:
-                raise CommandError(f"No signals could be read from {source}", 2)
+                raise CommandError(f"No signals could be read from {name}", 2)
+            ret.append((name, signals))
         return ret
 
 
-# Names for inputs that were copied to temporary files
-_SOURCE_BY_KIND = {"stdin": "stdin", "raw_text": "text", "raw_hash": "signal value"}
+# Names for inputs that aren't named by their argument
+_NAME_BY_KIND = {
+    InputKind.STDIN: "stdin",
+    InputKind.RAW_TEXT: "text",
+    InputKind.RAW_HASH: "signal value",
+}
 
 
 @dataclass

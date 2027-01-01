@@ -7,6 +7,7 @@ Could have been called "common.py"
 """
 
 import argparse
+import enum
 import logging
 import os
 import pathlib
@@ -46,27 +47,42 @@ def restore_dashdash(args: t.Sequence[str]) -> list[str]:
     return ret
 
 
-def read_flex_input(arg: str, rest: t.Sequence[str]) -> tuple[pathlib.Path, str] | None:
+class InputKind(enum.Enum):
+    """
+    Where a command line input came from.
+
+    The values are the kinds stored in SignalQueryHistoryRecord.
+    """
+
+    FILE = "file"
+    URL = "url"
+    STDIN = "stdin"
+    RAW_TEXT = "raw_text"
+    RAW_HASH = "raw_hash"  # A signal value given as an argument
+    HISTORY = "history"  # A match history id, which is never stored itself
+
+
+def read_flex_input(
+    arg: str, rest: t.Sequence[str]
+) -> tuple[pathlib.Path, InputKind] | None:
     """
     Turn one command line input into a local file, and say what kind it was
 
     Returns None if `arg` is not stdin (`-`), text (`--`), a URL or a file,
     so the caller can decide what else it might be. For `--`, everything in
     `rest` is joined into the text, and the caller should stop.
-
-    Kinds: "stdin", "raw_text", "url" or "file"
     """
     if arg.strip() == "-":
         with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
             logging.debug("Writing stdin to %s", tmp.name)
             shutil.copyfileobj(sys.stdin.buffer, tmp)
-        return pathlib.Path(tmp.name), "stdin"
+        return pathlib.Path(tmp.name), InputKind.STDIN
     if arg.strip() == "--":
         # We could also just open this as a series of streams and seek() them
         with tempfile.NamedTemporaryFile("w", delete=False) as tmp2:
             logging.debug("Writing -- to %s", tmp2.name)
             tmp2.write(" ".join(rest))
-        return pathlib.Path(tmp2.name), "raw_text"
+        return pathlib.Path(tmp2.name), InputKind.RAW_TEXT
     if arg.startswith(("http://", "https://")):
         resp = requests.get(arg, allow_redirects=True)
         resp.raise_for_status()
@@ -75,9 +91,9 @@ def read_flex_input(arg: str, rest: t.Sequence[str]) -> tuple[pathlib.Path, str]
         with tempfile.NamedTemporaryFile("wb", suffix=suffix, delete=False) as tmp:
             logging.debug("Writing %s to %s", arg, tmp.name)
             tmp.write(resp.content)
-        return pathlib.Path(tmp.name), "url"
+        return pathlib.Path(tmp.name), InputKind.URL
     if is_file(arg):
-        return pathlib.Path(arg), "file"
+        return pathlib.Path(arg), InputKind.FILE
     return None
 
 
@@ -126,8 +142,10 @@ class FlexInputAction(argparse.Action):
             if read is None:
                 raise argparse.ArgumentError(self, f"no such file {arg}")
             path, kind = read
-            ret.append((path, SignalQueryHistoryRecord(kind, str(path.absolute()), {})))
-            if kind == "raw_text":
+            ret.append(
+                (path, SignalQueryHistoryRecord(kind.value, str(path.absolute()), {}))
+            )
+            if kind is InputKind.RAW_TEXT:
                 break
 
         setattr(namespace, self.dest, self._coerce_return(ret))
