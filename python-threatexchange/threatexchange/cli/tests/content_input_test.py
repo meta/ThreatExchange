@@ -147,6 +147,16 @@ def test_invalid(settings: CLISettings, tmp_path: pathlib.Path) -> None:
             _resolve(settings, *args)
 
 
+def test_undecodable_image_is_not_sniffed_as_content(
+    settings: CLISettings, tmp_path: pathlib.Path
+) -> None:
+    # Pillow 13 identifies these bytes as a TGA header, but can't decode them
+    garbage = tmp_path / "garbage.bin"
+    garbage.write_bytes(bytes(range(256)))
+    with pytest.raises(CommandError, match="Can't tell what kind of content"):
+        _resolve(settings, str(garbage))
+
+
 def test_oversized_photo(
     settings: CLISettings, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

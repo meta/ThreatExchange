@@ -348,6 +348,9 @@ def _sniff_image_type(path: pathlib.Path) -> t.Optional[t.Type[ContentType]]:
         with Image.open(path) as img:
             if getattr(img, "is_animated", False):
                 return VideoContent
+            # Pillow identifies a file from its header alone, so a corrupt or
+            # truncated one can still open. Make it decode the first frame.
+            img.load()
             return PhotoContent
     except Exception:
         return None
