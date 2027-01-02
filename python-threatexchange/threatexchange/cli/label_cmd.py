@@ -210,7 +210,7 @@ class _LabelCommandBase(command_base.Command):
             content = inp.content
             signal_types: t.Iterable[t.Type[SignalType]]
             if isinstance(content, SignalsContent):
-                signal_types = content.signals
+                signal_types = [settings.get_signal_type(n) for n in content.signals]
             else:
                 signal_types = [
                     s

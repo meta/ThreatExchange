@@ -214,17 +214,25 @@ class SignalTypeMatchClassifier(Classifier):
         they suppress nothing, and their matches are reported. That's for when
         what was ignored matters too, such as to change how it was labeled.
         """
-        signal_strs: t.Dict[t.Type[SignalType], str] = {}
+        by_name: t.Dict[str, str] = {}
         for signal in signals:
-            signal_type = type(signal)
-            if signal_type in signal_strs:
+            name = signal.get_name()
+            if name in by_name:
                 raise ValueError(
-                    f"More than one {signal_type.get_name()} signal: "
-                    "pass at most one of each type"
+                    f"More than one {name} signal: pass at most one of each type"
                 )
-            signal_strs[signal_type] = str(signal)
+            by_name[name] = str(signal)
+        # Not type(signal), which isn't always the signal type itself: see
+        # SignalType.fromStr(). Types that aren't configured are skipped anyway.
+        configs = self.signal_types.get_signal_type_configs()
         return self.match_queries(
-            signal_strs, seed=seed, apply_ignore_banks=apply_ignore_banks
+            {
+                configs[name].signal_type: signal_str
+                for name, signal_str in by_name.items()
+                if name in configs
+            },
+            seed=seed,
+            apply_ignore_banks=apply_ignore_banks,
         )
 
     def match_queries(

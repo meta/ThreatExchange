@@ -42,6 +42,7 @@ from threatexchange.exchanges.impl.file_api import (
 from threatexchange.exchanges.impl.ncmec_api import NCMECSignalExchangeAPI
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.exchanges.impl.techagainstterrorism_api import TATSignalExchangeAPI
+from threatexchange.signal_type.signal_type_1to2 import needs_string_backed_type
 from threatexchange.utils import dataclass_json
 
 
@@ -561,6 +562,14 @@ class ConfigExtensionsCommand(command_base.Command):
         config = settings.get_persistent_config()
         config.extensions.add(self.module)
         settings.set_persistent_config(config)
+
+        for signal_type in manifest.signal_types:
+            if needs_string_backed_type(signal_type):
+                self.stderr(
+                    f"Warning: {signal_type.get_name()} will stop working in "
+                    "threatexchange 2.x.x, unless the extension is updated: "
+                    f"{signal_type.__name__} needs to implement fromStr() and __str__()"
+                )
 
     def execute_remove(self, settings: CLISettings) -> None:
         if not self.module:

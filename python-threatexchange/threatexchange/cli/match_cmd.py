@@ -366,7 +366,7 @@ class MatchCommand(command_base.Command):
         """
         content = inp.content
         signal_types = (
-            list(content.signals)
+            [settings.get_signal_type(name) for name in content.signals]
             if isinstance(content, SignalsContent)
             else signal_types_for_content(settings, type(content), self.only_signal)
         )

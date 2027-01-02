@@ -171,9 +171,19 @@ class SignalType(abc.ABC):
 
         It must accept at least what validate_signal_str() returns.
 
-        This method will switch to being required in 2.x.x
+        This method will switch to being required in 2.x.x, along with
+        __str__(). Implement both or neither.
+
+        Until then, the default returns an instance that stores the string, and
+        uses the string classmethods, such as compare_hash(). It's an instance
+        of a generated subclass: isinstance() works, but type(signal) isn't this
+        class. To look things up by a signal's type, use get_name().
         """
-        raise NotImplementedError()
+        # Imported here because it extends SignalType
+        from threatexchange.signal_type import signal_type_1to2
+
+        string_backed = signal_type_1to2.string_backed_type(cls)
+        return t.cast(t.Self, string_backed.fromStr(signal_str))
 
     def compare_content(
         self, content: content_base.ContentType

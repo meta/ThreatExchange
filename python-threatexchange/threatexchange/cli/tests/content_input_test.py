@@ -51,7 +51,7 @@ def _resolve(
 
 def _signals(content: ContentType) -> t.Dict[t.Type[SignalType], str]:
     assert isinstance(content, SignalsContent)
-    return {s_type: str(signal) for s_type, signal in content.signals.items()}
+    return {type(signal): str(signal) for signal in content.signals.values()}
 
 
 def test_content(settings: CLISettings, tmp_path: pathlib.Path) -> None:

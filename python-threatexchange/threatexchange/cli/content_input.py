@@ -193,9 +193,8 @@ def check_signals_can_match(inputs: t.Iterable[ParsedInput]) -> None:
     for inp in inputs:
         if not isinstance(inp.content, SignalsContent):
             continue
-        for s_type in inp.content.signals:
-            if not issubclass(s_type, DerivedFromContent):
-                name = s_type.get_name()
+        for name, signal in inp.content.signals.items():
+            if not isinstance(signal, DerivedFromContent):
                 raise CommandError.user(
                     f"{name} signals can't be matched, only the content they apply "
                     f"to. For text, use `threatexchange match -S {name} -- <text>`"
@@ -422,12 +421,6 @@ def _parse_signal(
 ) -> SignalType:
     try:
         return s_type.fromStr(s_type.validate_signal_str(signal))
-    except NotImplementedError as e:
-        raise CommandError(
-            f"{s_type.get_name()} values can't be read: "
-            f"{s_type.__name__} doesn't implement fromStr()",
-            2,
-        ) from e
     except Exception:
         logging.exception("%s failed verification on %s", s_type.get_name(), signal)
         signal_repr = repr(signal)

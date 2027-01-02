@@ -99,6 +99,7 @@ from threatexchange.cli import (
     bank_cmd,
 )
 from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_type_1to2 import needs_string_backed_type
 
 _DEFAULT_SIGNAL_TYPES: t.Sequence[t.Type[SignalType]] = [
     signal.PdqSignal,
@@ -259,6 +260,14 @@ def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
         except (ValueError, ImportError):
             ret.load_failures.append(extension)
         else:
+            for s_type in manifest.signal_types:
+                if needs_string_backed_type(s_type):
+                    # Only logged: adding the extension already printed a warning
+                    logging.warning(
+                        "%s doesn't implement fromStr() and __str__(), "
+                        "which will be required in 2.x.x",
+                        s_type.__name__,
+                    )
             ret.signal_types.extend(manifest.signal_types)
             ret.content_types.extend(manifest.content_types)
             ret.api_types.extend(manifest.apis)
