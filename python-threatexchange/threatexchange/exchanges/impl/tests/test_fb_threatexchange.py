@@ -119,4 +119,20 @@ def test_tags_are_matched_whole() -> None:
     assert _merge_record_for_signal_type(record, "media_type_video", None) is None
 
     record.opinions[0].tags = {"media_type_video"}
-    assert _merge_record_for_signal_type(record, "media_type_video", None) is record
+    assert _merge_record_for_signal_type(record, "media_type_video", None) == record
+
+
+def test_convert_does_not_change_the_fetched_records() -> None:
+    collab = FBThreatExchangeCollabConfig(name="FB", privacy_group=1)
+    url = "https://example.com/a"
+    fetched: t.Dict[t.Tuple[str, str], t.Optional[FBThreatExchangeIndicatorRecord]] = {
+        ("URI", url): _record(1),
+        ("RAW_URI", url): _record(2),
+    }
+    for _ in range(2):
+        converted = FBThreatExchangeSignalExchangeAPI.naive_convert_to_signal_type(
+            [URLSignal], collab, fetched
+        )
+        opinions = converted[URLSignal][url].opinions
+        assert [o.owner_app_id for o in opinions] == [1, 2]
+    assert [len(r.opinions) for r in fetched.values() if r] == [1, 1]
