@@ -109,11 +109,10 @@ class _SignalIndexInMemoryCache:
 
     def reload_if_needed(self, store: IFlaskUnifiedStore) -> None:
         now = time.time()
-        # There's a race condition here, but it's unclear if we should solve it
         curr_checkpoint = store.get_last_index_build_checkpoint(self.signal_type)
         if curr_checkpoint is not None and self.checkpoint != curr_checkpoint:
-            new_index = store.get_signal_type_index(self.signal_type)
-            if new_index is None:
+            current = store.get_signal_type_index_with_checkpoint(self.signal_type)
+            if current is None:
                 app: Flask = get_apscheduler().app
                 app.logger.error(
                     "CachedIndex[%s] index checkpoint(%r)"
@@ -123,8 +122,8 @@ class _SignalIndexInMemoryCache:
                 )
                 return
 
-            self.index = new_index
-            self.checkpoint = curr_checkpoint
+            self.index = current.index
+            self.checkpoint = current.checkpoint
 
             # Force garbage collection to reclaim memory and attempt to free pages
             trim_process_memory(current_app.logger, "Matcher")
