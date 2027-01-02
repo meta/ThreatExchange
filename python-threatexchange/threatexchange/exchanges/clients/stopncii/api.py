@@ -299,7 +299,7 @@ class StopNCIIAPI:
             records.append(
                 {
                     "lastModtimestamp": now,
-                    "signalType": str(signal_type),
+                    "signalType": signal_type.value,
                     "hashValue": hashValue,
                     "CSPFeedbacks": [feedback.as_dict_for_post()],
                 }
