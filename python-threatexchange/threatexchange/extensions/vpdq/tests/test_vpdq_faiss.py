@@ -86,8 +86,8 @@ def test_utils():
 
 def test_simple():
     index = VPDQIndex.build([[HASH, EXAMPLE_META_DATA]])
-    assert index._entry_idx_to_features_and_entries[0][0] == FEATURES
-    assert len(index._index_idx_to_vpdqHex_and_entry) == len(FEATURES)
+    assert list(index._entry_idx_to_frame_count) == [len(FEATURES)]
+    assert len(index._index_idx_to_first_entry_idx) == len(FEATURES)
     res = index.query(HASH)
     # A complete match to itself
     assert res[0] == IndexMatch(VPDQSimilarityInfo(100.0, 100.0), EXAMPLE_META_DATA)
@@ -299,3 +299,33 @@ def test_duplicate_video_matches():
     res = index.query(vpdq_to_json(video3))
     assert res[0] == IndexMatch(VPDQSimilarityInfo(100.0, 100.0), VIDEO1_META_DATA)
     assert res[1] == IndexMatch(VPDQSimilarityInfo(50.0, 100.0), VIDEO2_META_DATA)
+
+
+def test_load_old_pickle_layout():
+    """Indices pickled before the compact layout are converted on load"""
+    signals = [
+        (pdq_to_vpdq([F1, F2, F3, F4]), "video1"),
+        (pdq_to_vpdq([F3, F4]), "video2"),
+        (pdq_to_vpdq([F1]), "video3"),
+    ]
+    index = VPDQIndex.build(signals, query_match_threshold_pct=0)
+    old_state = {
+        "index": index.index,
+        "_entry_idx_to_features_and_entries": [
+            (prepare_vpdq_feature(signal, VPDQ_QUALITY_THRESHOLD), entry)
+            for signal, entry in signals
+        ],
+        "_index_idx_to_vpdqHex_and_entry": [],
+        "_unique_vpdqHex_to_index_idx": {},
+        "quality_threshold": index.quality_threshold,
+        "query_match_threshold_pct": index.query_match_threshold_pct,
+        "index_match_threshold_pct": index.index_match_threshold_pct,
+    }
+    converted = VPDQIndex.__new__(VPDQIndex)
+    converted.__setstate__(old_state)
+
+    assert vars(converted) == vars(index)
+    for signal, _ in signals:
+        res = converted.query(signal)
+        assert len(res) >= 2
+        assert res == index.query(signal)
