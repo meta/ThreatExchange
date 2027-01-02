@@ -92,6 +92,7 @@ We actively welcome your pull requests!
 4. Ensure the test suite passes.
 5. Make sure your code lints.
 6. If you haven't already, complete the Contributor License Agreement ("CLA").
+7. If you used AI, follow our [AI Coding Policy](#ai-coding-policy).
 
 ### Contributor License Agreement ("CLA")
 In order to accept your pull request, we need you to submit a CLA. You only need
@@ -190,5 +191,23 @@ A maintainer might be willing to finish your PR, or merge it as is, and make an 
 If you have contributed multiple PRs, we'll generally give you more slack in this department, since we have seen you come back!
 
 # AI Coding Policy
-AI is moving very fast, but it's clear that they are helpful when used properly, and can speed up development. However, LLMs can also produce code that looks correct but has subtle bugs. AI can assist, but we ask that a human be behind every change, and to be able to vouch for a PR's contents. We apply the same standards for quality and correctness for every PR regardless of how they were produced. Contributors should be able to explain their changes, and we can't accept changes that contributors cannot adequately explain the reasoning for. If there are a few areas of your PR that was produced by LLM that you aren't sure how it works, we ask that you flag them either with code comments or with comments on the PR so we can give them extra scruitany in review. If you aren't sure how the majority of your changes work, we ask that you spend time before submitting the PR for review to learn how the underlying technologies work. If we end up in a situation where neither the contributor nor the reviewers know how the code works we won't be able to accept the PR! Additionally, if your summary or test plan was produced by AI, please review it for accuracy, and make sure all the steps in the test plan are accurate to what you personally tested. 
+AI is moving very fast, but it's clear that they are helpful when used properly, and can speed up development. However, LLMs can also produce code that looks correct but has subtle bugs. AI can assist, but we ask that a human be behind every change, and to be able to vouch for a PR's contents. We apply the same standards for quality and correctness for every PR regardless of how they were produced. Contributors should be able to explain their changes, and we can't accept changes that contributors cannot adequately explain the reasoning for. If there are a few areas of your PR that was produced by LLM that you aren't sure how it works, we ask that you flag them either with code comments or with comments on the PR so we can give them extra scrutiny in review. If you aren't sure how the majority of your changes work, we ask that you spend time before submitting the PR for review to learn how the underlying technologies work. If we end up in a situation where neither the contributor nor the reviewers know how the code works we won't be able to accept the PR! Additionally, if your summary or test plan was produced by AI, please review it for accuracy, and make sure all the steps in the test plan are accurate to what you personally tested. 
 
+If you're working with an AI agent, please point it at [AGENTS.md](AGENTS.md), which has the guidelines we ask agents to follow here.
+
+## Own and understand your contribution
+We're excited to see what you build, with or without AI! What we ask is that you feel comfortable owning what you submit. Before you ask for review, please read through all the code in your PR and make sure you could explain what it does and why. This makes review faster and more fun for everyone, and it's a great way to catch those subtle bugs.
+
+If there's a part you're still not sure about, that's okay! Just point it out, and we can help you figure it out.
+
+## Starting as a draft
+It's hard for us to tell from the outside whether someone has had a chance to read through AI-written code yet, so we use draft PRs as a simple signal:
+
+1. Your agent opens the PR as a draft.
+2. You read through the code, and make any changes you'd like.
+3. When you're happy with it, you mark the PR as ready for review yourself. We ask agents to leave this step to you.
+
+It helps if you leave a comment that shows you understand the change, even a short one, such as what you tested or a part you looked at closely.
+
+## Letting us know when AI helped write something
+We ask that issues, PR summaries and comments drafted by AI say so, which helps us know how best to respond. Your agent can find the details in [AGENTS.md](AGENTS.md). If you've edited the text and most of it is now your own writing, feel free to remove the AI marker.
