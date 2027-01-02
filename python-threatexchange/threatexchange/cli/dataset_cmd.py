@@ -21,7 +21,7 @@ from threatexchange.cli.dataset_index_benchmark_cmd import IndexBenchmarkCommand
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType2
 from threatexchange.storage.interfaces import (
     SignalUpload,
     UnsyncedOpinion,
@@ -116,7 +116,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
     def __init__(
         self,
         only_collabs: t.Sequence[str] = (),
-        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_signals: t.Sequence[t.Type[SignalType2]] = (),
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
         print_zeroes: bool = False,
@@ -178,7 +178,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
     def _print_stdout(
         self,
         collab_name: str,
-        signal_type: t.Type[SignalType],
+        signal_type: t.Type[SignalType2],
         signal_str: str,
         metadata: t.Optional[FetchedSignalMetadata],
     ) -> None:
@@ -195,7 +195,7 @@ class _DatasetOutputCommand(DatasetSubcommandsImpl, command_base.Command):
         self,
         csvwriter: csv.DictWriter,
         collab_name: str,
-        signal_type: t.Type[SignalType],
+        signal_type: t.Type[SignalType2],
         signal_str: str,
         metadata: t.Optional[FetchedSignalMetadata],
     ) -> None:
@@ -303,7 +303,7 @@ class DatasetRebuildIndicesCommand(_DatasetOutputCommand):
     def __init__(
         self,
         only_collabs: t.Sequence[str] = (),
-        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_signals: t.Sequence[t.Type[SignalType2]] = (),
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
         clear: bool = False,
@@ -561,7 +561,7 @@ class _LegacyDatasetCommand(_DatasetOutputCommand):
         signal_summary: bool = False,
         print_signals: bool = False,
         only_collabs: t.Sequence[str] = (),
-        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_signals: t.Sequence[t.Type[SignalType2]] = (),
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
         print_zeroes: bool = False,

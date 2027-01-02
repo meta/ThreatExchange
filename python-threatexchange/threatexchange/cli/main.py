@@ -98,10 +98,10 @@ from threatexchange.cli import (
     api_cmd,
     bank_cmd,
 )
-from threatexchange.signal_type.signal_base import SignalType
-from threatexchange.signal_type.signal_type_1to2 import needs_string_backed_type
+from threatexchange.signal_type.signal_base import SignalType2
+from threatexchange.signal_type.signal_type_1to2 import to_signal_type2
 
-_DEFAULT_SIGNAL_TYPES: t.Sequence[t.Type[SignalType]] = [
+_DEFAULT_SIGNAL_TYPES: t.Sequence[t.Type[SignalType2]] = [
     signal.PdqSignal,
     md5.VideoMD5Signal,
     sha256.VideoSHA256Signal,
@@ -234,7 +234,7 @@ def _handle_api_creds(config: CLiConfig) -> t.Iterator[None]:
 
 class _ExtendedTypes(t.NamedTuple):
     content_types: t.List[t.Type[ContentType]]
-    signal_types: t.List[t.Type[SignalType]]
+    signal_types: t.List[t.Type[SignalType2]]
     api_types: t.List[t.Type[SignalExchangeAPI]]
     classifier_types: t.List[t.Type[Classifier]]
     load_failures: t.List[str]
@@ -261,14 +261,15 @@ def _get_extended_functionality(config: CLiConfig) -> _ExtendedTypes:
             ret.load_failures.append(extension)
         else:
             for s_type in manifest.signal_types:
-                if needs_string_backed_type(s_type):
+                converted = to_signal_type2(s_type)
+                if converted is not s_type:
                     # Only logged: adding the extension already printed a warning
                     logging.warning(
-                        "%s doesn't implement fromStr() and __str__(), "
-                        "which will be required in 2.x.x",
+                        "Converted %s from %s to a SignalType2",
                         s_type.__name__,
+                        extension,
                     )
-            ret.signal_types.extend(manifest.signal_types)
+                ret.signal_types.append(converted)
             ret.content_types.extend(manifest.content_types)
             ret.api_types.extend(manifest.apis)
             ret.classifier_types.extend(manifest.classifiers)

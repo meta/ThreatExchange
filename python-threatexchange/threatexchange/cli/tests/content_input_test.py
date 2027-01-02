@@ -20,7 +20,7 @@ from threatexchange.content_type.url import URLContent
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.raw_text import RawTextSignal
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType, SignalType2
 from threatexchange.signal_type.trend_query import TrendQuerySignal
 from threatexchange.signal_type.url import URLSignal
 from threatexchange.storage.interfaces import SignalQueryHistoryRecord
@@ -41,7 +41,7 @@ def settings(tmp_path: pathlib.Path) -> t.Iterator[CLISettings]:
 def _resolve(
     settings: CLISettings,
     *args: str,
-    only_signal: t.Optional[t.Type[SignalType]] = None,
+    only_signal: t.Optional[t.Type[SignalType2]] = None,
     as_hashes: bool = False,
 ) -> t.List[ParsedInput]:
     return resolve_inputs(
@@ -88,7 +88,7 @@ def test_stdin(settings: CLISettings, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("signal_type", [PdqSignal, RawTextSignal, TrendQuerySignal])
-def test_signal_value(settings: CLISettings, signal_type: t.Type[SignalType]) -> None:
+def test_signal_value(settings: CLISettings, signal_type: t.Type[SignalType2]) -> None:
     value = signal_type.get_examples()[0]
     (parsed,) = _resolve(settings, signal_type.get_name(), value)
     assert _signals(parsed.content) == {signal_type: value}

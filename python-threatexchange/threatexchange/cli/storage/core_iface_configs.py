@@ -13,7 +13,7 @@ import typing as t
 
 from threatexchange.classifier.classifier import Classifier
 from threatexchange.content_type.content_base import ContentType
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType2
 from threatexchange.storage.interfaces import (
     ClassifierTypeConfig,
     ContentTypeConfig,
@@ -56,7 +56,7 @@ class CoreIfaceConfigs(
         self,
         path: Path,
         *,
-        signal_types: Iterable[type[SignalType]] = (),
+        signal_types: Iterable[type[SignalType2]] = (),
         content_types: Iterable[type[ContentType]] = (),
         classifier_types: Iterable[type[Classifier]] = (),
     ) -> None:

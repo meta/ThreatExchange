@@ -1,19 +1,15 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
 """
-Compatibility for signal types that only have the string classmethods.
+Converts signal types that only have the string classmethods to SignalType2.
 
-In 2.x.x, every SignalType must implement fromStr() and __str__(), and this file
-and its use in SignalType.fromStr() will be deleted.
+The CLI calls to_signal_type2() on the signal types of extensions as it loads
+them, so the rest of it only handles SignalType2. Nothing else converts types.
 
-Until then, SignalType.fromStr() falls back to string_backed_type(), so that
-callers can use instances of any signal type, including those of extensions
-written before instances existed.
+Delete this file in 2.x.x, when SignalType requires what SignalType2 does.
 """
 
-import functools
 import typing as t
-import warnings
 
 from threatexchange.content_type.content_base import ContentType, StrBackedContent
 from threatexchange.signal_type.signal_base import (
@@ -21,23 +17,23 @@ from threatexchange.signal_type.signal_base import (
     MatchesStr,
     SignalComparisonResult,
     SignalType,
+    SignalType2,
 )
 
 
-class SignalType1to2(SignalType):
+class SignalType1to2(SignalType2):
     """
     Implements the instance methods with a string and the string classmethods.
 
-    Not for use as a base class: implement the instance methods instead. Only
-    string_backed_type() should extend this. It puts this class before the
+    Only to_signal_type2() should extend this. It puts this class before the
     signal type, so anything the type defines for instances of its own, such as
     a dataclass's __eq__(), isn't used on an instance that lacks its fields.
     """
 
     __slots__ = ()
 
-    # The slot is on the generated class: a class with slots of its own can't be
-    # combined with a signal type that has some too.
+    # The slot is on the class that to_signal_type2() makes: a class with slots
+    # of its own can't be combined with a signal type that has some too.
     _signal_str: str
 
     @classmethod
@@ -72,27 +68,17 @@ class SignalType1to2(SignalType):
         return hash(self._signal_str)
 
 
-def needs_string_backed_type(signal_type: t.Type[SignalType]) -> bool:
-    """Whether a signal type doesn't implement fromStr(), so it uses the fallback"""
-    return getattr(signal_type.fromStr, "__func__") is getattr(
-        SignalType.fromStr, "__func__"
-    )
-
-
-@functools.cache
-def string_backed_type(signal_type: t.Type[SignalType]) -> t.Type[SignalType]:
+def to_signal_type2(signal_type: t.Type[SignalType]) -> t.Type[SignalType2]:
     """
-    A subclass of signal_type that implements the instance methods.
+    Return signal_type if it's a SignalType2, else a subclass of it that is.
 
-    There's only one for each signal type, so the types of two instances are the
-    same. They aren't signal_type itself, though.
+    Use the returned class everywhere in place of the original, and convert each
+    type only once: the classes of two calls are different. To compare with a
+    class that may be the original, such as one returned by an extension's own
+    SignalExchangeAPI, use get_name(), which is the same for both.
     """
-    warnings.warn(
-        f"{signal_type.__name__} doesn't implement fromStr() and __str__(), "
-        "which will be required in threatexchange 2.x.x",
-        DeprecationWarning,
-        stacklevel=3,
-    )
+    if issubclass(signal_type, SignalType2):
+        return signal_type
     return type(
         # Also what get_name() is made from by default
         signal_type.__name__,

@@ -8,6 +8,7 @@ Tests for a single signal type belong in its SignalTypeAutoTest subclass.
 
 import functools
 import importlib
+import inspect
 import pathlib
 import typing as t
 
@@ -15,7 +16,12 @@ import pytest
 
 import threatexchange
 from threatexchange.cli.main import _DEFAULT_SIGNAL_TYPES
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.extensions.manifest import ThreatExchangeExtensionManifest
+from threatexchange.signal_type.signal_base import (
+    DerivedFromContent,
+    SignalType,
+    SignalType2,
+)
 from threatexchange.signal_type.tests.signal_type_test_helper import (
     SignalTypeAutoTest,
 )
@@ -59,3 +65,31 @@ def test_default_signal_types_have_auto_test(signal_type: t.Type[SignalType]):
         f"Add a SignalTypeAutoTest subclass for {signal_type.__name__} "
         "(see signal_type/tests/signal_type_test_helper.py)"
     )
+
+
+def _assert_complete_signal_type2(signal_type: t.Type[SignalType]) -> None:
+    assert issubclass(signal_type, SignalType2)
+    assert not inspect.isabstract(signal_type)
+    if not issubclass(signal_type, DerivedFromContent):
+        # The default raises NotImplementedError for these
+        assert signal_type.compare_content is not SignalType.compare_content
+    signal = signal_type.fromStr(signal_type.get_examples()[0])
+    assert type(signal) is signal_type
+
+
+@pytest.mark.parametrize("signal_type", _DEFAULT_SIGNAL_TYPES)
+def test_default_signal_types_are_signal_type2(signal_type: t.Type[SignalType]):
+    _assert_complete_signal_type2(signal_type)
+
+
+@pytest.mark.parametrize("name", ["pdq_ocr", "tlsh", "vpdq"])
+def test_extension_signal_types_are_signal_type2(name: str):
+    try:
+        manifest = ThreatExchangeExtensionManifest.load_from_module_name(
+            f"threatexchange.extensions.{name}"
+        )
+    except ValueError as e:
+        pytest.skip(str(e))
+    assert manifest.signal_types
+    for signal_type in manifest.signal_types:
+        _assert_complete_signal_type2(signal_type)

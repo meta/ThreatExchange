@@ -22,7 +22,9 @@ TLSH_HASH_BYTES = (EXPECT_TLSH_HASH_LENGTH - len(TLSH_VERSION_PREFIX)) // 2
 
 
 @dataclass(frozen=True, slots=True, eq=True)
-class TextTLSHSignal(signal_base.SimpleSignalType, signal_base.TextHasher):
+class TextTLSHSignal(
+    signal_base.SignalType2, signal_base.SimpleSignalType, signal_base.TextHasher
+):
     """
     Simple signal type for text using TLSH.
 

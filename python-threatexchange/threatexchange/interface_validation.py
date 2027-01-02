@@ -25,19 +25,22 @@ from threatexchange.exchanges.signal_exchange_api import (
     TSignalExchangeAPICls,
 )
 
+# SignalType, or a subclass that all the signal types extend, such as SignalType2
+TSignalType = t.TypeVar("TSignalType", bound=SignalType)
 
-class SignalTypeMapping:
+
+class SignalTypeMapping(t.Generic[TSignalType]):
     def __init__(
         self,
         content_types: t.List[t.Type[ContentType]],
-        signal_types: t.List[t.Type[SignalType]],
+        signal_types: t.List[t.Type[TSignalType]],
     ):
         _validate_content_and_signal(content_types, signal_types)
 
         self.content_by_name = {c.get_name(): c for c in content_types}
         self.signal_type_by_name = {s.get_name(): s for s in signal_types}
         self.signal_type_by_content: t.Dict[
-            t.Type[ContentType], t.List[t.Type[SignalType]]
+            t.Type[ContentType], t.List[t.Type[TSignalType]]
         ] = {c: [] for c in content_types}
         for signal_type in signal_types:
             for content_type in signal_type.get_content_types():
@@ -45,7 +48,7 @@ class SignalTypeMapping:
 
     def get_supported_signal_types_for_content(
         self, content: t.Type[ContentType]
-    ) -> t.List[t.Type[SignalType]]:
+    ) -> t.List[t.Type[TSignalType]]:
         # TODO - consider storing by tuple instead of defending against accidental
         #        mutation by callers
         return list(self.signal_type_by_content.get(content, ()))
@@ -58,7 +61,7 @@ class SignalExchangeAPIMapping:
 
 
 @dataclass
-class FunctionalityMapping:
+class FunctionalityMapping(t.Generic[TSignalType]):
     """
     All of key fetch, hash, match interfaces combined.
 
@@ -66,7 +69,7 @@ class FunctionalityMapping:
     this container provides all the interfaces needed to get you there.
     """
 
-    signal_and_content: SignalTypeMapping
+    signal_and_content: SignalTypeMapping[TSignalType]
     exchange: SignalExchangeAPIMapping
 
 
@@ -86,7 +89,7 @@ def _validate_content_types(content_types: t.List[t.Type[ContentType]]) -> None:
         names.add(name)
 
 
-def _validate_signal_types(signal_types: t.List[t.Type[SignalType]]):
+def _validate_signal_types(signal_types: t.Sequence[t.Type[SignalType]]):
     names = set()
     for s in signal_types:
         name = s.get_name()
@@ -96,7 +99,7 @@ def _validate_signal_types(signal_types: t.List[t.Type[SignalType]]):
 
 def _validate_content_and_signal(
     content_types: t.List[t.Type[ContentType]],
-    signal_types: t.List[t.Type[SignalType]],
+    signal_types: t.Sequence[t.Type[SignalType]],
 ) -> None:
     _validate_content_types(content_types)
     _validate_signal_types(signal_types)

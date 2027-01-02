@@ -27,7 +27,7 @@ from threatexchange.cli.content_input import (
     resolve_inputs,
     signal_types_for_content,
 )
-from threatexchange.cli.helpers import InputKind, restore_dashdash
+from threatexchange.cli.helpers import InputKind, convert_to_signals, restore_dashdash
 from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
     record_key_from_str,
 )
@@ -36,7 +36,7 @@ from threatexchange.content_type.photo import PhotoContent
 from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
-from threatexchange.signal_type.signal_base import MatchesStr, SignalType
+from threatexchange.signal_type.signal_base import MatchesStr, SignalType2
 from threatexchange.signal_type.index import (
     SignalTypeIndex,
     SignalSimilarityInfo,
@@ -53,7 +53,7 @@ from threatexchange.storage.interfaces import (
 class _Match:
     """One match in one bank, which can be printed as a line of output"""
 
-    signal_type: t.Type[SignalType]
+    signal_type: t.Type[SignalType2]
     bank_name: str
     similarity_info: SignalSimilarityInfo
     # Only set for the default format: the opinion category and any labels
@@ -270,7 +270,7 @@ class MatchCommand(command_base.Command):
     def __init__(
         self,
         inputs: t.List[str],
-        only_signal: t.Optional[t.Type[SignalType]],
+        only_signal: t.Optional[t.Type[SignalType2]],
         hashes: bool,
         show_false_positives: bool,
         hide_disputed: bool,
@@ -418,7 +418,7 @@ class MatchCommand(command_base.Command):
 class _Query:
     """The signals of one input, or one rotation of it, matched together."""
 
-    signals: t.Dict[t.Type[SignalType], str]
+    signals: t.Dict[t.Type[SignalType2], str]
     rotation_type: t.Optional[RotationType] = None
 
 
@@ -450,7 +450,7 @@ class _Matcher:
     def __init__(
         self,
         settings: CLISettings,
-        only_signal: t.Optional[t.Type[SignalType]],
+        only_signal: t.Optional[t.Type[SignalType2]],
         share_with: t.Collection[str] = (),
         show_suppressed: bool = False,
         by_content: bool = False,
@@ -466,16 +466,16 @@ class _Matcher:
         self._type_configs = settings.signal_types.get_signal_type_configs()
         # Names of signal types that would apply, but are disabled
         self.disabled: t.Set[str] = set()
-        self._legacy: t.Dict[t.Type[SignalType], t.Optional[SignalTypeIndex]] = {}
-        self._has_index: t.Dict[t.Type[SignalType], bool] = {}
+        self._legacy: t.Dict[t.Type[SignalType2], t.Optional[SignalTypeIndex]] = {}
+        self._has_index: t.Dict[t.Type[SignalType2], bool] = {}
         self.had_any_index = False
 
-    def _legacy_index(self, s_type: t.Type[SignalType]) -> t.Optional[SignalTypeIndex]:
+    def _legacy_index(self, s_type: t.Type[SignalType2]) -> t.Optional[SignalTypeIndex]:
         if s_type not in self._legacy:
             self._legacy[s_type] = self.settings.legacy_index.load(s_type)
         return self._legacy[s_type]
 
-    def has_index(self, s_type: t.Type[SignalType]) -> bool:
+    def has_index(self, s_type: t.Type[SignalType2]) -> bool:
         """Whether signals of this type can be matched, so it's also enabled."""
         if self.only_signal not in (None, s_type):
             return False
@@ -500,7 +500,7 @@ class _Matcher:
     def match(self, query: _Query) -> t.List[_Match]:
         """The matches of one query, by signal type in the query's order."""
         matches: t.List[_Match] = []
-        bank_signals: t.Dict[t.Type[SignalType], str] = {}
+        bank_signals: t.Dict[t.Type[SignalType2], str] = {}
         for s_type, signal in query.signals.items():
             legacy = self._legacy_index(s_type)
             if legacy is None:
@@ -520,7 +520,10 @@ class _Matcher:
             m.rotation_type = query.rotation_type
         return matches
 
-    def _match_banks(self, signals: t.Dict[t.Type[SignalType], str]) -> t.List[_Match]:
+    def _signal_type(self, match: BankMatch) -> t.Type[SignalType2]:
+        return self.settings.get_signal_type(match.signal_type.get_name())
+
+    def _match_banks(self, signals: t.Dict[t.Type[SignalType2], str]) -> t.List[_Match]:
         """
         Match against the bank content indices.
 
@@ -528,11 +531,15 @@ class _Matcher:
         then those in other banks, by bank name and content id.
         """
         # Text for MatchesStr types, which fromStr() isn't for
-        result = self.bank_matcher.match_queries(signals)
+        # Copied because mypy doesn't accept a dict with SignalType2 keys where
+        # SignalType keys are expected
+        result = self.bank_matcher.match_queries(dict(signals.items()))
         bank_matches = [m for info in result.labels.values() for m in info.matches]
         shareable = {m.bank_content_id for m in bank_matches}
         if self.show_suppressed:
-            result = self.bank_matcher.match_queries(signals, apply_ignore_banks=False)
+            result = self.bank_matcher.match_queries(
+                dict(signals.items()), apply_ignore_banks=False
+            )
             bank_matches = [m for info in result.labels.values() for m in info.matches]
         if not bank_matches:
             return []
@@ -568,7 +575,10 @@ class _Matcher:
             )
             return [
                 _Match(
-                    m.signal_type, c.bank.name, m.similarity_info, bank_content_id=c.id
+                    self._signal_type(m),
+                    c.bank.name,
+                    m.similarity_info,
+                    bank_content_id=c.id,
                 )
                 for m, c in hits
             ]
@@ -577,7 +587,12 @@ class _Matcher:
             key=lambda h: (h[1].bank.name, h[1].id),
         )
         return from_records + [
-            _Match(m.signal_type, c.bank.name, m.similarity_info, _bank_opinion(c.bank))
+            _Match(
+                self._signal_type(m),
+                c.bank.name,
+                m.similarity_info,
+                _bank_opinion(c.bank),
+            )
             for m, c in others
         ]
 
@@ -603,9 +618,10 @@ class _Matcher:
         collabs = self.settings.exchanges.exchanges_get()
         collab_order = {name: i for i, name in enumerate(collabs)}
 
-        groups: t.Dict[t.Tuple[t.Type[SignalType], str], _RecordGroup] = {}
+        groups: t.Dict[t.Tuple[t.Type[SignalType2], str], _RecordGroup] = {}
         for m, content in hits:
-            value = content_signals.get(content.id, {}).get(m.signal_type.get_name())
+            s_type = self._signal_type(m)
+            value = content_signals.get(content.id, {}).get(s_type.get_name())
             if value is None:
                 continue
             for collab_name, keys in content.collab_metadata.items():
@@ -631,11 +647,11 @@ class _Matcher:
                     if share:
                         self.matched_records.setdefault(collab_name, {}).setdefault(
                             key_str, _MatchedRecord(key, record)
-                        ).signal_types.add(m.signal_type)
+                        ).signal_types.add(s_type)
                     if self.by_content:
                         continue
                     group = groups.setdefault(
-                        (m.signal_type, value), _RecordGroup(m.similarity_info)
+                        (s_type, value), _RecordGroup(m.similarity_info)
                     )
                     group.add(
                         (collab_order[collab_name], collab_name), key_str, key, record
@@ -650,10 +666,8 @@ class _Matcher:
                 collab = collabs[collab_name]
                 if collab.api not in apis:
                     continue
-                converted = (
-                    apis[collab.api]
-                    .naive_convert_to_signal_type([s_type], collab, records)
-                    .get(s_type, {})
+                converted = convert_to_signals(
+                    apis[collab.api], s_type, collab, records
                 )
                 if value in converted:
                     ret.append(
@@ -706,7 +720,7 @@ class _MatchedRecord:
     # NCMECSignalMetadata
     value: t.Any
     # The signal types that the content matched the record on
-    signal_types: t.Set[t.Type[SignalType]] = field(default_factory=set)
+    signal_types: t.Set[t.Type[SignalType2]] = field(default_factory=set)
 
 
 def _collabs_sharing_matches(
@@ -772,15 +786,15 @@ def _share_matches(
 
 
 def _read_signals(
-    content: ContentType, signal_types: t.Iterable[t.Type[SignalType]]
-) -> t.Dict[t.Type[SignalType], str]:
+    content: ContentType, signal_types: t.Iterable[t.Type[SignalType2]]
+) -> t.Dict[t.Type[SignalType2], str]:
     """The content's signals, without the types that it has none of"""
     signals = {s: get_signal(s, content) for s in signal_types}
     return {s: v for s, v in signals.items() if v}
 
 
 def _rotation_queries(
-    photo: PhotoContent, signal_types: t.Sequence[t.Type[SignalType]]
+    photo: PhotoContent, signal_types: t.Sequence[t.Type[SignalType2]]
 ) -> t.List[_Query]:
     ret = []
     for rotation, data in PhotoContent.all_simple_rotations(photo.read_bytes()).items():

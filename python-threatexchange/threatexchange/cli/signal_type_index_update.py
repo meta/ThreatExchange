@@ -4,12 +4,12 @@
 
 import typing as t
 
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType2
 from threatexchange.storage.interfaces import IBankStore, ISignalTypeIndexStore
 
 
 def add_new_bank_content_to_index(
-    signal_type: t.Type[SignalType],
+    signal_type: t.Type[SignalType2],
     bank_store: IBankStore,
     index_store: ISignalTypeIndexStore,
 ) -> int:

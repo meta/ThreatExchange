@@ -77,7 +77,7 @@ class CliState:
         fetch_types: t.List[t.Union[SignalExchangeAPI, t.Type[SignalExchangeAPI]]],
         dir: pathlib.Path,
         *,
-        signal_types: t.Iterable[t.Type[signal_base.SignalType]] = (),
+        signal_types: t.Iterable[t.Type[signal_base.SignalType2]] = (),
     ):
         self._dir = dir.expanduser()
         self._fetch_types = fetch_types
@@ -175,7 +175,7 @@ class CLISettings:
 
     def __init__(
         self,
-        mapping: FunctionalityMapping,
+        mapping: FunctionalityMapping[signal_base.SignalType2],
         cli_state: CliState,
         *,
         classifier_types: t.Sequence[t.Type[Classifier]] = (),
@@ -264,15 +264,15 @@ class CLISettings:
         self._state.update_persistent_config(config)
         self._config = config
 
-    def get_all_signal_types(self) -> t.List[t.Type[signal_base.SignalType]]:
+    def get_all_signal_types(self) -> t.List[t.Type[signal_base.SignalType2]]:
         return list(self._mapping.signal_and_content.signal_type_by_name.values())
 
-    def get_signal_type(self, name: str) -> t.Type[signal_base.SignalType]:
+    def get_signal_type(self, name: str) -> t.Type[signal_base.SignalType2]:
         return self._mapping.signal_and_content.signal_type_by_name[name]
 
     def get_signal_types_for_content(
         self, content_type: t.Type[content_base.ContentType]
-    ) -> t.List[t.Type[signal_base.SignalType]]:
+    ) -> t.List[t.Type[signal_base.SignalType2]]:
         return self._mapping.signal_and_content.signal_type_by_content[content_type]
 
     def make_classifier(self, classifier_type: t.Type[Classifier]) -> Classifier:

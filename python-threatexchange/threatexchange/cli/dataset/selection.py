@@ -7,6 +7,7 @@ import sys
 import typing as t
 
 from threatexchange.cli.cli_config import CLISettings
+from threatexchange.cli.helpers import convert_to_signals
 from threatexchange.cli.signal_type_index_update import (
     add_new_bank_content_to_index,
 )
@@ -17,7 +18,7 @@ from threatexchange.cli.storage.sqlite_exchange_and_bank_store import record_key
 from threatexchange.content_type.content_base import ContentType
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import FetchedSignalMetadata
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType2
 from threatexchange.storage.interfaces import BankContentIterationItem
 
 
@@ -29,7 +30,7 @@ class DatasetSubcommandsImpl:
     def __init__(
         self,
         only_collabs: t.Sequence[str] = (),
-        only_signals: t.Sequence[t.Type[SignalType]] = (),
+        only_signals: t.Sequence[t.Type[SignalType2]] = (),
         only_content: t.Sequence[t.Type[ContentType]] = (),
         only_tags: t.Sequence[str] = (),
     ) -> None:
@@ -38,7 +39,7 @@ class DatasetSubcommandsImpl:
         self.only_content = set(only_content)
         self.only_tags = set(only_tags)
 
-    def get_signal_types(self, settings: CLISettings) -> t.Set[t.Type[SignalType]]:
+    def get_signal_types(self, settings: CLISettings) -> t.Set[t.Type[SignalType2]]:
         signal_types = self.only_signals or settings.get_all_signal_types()
         if self.only_content:
             signal_types = [
@@ -76,9 +77,9 @@ class DatasetSubcommandsImpl:
             )
 
     def get_signals(
-        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType]]
+        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType2]]
     ) -> t.Dict[
-        t.Type[SignalType], t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]]
+        t.Type[SignalType2], t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]]
     ]:
         """Group type => signal => (collaboration, metadata) records.
 
@@ -103,12 +104,8 @@ class DatasetSubcommandsImpl:
         for s_type in signal_types:
             by_signal: t.Dict[str, t.List[t.Tuple[str, FetchedSignalMetadata]]] = {}
             for collab in collabs:
-                signals = (
-                    api_by_name[collab.api]
-                    .naive_convert_to_signal_type(
-                        [s_type], collab, records[collab.name]
-                    )
-                    .get(s_type, {})
+                signals = convert_to_signals(
+                    api_by_name[collab.api], s_type, collab, records[collab.name]
                 )
                 for signal, record in signals.items():
                     if self.only_tags and not any(
@@ -168,7 +165,7 @@ class DatasetSubcommandsImpl:
         settings.legacy_index.clear(signal_types)
 
     def _rebuild_bank_indices(
-        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType]]
+        self, settings: CLISettings, signal_types: t.Iterable[t.Type[SignalType2]]
     ) -> None:
         """
         Rebuild settings.indices for these types.

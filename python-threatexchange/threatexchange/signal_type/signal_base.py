@@ -171,19 +171,10 @@ class SignalType(abc.ABC):
 
         It must accept at least what validate_signal_str() returns.
 
-        This method will switch to being required in 2.x.x, along with
-        __str__(). Implement both or neither.
-
-        Until then, the default returns an instance that stores the string, and
-        uses the string classmethods, such as compare_hash(). It's an instance
-        of a generated subclass: isinstance() works, but type(signal) isn't this
-        class. To look things up by a signal's type, use get_name().
+        This method will switch to being required in 2.x.x. To require it now,
+        extend SignalType2.
         """
-        # Imported here because it extends SignalType
-        from threatexchange.signal_type import signal_type_1to2
-
-        string_backed = signal_type_1to2.string_backed_type(cls)
-        return t.cast(t.Self, string_backed.fromStr(signal_str))
+        raise NotImplementedError()
 
     def compare_content(
         self, content: content_base.ContentType
@@ -210,6 +201,39 @@ class SignalType(abc.ABC):
         if signal is None:
             return SignalComparisonResult.from_no_match_only()
         return self.compare_signal(signal)
+
+
+class SignalType2(SignalType):
+    """
+    A SignalType whose instances work, which 2.x.x will require of all of them.
+
+    New signal types should extend this. In 2.x.x, these methods will be abstract
+    on SignalType instead, and this class will go away.
+
+    The CLI only handles these, and mypy checks that. Older signal types from
+    extensions are converted as they're loaded: see signal_type_1to2.py.
+
+    Types that aren't DerivedFromContent also need to override
+    compare_content(), which has no default for them.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    @abc.abstractmethod
+    def fromStr(cls, signal_str: str) -> t.Self:
+        """
+        Get an instance of the class from a string serialization.
+
+        It must accept at least what validate_signal_str() returns.
+        """
+        # Python only checks for abstract methods when making an instance
+        raise NotImplementedError()
+
+    @abc.abstractmethod
+    def __str__(self) -> str:
+        """The normalized string serialization, which fromStr() accepts"""
+        raise NotImplementedError()
 
 
 class DerivedFromContent(metaclass=abc.ABCMeta):

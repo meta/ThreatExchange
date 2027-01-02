@@ -42,7 +42,8 @@ from threatexchange.exchanges.impl.file_api import (
 from threatexchange.exchanges.impl.ncmec_api import NCMECSignalExchangeAPI
 from threatexchange.exchanges.impl.static_sample import StaticSampleSignalExchangeAPI
 from threatexchange.exchanges.impl.techagainstterrorism_api import TATSignalExchangeAPI
-from threatexchange.signal_type.signal_type_1to2 import needs_string_backed_type
+from threatexchange.signal_type.signal_base import SignalType2
+from threatexchange.signal_type.signal_type_1to2 import to_signal_type2
 from threatexchange.utils import dataclass_json
 
 
@@ -549,7 +550,10 @@ class ConfigExtensionsCommand(command_base.Command):
         content_and_settings = interface_validation.SignalTypeMapping(
             list(itertools.chain(existing_content_types, manifest.content_types)),
             list(
-                itertools.chain(settings.get_all_signal_types(), manifest.signal_types)
+                itertools.chain(
+                    settings.get_all_signal_types(),
+                    map(to_signal_type2, manifest.signal_types),
+                )
             ),
         )
 
@@ -564,11 +568,11 @@ class ConfigExtensionsCommand(command_base.Command):
         settings.set_persistent_config(config)
 
         for signal_type in manifest.signal_types:
-            if needs_string_backed_type(signal_type):
+            if not issubclass(signal_type, SignalType2):
                 self.stderr(
                     f"Warning: {signal_type.get_name()} will stop working in "
                     "threatexchange 2.x.x, unless the extension is updated: "
-                    f"{signal_type.__name__} needs to implement fromStr() and __str__()"
+                    f"{signal_type.__name__} needs to extend SignalType2"
                 )
 
     def execute_remove(self, settings: CLISettings) -> None:

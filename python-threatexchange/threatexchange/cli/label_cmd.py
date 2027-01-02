@@ -28,10 +28,10 @@ from threatexchange.cli.storage.sqlite_exchange_and_bank_store import (
 from threatexchange.exchanges.collab_config import CollaborationConfigBase
 from threatexchange.exchanges.fetch_state import SignalOpinionCategory
 from threatexchange.content_type.signals import SignalsContent, get_signal
-from threatexchange.signal_type.signal_base import FileHasher, SignalType
+from threatexchange.signal_type.signal_base import FileHasher, SignalType2
 from threatexchange.storage.interfaces import BankConfig
 
-TSignals = t.Dict[t.Type[SignalType], str]
+TSignals = t.Dict[t.Type[SignalType2], str]
 
 
 @dataclass
@@ -91,7 +91,7 @@ class _LabelCommandBase(command_base.Command):
         inputs: t.List[str],
         exchange: t.Optional[CollaborationConfigBase],
         bank: bool,
-        only_signal: t.Optional[t.Type[SignalType]],
+        only_signal: t.Optional[t.Type[SignalType2]],
         hashes: bool,
     ) -> None:
         self.inputs = restore_dashdash(inputs)
@@ -193,7 +193,10 @@ class _LabelCommandBase(command_base.Command):
             if content_id is None:
                 content_id = _content_in_bank(settings, bank.name, signals)
             if content_id is None:
-                content_id = settings.banks.bank_add_content(bank.name, signals)
+                # Copied for mypy, as in match
+                content_id = settings.banks.bank_add_content(
+                    bank.name, dict(signals.items())
+                )
                 added.append(_AddedContent(bank.name, signals, content_id))
             print(bank.name, content_id)
 
@@ -208,7 +211,7 @@ class _LabelCommandBase(command_base.Command):
         ret: t.List[t.Tuple[str, TSignals]] = []
         for inp in inputs:
             content = inp.content
-            signal_types: t.Iterable[t.Type[SignalType]]
+            signal_types: t.Iterable[t.Type[SignalType2]]
             if isinstance(content, SignalsContent):
                 signal_types = [settings.get_signal_type(n) for n in content.signals]
             else:
@@ -242,7 +245,7 @@ class _MatchedRecord:
 
     exchange: CollaborationConfigBase
     key: str  # As in BankContentConfig.collab_metadata
-    signal_types: t.List[t.Type[SignalType]]  # What it matched on
+    signal_types: t.List[t.Type[SignalType2]]  # What it matched on
 
 
 def _match_records(
@@ -260,10 +263,12 @@ def _match_records(
         [s_type.fromStr(value) for s_type, value in signals.items()],
         apply_ignore_banks=False,
     )
-    signal_types: t.Dict[int, t.List[t.Type[SignalType]]] = {}
+    signal_types: t.Dict[int, t.List[t.Type[SignalType2]]] = {}
     for info in result.labels.values():
         for match in info.matches:
-            signal_types.setdefault(match.bank_content_id, []).append(match.signal_type)
+            signal_types.setdefault(match.bank_content_id, []).append(
+                settings.get_signal_type(match.signal_type.get_name())
+            )
 
     ret: t.List[_MatchedRecord] = []
     for content in settings.banks.bank_content_get(signal_types):
@@ -403,7 +408,7 @@ class LabelIgnoreCommand(_LabelCommandBase):
         inputs: t.List[str],
         exchange: t.Optional[CollaborationConfigBase],
         bank: bool,
-        only_signal: t.Optional[t.Type[SignalType]],
+        only_signal: t.Optional[t.Type[SignalType2]],
         hashes: bool,
         global_: bool,
     ) -> None:

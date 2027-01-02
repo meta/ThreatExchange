@@ -13,7 +13,7 @@ from threatexchange.cli.cli_config import CLISettings
 from threatexchange.cli.command_base import Command
 from threatexchange.cli.exceptions import CommandError
 from threatexchange.signal_type.index import SignalTypeIndex
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType, SignalType2
 
 _QUERY_BATCH_SIZE = 256
 
@@ -49,7 +49,7 @@ class IndexBenchmarkCommand(Command):
 
     def __init__(
         self,
-        signal_type: type[SignalType],
+        signal_type: type[SignalType2],
         num_queries: int,
         build_with_num_signals: int | None = None,
         seed: int | None = None,

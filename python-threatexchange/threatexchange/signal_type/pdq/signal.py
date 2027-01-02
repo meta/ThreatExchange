@@ -29,6 +29,7 @@ if t.TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True, eq=True)
 class PdqSignal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,

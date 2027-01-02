@@ -19,6 +19,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 
 @dataclass(frozen=True, slots=True, eq=True)
 class URLSignal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
     signal_base.DerivedFromContent,

@@ -26,7 +26,9 @@ from threatexchange.extensions.vpdq.vpdq_index import VPDQSimilarityInfo, VPDQIn
 
 
 @dataclass(frozen=True, slots=True, eq=True)
-class VPDQSignal(signal_base.SimpleSignalType, signal_base.FileHasher):
+class VPDQSignal(
+    signal_base.SignalType2, signal_base.SimpleSignalType, signal_base.FileHasher
+):
     """
     Simple signal type for video using VPDQ.
 

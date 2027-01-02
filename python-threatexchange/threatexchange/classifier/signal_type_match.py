@@ -222,8 +222,9 @@ class SignalTypeMatchClassifier(Classifier):
                     f"More than one {name} signal: pass at most one of each type"
                 )
             by_name[name] = str(signal)
-        # Not type(signal), which isn't always the signal type itself: see
-        # SignalType.fromStr(). Types that aren't configured are skipped anyway.
+        # By name, which is the same for a signal type and what
+        # to_signal_type2() converts it to. Types that aren't configured are
+        # skipped anyway.
         configs = self.signal_types.get_signal_type_configs()
         return self.match_queries(
             {

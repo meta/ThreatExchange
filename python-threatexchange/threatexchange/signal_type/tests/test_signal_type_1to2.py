@@ -3,11 +3,9 @@
 from dataclasses import dataclass
 import pathlib
 import typing as t
-import warnings
 
 import pytest
 
-from threatexchange.cli.main import _DEFAULT_SIGNAL_TYPES
 from threatexchange.cli.tests.fake_string_only_extension import (
     ContainsSignal,
     LowerSignal,
@@ -17,28 +15,28 @@ from threatexchange.content_type.file import FileContent
 from threatexchange.content_type.signals import SignalsContent, get_signal
 from threatexchange.content_type.text import TextContent
 from threatexchange.signal_type.index import SignalTypeIndex
+from threatexchange.signal_type.pdq.signal import PdqSignal
 from threatexchange.signal_type.signal_base import (
     FileHasher,
     SignalType,
+    SignalType2,
     SimpleSignalType,
     TrivialSignalTypeIndex,
 )
 from threatexchange.signal_type.signal_type_1to2 import (
-    needs_string_backed_type,
-    string_backed_type,
+    to_signal_type2,
 )
 from threatexchange.signal_type.tests.signal_type_test_helper import (
     SignalTypeAutoTest,
 )
 
-# Types without fromStr() are what this tests
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*doesn't implement fromStr:DeprecationWarning"
-)
+# Once, as the CLI does: each call makes another class
+Lower2 = to_signal_type2(LowerSignal)
+Contains2 = to_signal_type2(ContainsSignal)
 
 
 class TestLowerSignal(SignalTypeAutoTest):
-    TYPE = LowerSignal
+    TYPE = Lower2
 
     def get_validate_hash_cases(self):
         return ["a", (" a ", "a"), ("", ValueError)]
@@ -48,7 +46,7 @@ class TestLowerSignal(SignalTypeAutoTest):
 
 
 class TestContainsSignal(SignalTypeAutoTest):
-    TYPE = ContainsSignal
+    TYPE = Contains2
 
     def get_validate_hash_cases(self):
         return ["a", ("", ValueError)]
@@ -102,13 +100,14 @@ class _FrozenSlotsSignal(_FileSignal):
 
 
 @pytest.mark.parametrize(
-    "signal_type",
+    "original",
     [_FileSignal, _SlotsSignal, _InitSignal, _FrozenSignal, _FrozenSlotsSignal],
 )
-def test_class_shapes(signal_type: t.Type[SignalType], tmp_path: pathlib.Path) -> None:
+def test_class_shapes(original: t.Type[SignalType], tmp_path: pathlib.Path) -> None:
     """Whatever the type defines for its own instances doesn't get in the way"""
+    signal_type = to_signal_type2(original)
     a = signal_type.fromStr(" a ")
-    assert isinstance(a, signal_type)
+    assert type(a) is signal_type
     assert str(a) == "a"
     assert repr(a) == f"{signal_type.__name__}.fromStr('a')"
     assert a == signal_type.fromStr("a")
@@ -119,46 +118,51 @@ def test_class_shapes(signal_type: t.Type[SignalType], tmp_path: pathlib.Path) -
     assert a.compare_content(FileContent.fromPath(file)).match
 
 
-def test_signal_type_identity() -> None:
-    a, b = LowerSignal.fromStr("a"), LowerSignal.fromStr("b")
-    assert type(a) is type(b)
-    assert a.get_name() == LowerSignal.get_name()
-    # The known gap, and why lookups are by name
-    assert type(a) is not LowerSignal
-    assert get_signal(LowerSignal, SignalsContent([a])) == "a"
+def test_converted_type() -> None:
+    assert issubclass(Lower2, LowerSignal)
+    assert Lower2.get_name() == LowerSignal.get_name()
+    assert Lower2.__name__ == "LowerSignal"
+    # The original is untouched
+    with pytest.raises(NotImplementedError):
+        LowerSignal.fromStr("a")
+    # Lookups work with either class
+    content = SignalsContent([Lower2.fromStr("a")])
+    assert get_signal(Lower2, content) == get_signal(LowerSignal, content) == "a"
+
+
+def test_signal_type2_is_not_converted() -> None:
+    assert to_signal_type2(PdqSignal) is PdqSignal
+    assert to_signal_type2(Lower2) is Lower2
 
 
 def test_from_content() -> None:
-    signal = LowerSignal.fromContent(TextContent.fromStr("Some Text"))
-    assert signal == LowerSignal.fromStr("some text")
-    assert LowerSignal.fromContent(TextContent.fromStr(" ")) is None
+    assert issubclass(Lower2, LowerSignal)  # For typing
+    signal = Lower2.fromContent(TextContent.fromStr("Some Text"))
+    assert type(signal) is Lower2
+    assert str(signal) == "some text"
+    assert Lower2.fromContent(TextContent.fromStr(" ")) is None
 
 
 def test_compare_content_it_cannot_read(tmp_path: pathlib.Path) -> None:
     file = tmp_path / "a.txt"
     file.write_text("needle")
     with pytest.raises(ValueError, match="Can't compare ContainsSignal to file"):
-        ContainsSignal.fromStr("needle").compare_content(FileContent.fromPath(file))
+        Contains2.fromStr("needle").compare_content(FileContent.fromPath(file))
 
 
-def test_warns_once_per_type() -> None:
-    class WarnSignal(LowerSignal):
-        pass
+def test_signal_type2_requires_instance_methods() -> None:
+    class NoStrSignal(SignalType2, LowerSignal):
+        @classmethod
+        def fromStr(cls, signal_str: str) -> t.Self:
+            return cls()
 
-    with pytest.warns(DeprecationWarning, match="WarnSignal doesn't implement"):
-        WarnSignal.fromStr("a")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        WarnSignal.fromStr("b")
+    with pytest.raises(TypeError, match="__str__"):
+        NoStrSignal.fromStr("a")
 
+    class NoFromStrSignal(SignalType2, LowerSignal):
+        def __str__(self) -> str:
+            return "a"
 
-@pytest.mark.parametrize("signal_type", _DEFAULT_SIGNAL_TYPES)
-def test_built_in_types_are_not_string_backed(signal_type: t.Type[SignalType]) -> None:
-    assert not needs_string_backed_type(signal_type)
-    signal = signal_type.fromStr(signal_type.get_examples()[0])
-    assert type(signal) is signal_type
-
-
-def test_needs_string_backed_type() -> None:
-    assert needs_string_backed_type(LowerSignal)
-    assert not needs_string_backed_type(string_backed_type(LowerSignal))
+    # Calling it doesn't make an instance, so Python doesn't check
+    with pytest.raises(NotImplementedError):
+        NoFromStrSignal.fromStr("a")

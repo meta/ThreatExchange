@@ -30,8 +30,8 @@ class SignalsContent(ContentType):
     This isn't a type to configure: no signal type lists it in
     get_content_types(), and it isn't one of the CLI's content types.
 
-    The signals are keyed by their type's get_name(). The class of a signal
-    isn't always the signal type itself: see SignalType.fromStr().
+    The signals are keyed by their type's get_name(), which is the same for a
+    signal type and what to_signal_type2() converts it to.
     """
 
     def __init__(self, signals: t.Iterable[SignalType]) -> None:

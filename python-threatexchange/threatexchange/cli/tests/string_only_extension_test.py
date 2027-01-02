@@ -1,6 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""Every command that reads signals works with types that have no fromStr()"""
+"""Commands work with an extension from before SignalType2"""
 
 import pathlib
 
@@ -9,11 +9,6 @@ import pytest
 from threatexchange.cli.tests.e2e_test_helper import (
     ThreatExchangeCLIE2eHelper,
     te_cli,
-)
-
-# Types without fromStr() are what this tests
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*doesn't implement fromStr:DeprecationWarning"
 )
 
 EXTENSION = "threatexchange.cli.tests.fake_string_only_extension"
@@ -32,8 +27,8 @@ def test_add_warns(
 ) -> None:
     te_cli.cli_call("config", "extensions", "add", EXTENSION)
     err = capsys.readouterr().err
-    assert "LowerSignal needs to implement fromStr() and __str__()" in err
-    assert "ContainsSignal needs to implement" in err
+    assert "LowerSignal needs to extend SignalType2" in err
+    assert "ContainsSignal needs to extend" in err
 
 
 def test_hash(cli: ThreatExchangeCLIE2eHelper) -> None:
@@ -113,3 +108,13 @@ def test_classify(cli: ThreatExchangeCLIE2eHelper) -> None:
         "classify", "-c", "signal_type_match", "text", "--", "A Lower Example"
     )
     assert "SAMPLE_SIGNALS" in out
+
+
+def test_exchange_that_returns_its_own_class(cli: ThreatExchangeCLIE2eHelper) -> None:
+    cli.cli_call("config", "collab", "edit", "lower_api", "-C", "LOWER")
+    cli.cli_call("fetch")
+    cli.assert_cli_output(
+        ["match", "-S", "lower", "--", "A Lower Example"],
+        "lower - (LOWER) INVESTIGATION_SEED",
+    )
+    cli.assert_cli_output(["dataset", "-s", "lower"], "lower: 2")
