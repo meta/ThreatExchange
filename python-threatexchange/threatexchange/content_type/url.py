@@ -50,9 +50,10 @@ class URLContent(StrBackedContent):
         The form to compare URLs by, which isn't a URL to open.
 
         It's the same for google.com, www.google.com and https://google.com/.
-        It ignores the scheme, a leading www., the case of the host, port 80
-        or 443, a trailing slash and the #fragment. UrlMD5Signal hashes a
-        different form, common.normalize_url(), which exchanges rely on.
+        It ignores the scheme, a leading www., the case of the host, a
+        trailing dot on the host, port 80 or 443, a trailing slash and
+        the #fragment. UrlMD5Signal hashes a different form,
+        common.normalize_url(), which exchanges rely on.
 
         Raises ValueError if the value isn't an http(s) URL.
         """
@@ -69,11 +70,22 @@ class URLContent(StrBackedContent):
         # Raises a ValueError for a bad host or port. Nothing is sent.
         request.prepare_url(value, None)
         url = urlsplit(request.url or "")
-        host = re.sub(r":(80|443)$", "", url.netloc)
+        # Handle www. and the trailing dot on the host itself, not on
+        # the whole netloc: userinfo in front of the host is kept as
+        # given, and example.com. is the same host as example.com
+        userinfo, at, hostport = url.netloc.rpartition("@")
+        prefix = f"{userinfo}@" if at else ""
+        host, colon, port = hostport.rpartition(":")
+        if not colon or not port.isdigit():
+            host, port = hostport, ""
+        if host.endswith("."):
+            host = host[:-1]
         # But www.com is a domain of its own
         host = re.sub(r"^www\.(?=.*\.)", "", host)
+        if port and port not in ("80", "443"):
+            host = f"{host}:{port}"
         query = f"?{url.query}" if url.query else ""
-        return f"{host}{url.path.rstrip('/')}{query}"
+        return f"{prefix}{host}{url.path.rstrip('/')}{query}"
 
 
 # A host, and maybe a port. It needs a dot, and only digits after a colon, so

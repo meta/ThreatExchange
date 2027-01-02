@@ -173,6 +173,14 @@ def test_url_rejects_malformed(value: str, error: str) -> None:
         ("google.com/Path/?q=A#top", "google.com/Path?q=A"),
         # The host is evil.com, and what's before it isn't dropped
         ("https://google.com@evil.com", "google.com@evil.com"),
+        # www. comes off the host even with userinfo in front of it,
+        # and the userinfo itself is kept
+        ("https://user@www.example.com/", "user@example.com"),
+        ("https://user@example.com/", "user@example.com"),
+        # A trailing dot is the same host
+        ("https://example.com./", "example.com"),
+        ("https://www.example.com./", "example.com"),
+        ("https://example.com.:8080/", "example.com:8080"),
     ],
 )
 def test_url_normalized(value: str, normalized: str) -> None:
