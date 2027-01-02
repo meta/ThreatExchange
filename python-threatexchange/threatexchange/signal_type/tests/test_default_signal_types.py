@@ -82,14 +82,16 @@ def test_default_signal_types_are_signal_type2(signal_type: t.Type[SignalType]):
     _assert_complete_signal_type2(signal_type)
 
 
-@pytest.mark.parametrize("name", ["pdq_ocr", "tlsh", "vpdq"])
+@pytest.mark.parametrize("name", ["pdq_ocr", "tlsh", "vpdq.manifest"])
 def test_extension_signal_types_are_signal_type2(name: str):
     try:
         manifest = ThreatExchangeExtensionManifest.load_from_module_name(
             f"threatexchange.extensions.{name}"
         )
     except ValueError as e:
-        pytest.skip(str(e))
+        if not isinstance(e.__cause__, ImportError):
+            raise
+        pytest.skip(f"missing dependency: {e}")
     assert manifest.signal_types
     for signal_type in manifest.signal_types:
         _assert_complete_signal_type2(signal_type)
