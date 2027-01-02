@@ -11,6 +11,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_api import (
     FBThreatExchangeIndicatorRecord,
     FBThreatExchangeOpinion,
     FBThreatExchangeSignalExchangeAPI,
+    _merge_record_for_signal_type,
 )
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.trend_query import TrendQuerySignal
@@ -110,3 +111,12 @@ def test_helpful_reaction_still_wins_over_non_malicious() -> None:
         ]
     )
     assert categories[2] == SignalOpinionCategory.POSITIVE_CLASS
+
+
+def test_tags_are_matched_whole() -> None:
+    record = _record(1)
+    record.opinions[0].tags = {"video"}
+    assert _merge_record_for_signal_type(record, "media_type_video", None) is None
+
+    record.opinions[0].tags = {"media_type_video"}
+    assert _merge_record_for_signal_type(record, "media_type_video", None) is record

@@ -393,7 +393,7 @@ def _merge_record_for_signal_type(
 ) -> t.Optional[FBThreatExchangeIndicatorRecord]:
     if tag is not None:
         applicable_opinions = [
-            o for o in tx_record.opinions if any(t in tag for t in o.tags)
+            o for o in tx_record.opinions if tag in o.tags
         ]
         if not applicable_opinions:
             return None
