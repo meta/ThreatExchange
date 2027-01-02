@@ -291,6 +291,27 @@ def test_post_feedbacks(monkeypatch: pytest.MonkeyPatch):
     submit_feedback_api.submit_feedbacks(mock_feedbacks())
 
 
+@pytest.mark.parametrize("signal_type", list(StopNCIISignalType))
+def test_submit_hash_sends_signal_type_value(
+    monkeypatch: pytest.MonkeyPatch, signal_type: StopNCIISignalType
+):
+    """signalType is the bare name, the same form FetchHashes returns"""
+    posted: t.Dict[str, t.Any] = {}
+
+    def mock_post(endpoint: StopNCIIEndpoint, *, json=None):
+        posted["endpoint"] = endpoint
+        posted["json"] = json
+
+    submit_hashes_api = StopNCIIAPI("", "")
+    monkeypatch.setattr(submit_hashes_api, "_post", mock_post)
+    submit_hashes_api.submit_hash(signal_type, "2afc4a5c09628a7961c14d436493bba6")
+
+    assert posted["endpoint"] == StopNCIIEndpoint.SubmitHashes
+    assert posted["json"]["count"] == 1
+    (record,) = posted["json"]["hashRecords"]
+    assert record["signalType"] == signal_type.value
+
+
 def mock_get_impl_empty_case_numbers(endpoint: str, **json):
     assert endpoint == StopNCIIEndpoint.FetchHashes
 
