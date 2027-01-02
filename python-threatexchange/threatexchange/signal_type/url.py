@@ -101,7 +101,9 @@ class URLSignal(
     ) -> str:
         if tx_type == "UNCLICKABLE_URL" and tx_indicator.startswith("[h]"):
             return f"h{tx_indicator[3:]}"
-        return super().normalize_fb_threatexchange_indicator(
+        # dataclass(slots=True) replaces the class, which breaks super() with
+        # no arguments on Python 3.11 and 3.12
+        return super(URLSignal, cls).normalize_fb_threatexchange_indicator(
             tx_type, tx_indicator, tx_tag
         )
 
