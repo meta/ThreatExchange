@@ -29,7 +29,7 @@ from threatexchange.content_type.text import TextContent
 from threatexchange.content_type.url import URLContent
 from threatexchange.content_type.video import VideoContent
 
-from threatexchange.signal_type.signal_base import FileHasher, SignalType
+from threatexchange.signal_type.signal_base import FileHasher, SignalType2
 from threatexchange.cli import command_base
 
 
@@ -129,7 +129,7 @@ class HashCommand(command_base.Command):
 
     def __init__(
         self,
-        signal_type: t.Optional[t.Type[SignalType]],
+        signal_type: t.Optional[t.Type[SignalType2]],
         inputs: t.List[str],
         photo_preprocess: t.Optional[str] = None,
         black_threshold: int = 0,
@@ -173,7 +173,7 @@ class HashCommand(command_base.Command):
                 "--photo-preprocess flag is only available for Photo content type", 2
             )
 
-        hashers_by_type: t.Dict[t.Type[ContentType], t.List[t.Type[SignalType]]] = {}
+        hashers_by_type: t.Dict[t.Type[ContentType], t.List[t.Type[SignalType2]]] = {}
         for content_type, _ in items:
             if content_type not in hashers_by_type:
                 hashers_by_type[content_type] = self._hashers(settings, content_type)
@@ -192,8 +192,8 @@ class HashCommand(command_base.Command):
 
     def _hashers(
         self, settings: CLISettings, content_type: t.Type[ContentType]
-    ) -> t.List[t.Type[SignalType]]:
-        hashers: t.List[t.Type[SignalType]] = [
+    ) -> t.List[t.Type[SignalType2]]:
+        hashers: t.List[t.Type[SignalType2]] = [
             s
             for s in settings.get_signal_types_for_content(content_type)
             if issubclass(s, FileHasher)
@@ -213,7 +213,7 @@ class HashCommand(command_base.Command):
         return hashers
 
     def _hash_preprocessed(
-        self, files: t.List[Path], hashers: t.Sequence[t.Type[SignalType]]
+        self, files: t.List[Path], hashers: t.Sequence[t.Type[SignalType2]]
     ) -> None:
         def pre_processed_files() -> (
             t.Iterator[t.Tuple[Path, bytes, t.Union[None, RotationType], str]]

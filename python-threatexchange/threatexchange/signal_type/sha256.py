@@ -21,6 +21,7 @@ from threatexchange.signal_type import signal_base
 
 @dataclass(frozen=True, slots=True, eq=True)
 class VideoSHA256Signal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.BytesHasher,
     HasFbThreatExchangeIndicatorType,

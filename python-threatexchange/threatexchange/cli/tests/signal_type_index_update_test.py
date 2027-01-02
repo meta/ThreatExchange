@@ -10,7 +10,7 @@ from threatexchange.cli.storage.tests.store_test_helper import open_store
 from threatexchange.cli.storage.signal_type_index_store import FileSignalTypeIndexStore
 from threatexchange.signal_type.md5 import VideoMD5Signal
 from threatexchange.signal_type.pdq.signal import PdqSignal
-from threatexchange.signal_type.signal_base import SignalType
+from threatexchange.signal_type.signal_base import SignalType2
 from threatexchange.storage.interfaces import BankConfig
 
 # Far apart, so neither matches the other
@@ -25,17 +25,17 @@ class _Stores:
         self.banks.bank_update(BankConfig("B", 1.0), create=True)
         self.indices = FileSignalTypeIndexStore(tmp_path)
 
-    def update(self, signal_type: t.Type[SignalType] = PdqSignal) -> int:
+    def update(self, signal_type: t.Type[SignalType2] = PdqSignal) -> int:
         return add_new_bank_content_to_index(signal_type, self.banks, self.indices)
 
-    def query(self, signal: str, signal_type: t.Type[SignalType] = PdqSignal) -> list:
+    def query(self, signal: str, signal_type: t.Type[SignalType2] = PdqSignal) -> list:
         """Query the stored index, as a new process would"""
         store = FileSignalTypeIndexStore(self.dir)
         current = store.get_current_signal_type_index(signal_type)
         assert current is not None
         return sorted(m.metadata for m in current.index.query(signal))
 
-    def is_current(self, signal_type: t.Type[SignalType] = PdqSignal) -> bool:
+    def is_current(self, signal_type: t.Type[SignalType2] = PdqSignal) -> bool:
         store = FileSignalTypeIndexStore(self.dir)
         current = store.get_current_signal_type_index(signal_type)
         if current is None:

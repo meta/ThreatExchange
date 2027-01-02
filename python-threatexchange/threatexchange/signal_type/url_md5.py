@@ -22,6 +22,7 @@ from threatexchange.exchanges.impl.fb_threatexchange_signal import (
 
 @dataclass(frozen=True, slots=True, eq=True)
 class UrlMD5Signal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.TextHasher,
     HasFbThreatExchangeIndicatorType,

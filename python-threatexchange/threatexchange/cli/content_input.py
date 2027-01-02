@@ -39,7 +39,7 @@ from threatexchange.signal_type.signal_base import (
     DerivedFromContent,
     FileHasher,
     MatchesStr,
-    SignalType,
+    SignalType2,
 )
 
 
@@ -60,8 +60,8 @@ class ParsedInput:
 def signal_types_for_content(
     settings: CLISettings,
     content_type: t.Type[ContentType],
-    only_signal: t.Optional[t.Type[SignalType]],
-) -> t.List[t.Type[SignalType]]:
+    only_signal: t.Optional[t.Type[SignalType2]],
+) -> t.List[t.Type[SignalType2]]:
     """The signal types that can be read from content, limited to only_signal"""
     signal_types = settings.get_signal_types_for_content(content_type)
     if only_signal:
@@ -73,7 +73,7 @@ def resolve_inputs(
     settings: CLISettings,
     args: t.Sequence[str],
     *,
-    only_signal: t.Optional[t.Type[SignalType]],
+    only_signal: t.Optional[t.Type[SignalType2]],
     as_hashes: bool,
     verb: str,
 ) -> t.List[ParsedInput]:
@@ -89,7 +89,7 @@ def resolve_inputs(
     """
     args = list(args)
     content_type: t.Optional[t.Type[ContentType]] = None
-    prefix_signal: t.Optional[t.Type[SignalType]] = None
+    prefix_signal: t.Optional[t.Type[SignalType2]] = None
     signal_names = {s.get_name() for s in settings.get_all_signal_types()}
     if args and args[0] in settings.content_types.get_content_type_configs():
         content_type = settings.get_content_type(args.pop(0))
@@ -193,9 +193,8 @@ def check_signals_can_match(inputs: t.Iterable[ParsedInput]) -> None:
     for inp in inputs:
         if not isinstance(inp.content, SignalsContent):
             continue
-        for s_type in inp.content.signals:
-            if not issubclass(s_type, DerivedFromContent):
-                name = s_type.get_name()
+        for name, signal in inp.content.signals.items():
+            if not isinstance(signal, DerivedFromContent):
                 raise CommandError.user(
                     f"{name} signals can't be matched, only the content they apply "
                     f"to. For text, use `threatexchange match -S {name} -- <text>`"
@@ -227,8 +226,8 @@ def _read_history(
     settings: CLISettings,
     history_id: str,
     content_type: t.Optional[t.Type[ContentType]],
-    prefix_signal: t.Optional[t.Type[SignalType]],
-    only_signal: t.Optional[t.Type[SignalType]],
+    prefix_signal: t.Optional[t.Type[SignalType2]],
+    only_signal: t.Optional[t.Type[SignalType2]],
 ) -> SignalsContent:
     record = settings.history.get(history_id)
     if record is None:
@@ -236,7 +235,7 @@ def _read_history(
             f"No such match history id m{history_id}"
             " - a limited number of ids are retained"
         )
-    hash_types: t.Sequence[t.Type[SignalType]]
+    hash_types: t.Sequence[t.Type[SignalType2]]
     if content_type is not None:
         hash_types = signal_types_for_content(settings, content_type, only_signal)
     elif prefix_signal is not None:
@@ -258,16 +257,16 @@ def _read_contents(
     kind: InputKind,
     name: str,
     content_type: t.Optional[t.Type[ContentType]],
-    prefix_signal: t.Optional[t.Type[SignalType]],
+    prefix_signal: t.Optional[t.Type[SignalType2]],
     *,
-    only_signal: t.Optional[t.Type[SignalType]],
+    only_signal: t.Optional[t.Type[SignalType2]],
     as_hashes: bool,
     verb: str,
 ) -> t.Sequence[ContentType]:
     """Read one content from a file, or one for each row of signal values"""
 
     def rows(
-        hash_types: t.Sequence[t.Type[SignalType]], strip_prefix: bool
+        hash_types: t.Sequence[t.Type[SignalType2]], strip_prefix: bool
     ) -> t.Sequence[ContentType]:
         text = read_text(path)
         if text is None:
@@ -353,7 +352,7 @@ def _sniff_image_type(path: pathlib.Path) -> t.Optional[t.Type[ContentType]]:
         return None
 
 
-def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType]) -> str:
+def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType2]) -> str:
     """
     Remove a leading "<signal_type name> " from a line, if present.
 
@@ -373,7 +372,7 @@ def _strip_signal_type_prefix(line: str, s_type: t.Type[SignalType]) -> str:
 def _parse_rows(
     text: str,
     source_name: str,
-    hash_types: t.Sequence[t.Type[SignalType]],
+    hash_types: t.Sequence[t.Type[SignalType2]],
     *,
     strip_prefix: bool,
 ) -> t.List[SignalsContent]:
@@ -418,16 +417,10 @@ def _parse_rows(
 
 
 def _parse_signal(
-    s_type: t.Type[SignalType], signal: str, source_name: str
-) -> SignalType:
+    s_type: t.Type[SignalType2], signal: str, source_name: str
+) -> SignalType2:
     try:
         return s_type.fromStr(s_type.validate_signal_str(signal))
-    except NotImplementedError as e:
-        raise CommandError(
-            f"{s_type.get_name()} values can't be read: "
-            f"{s_type.__name__} doesn't implement fromStr()",
-            2,
-        ) from e
     except Exception:
         logging.exception("%s failed verification on %s", s_type.get_name(), signal)
         signal_repr = repr(signal)

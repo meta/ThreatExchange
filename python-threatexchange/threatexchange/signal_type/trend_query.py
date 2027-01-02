@@ -50,7 +50,7 @@ class TrendQuery:
 
 
 class TrendQuerySignal(
-    signal_base.SignalType, signal_base.MatchesStr, HasFbThreatExchangeIndicatorType
+    signal_base.SignalType2, signal_base.MatchesStr, HasFbThreatExchangeIndicatorType
 ):
     """
     Trend Queries are a combination of and/or/not regexes.

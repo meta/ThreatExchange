@@ -25,6 +25,7 @@ from threatexchange.extensions.pdq_ocr.ocr_utils import text_from_image_file
 
 @dataclass(frozen=True, slots=True, eq=True)
 class PdqOcrSignal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.FileHasher,
     HasFbThreatExchangeIndicatorType,

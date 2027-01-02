@@ -27,7 +27,7 @@ def test_signals_content() -> None:
     md5, pdq = VideoMD5Signal.fromStr(MD5), PdqSignal.fromStr(PDQ)
     # Any iterable
     content = SignalsContent(s for s in [md5, pdq])
-    assert content.signals == {VideoMD5Signal: md5, PdqSignal: pdq}
+    assert content.signals == {"video_md5": md5, "pdq": pdq}
     assert content.get_name() == "signals"
     assert SignalsContent([]).signals == {}
 
@@ -43,7 +43,7 @@ def test_signals_content_holds_types_matched_against_text(
 ) -> None:
     signal = signal_type.fromStr(signal_type.get_examples()[0])
     content = SignalsContent([signal])
-    assert content.signals == {signal_type: signal}
+    assert content.signals == {signal_type.get_name(): signal}
     assert get_signal(signal_type, content) == str(signal)
 
 

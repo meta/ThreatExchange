@@ -29,19 +29,21 @@ class SignalsContent(ContentType):
 
     This isn't a type to configure: no signal type lists it in
     get_content_types(), and it isn't one of the CLI's content types.
+
+    The signals are keyed by their type's get_name(), which is the same for a
+    signal type and what to_signal_type2() converts it to.
     """
 
     def __init__(self, signals: t.Iterable[SignalType]) -> None:
-        by_type: t.Dict[t.Type[SignalType], SignalType] = {}
+        by_name: t.Dict[str, SignalType] = {}
         for signal in signals:
-            signal_type = type(signal)
-            name = signal_type.get_name()
-            if signal_type in by_type:
+            name = signal.get_name()
+            if name in by_name:
                 raise ValueError(
                     f"More than one {name} signal: pass at most one of each type"
                 )
-            by_type[signal_type] = signal
-        self.signals: t.Mapping[t.Type[SignalType], SignalType] = by_type
+            by_name[name] = signal
+        self.signals: t.Mapping[str, SignalType] = by_name
 
 
 def get_signal(signal_type: t.Type[SignalType], content: ContentType) -> str:
@@ -56,7 +58,7 @@ def get_signal(signal_type: t.Type[SignalType], content: ContentType) -> str:
     for one that can't read this kind of content at all.
     """
     if isinstance(content, SignalsContent):
-        signal = content.signals.get(signal_type)
+        signal = content.signals.get(signal_type.get_name())
         return "" if signal is None else str(signal)
     if isinstance(content, StrBackedContent):
         if issubclass(signal_type, MatchesStr):

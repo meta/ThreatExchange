@@ -20,6 +20,7 @@ from threatexchange.signal_type.signal_base import (
     FileHasher,
     SignalComparisonResult,
     SignalType,
+    SimpleSignalType,
     TrivialSignalTypeIndex,
 )
 from threatexchange.content_type.content_base import ContentType, FileBackedContent
@@ -51,7 +52,7 @@ class FakeCollabConfig(CollaborationConfigBase):
     )
 
 
-class FakeSignal(SignalType, FileHasher):
+class FakeSignal(SimpleSignalType, FileHasher):
     @classmethod
     def get_content_types(cls) -> t.List[t.Type[ContentType]]:
         """Which content types this Signal applies to (usually just one)"""

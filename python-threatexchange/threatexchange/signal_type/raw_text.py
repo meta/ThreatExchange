@@ -53,6 +53,7 @@ class RawTextDistance(index.SignalSimilarityInfo):
 
 @dataclass(frozen=True, slots=True, eq=True)
 class RawTextSignal(
+    signal_base.SignalType2,
     signal_base.SimpleSignalType,
     signal_base.MatchesStr,
     signal_base.DerivedFromContent,
