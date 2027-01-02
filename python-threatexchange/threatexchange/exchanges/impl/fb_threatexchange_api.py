@@ -400,7 +400,8 @@ def _merge_record_for_signal_type(
     if existing is not None:
         existing.merge(tx_record)
         return None
-    return tx_record
+    # merge() extends the opinions in place, so never hand out the stored record
+    return FBThreatExchangeIndicatorRecord(list(tx_record.opinions))
 
 
 def _make_indicator_type_mapping(
